@@ -29,6 +29,9 @@ import static java.lang.Math.min;
 import static java.lang.Math.toIntExact;
 
 final class QpackEncoderDynamicTable {
+    // Caps memory use and same-name lookup chains, whatever maximum the peer advertises.
+    private static final long MAX_LOCAL_CAPACITY = 4096;
+
     private static final QpackException INVALID_KNOW_RECEIVED_COUNT_INCREMENT =
             QpackException.newStatic(QpackDecoder.class, "incrementKnownReceivedCount(...)",
                     "QPACK - invalid known received count increment.");
@@ -72,6 +75,11 @@ final class QpackEncoderDynamicTable {
      *     {@link Http3SettingIdentifier#HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY} received by the remote peer.
      */
     private long maxTableCapacity = -1;
+
+    /**
+     * Capacity selected by this encoder, which can be smaller than the peer's maximum.
+     */
+    private long capacity;
 
     /*
      * The below indexes follow the suggested heuristics in Section 2.1.1.1 Avoiding Prohibited insertions
@@ -137,7 +145,7 @@ final class QpackEncoderDynamicTable {
      * @return              the absolute index or {@code -1) if it could not be added.
      */
     int add(CharSequence name, CharSequence value, long headerSize) {
-        if (maxTableCapacity - size < headerSize) {
+        if (capacity - size < headerSize) {
             return -1;
         }
 
@@ -255,6 +263,8 @@ final class QpackEncoderDynamicTable {
         // else:
         //      EncInsertCount = (ReqInsertCount mod (2 * MaxEntries)) + 1
         //
+        // MaxEntries = floor( MaxTableCapacity / 32 ), where MaxTableCapacity is the peer's SETTINGS
+        // value, not our selected capacity.
         return reqInsertCount == 0 ? 0 : reqInsertCount % toIntExact(2 * QpackUtil.maxEntries(maxTableCapacity)) + 1;
     }
 
@@ -275,6 +285,14 @@ final class QpackEncoderDynamicTable {
             throw CAPACITY_ALREADY_SET;
         }
         this.maxTableCapacity = capacity;
+        this.capacity = min(capacity, MAX_LOCAL_CAPACITY);
+    }
+
+    /**
+     * Returns the selected capacity to advertise in the Set Dynamic Table Capacity instruction.
+     */
+    long capacity() {
+        return capacity;
     }
 
     /**
@@ -364,7 +382,7 @@ final class QpackEncoderDynamicTable {
     boolean requiresDuplication(int idx, long size) {
         assert head != tail;
 
-        if (this.size + size > maxTableCapacity || head == drain) {
+        if (this.size + size > capacity || head == drain) {
             return false;
         }
         return idx >= head.next.index && idx <= drain.index;
@@ -426,7 +444,7 @@ final class QpackEncoderDynamicTable {
     }
 
     private void ensureFreeCapacity() {
-        long maxDesiredSize = max(ENTRY_OVERHEAD, ((100 - expectedFreeCapacityPercentage) * maxTableCapacity) / 100);
+        long maxDesiredSize = max(ENTRY_OVERHEAD, ((100 - expectedFreeCapacityPercentage) * capacity) / 100);
         long cSize = size;
         HeaderEntry nDrain;
         for (nDrain = head; nDrain.next != null && cSize > maxDesiredSize; nDrain = nDrain.next) {

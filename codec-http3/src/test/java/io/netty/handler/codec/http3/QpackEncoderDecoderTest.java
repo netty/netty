@@ -25,6 +25,8 @@ import io.netty.util.AsciiString;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
@@ -37,6 +39,7 @@ import static io.netty.handler.codec.quic.QuicStreamType.UNIDIRECTIONAL;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -73,6 +76,48 @@ public class QpackEncoderDecoderTest {
         setup(128, 0);
         headersAdded++;
         testDynamicTableIndexed("foo", "bar");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 10_000 })
+    public void largePeerCapacityKeepsTableBounded(int blockedStreams) throws Exception {
+        setup(100_000_000L, blockedStreams);
+        for (int i = 0; i < 500; i++) {
+            resetState();
+            String value = Integer.toString(i);
+            encHeaders.add("x-id", value);
+            encode(out, encHeaders);
+            if (blockedStreams > 0) {
+                drainAllSuspendedEncoderInstructions();
+            }
+            decode(out, decHeaders);
+            verifyDecodedHeader("x-id", value);
+            assertThat(decDynamicTable.size(), lessThanOrEqualTo(4096L));
+
+            out.clear();
+            decHeaders.clear();
+            encode(out, encHeaders);
+            verifyRequiredInsertCount(i + 1);
+            decode(out, decHeaders);
+            verifyDecodedHeader("x-id", value);
+        }
+        assertThat(encDynamicTable.getEntryIndex("x-id", "0"), lessThan(0));
+    }
+
+    @Test
+    public void largePeerCapacityWithoutAcknowledgmentsStopsInserting() throws Exception {
+        setup(100_000_000L, 0);
+        stateSyncStrategyAckNextInsert = false;
+        for (int i = 0; i < 500; i++) {
+            resetState();
+            String value = Integer.toString(i);
+            encHeaders.add("x-id", value);
+            encode(out, encHeaders);
+            assertThat("Required Insert Count", out.getByte(0), is((byte) 0));
+            decode(out, decHeaders);
+            verifyDecodedHeader("x-id", value);
+            assertThat(encDynamicTable.insertCount(), lessThanOrEqualTo(4096 / 32));
+        }
     }
 
     @Test
