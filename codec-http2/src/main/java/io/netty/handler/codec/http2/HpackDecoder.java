@@ -564,7 +564,7 @@ final class HpackDecoder {
                 validationException = streamError(streamId, PROTOCOL_ERROR, ex,
                         "Validation failed for header '%s': %s", name, ex.getMessage());
             } catch (Http2Exception ex) {
-                validationException = streamError(streamId, PROTOCOL_ERROR, ex, ex.getMessage());
+                validationException = streamError(streamId, PROTOCOL_ERROR, ex, "%s", ex.getMessage());
             }
         }
     }
