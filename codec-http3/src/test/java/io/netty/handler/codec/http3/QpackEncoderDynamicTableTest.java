@@ -16,6 +16,8 @@
 package io.netty.handler.codec.http3;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.netty.handler.codec.http3.QpackUtil.MAX_HEADER_TABLE_SIZE;
 import static java.lang.Math.toIntExact;
@@ -47,6 +49,37 @@ public class QpackEncoderDynamicTableTest {
     public void maxCapacityIsAllowed() throws Exception {
         final QpackEncoderDynamicTable table = newDynamicTable(MAX_HEADER_TABLE_SIZE);
         addAndValidateHeader(table, emptyHeader);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = { 0, 31, 32, 128, 4095, 4096, 4097, 100_000_000L, MAX_HEADER_TABLE_SIZE })
+    public void capacityIsLocallyBounded(long peerCapacity) throws Exception {
+        QpackEncoderDynamicTable table = newDynamicTable(peerCapacity);
+        assertEquals(Math.min(peerCapacity, 4096), table.capacity());
+        int maxEntries = (int) (Math.min(peerCapacity, 4096) / emptyHeader.size());
+        for (int i = 0; i < maxEntries; i++) {
+            addAndValidateHeader(table, emptyHeader);
+        }
+        assertEquals(-1, addHeader(table, emptyHeader));
+        assertEquals(maxEntries, table.insertCount());
+    }
+
+    @Test
+    public void entryLargerThanLocalCapacityIsNotInserted() throws Exception {
+        QpackEncoderDynamicTable table = newDynamicTable(MAX_HEADER_TABLE_SIZE);
+        QpackHeaderField header = new QpackHeaderField("foo", new String(new char[4096]));
+        assertEquals(-1, addHeader(table, header));
+        assertEquals(0, table.insertCount());
+    }
+
+    @Test
+    public void requiredInsertCountUsesPeerMaximumCapacity() throws Exception {
+        // maxIndex = 2 * maxEntries = 2 * 8192/32 = 512, the local capacity of 4096 would give 256
+        QpackEncoderDynamicTable table = newDynamicTable(8192);
+        assertEquals(257, table.encodedRequiredInsertCount(256));
+        assertEquals(512, table.encodedRequiredInsertCount(511));
+        assertEquals(1, table.encodedRequiredInsertCount(512));
+        assertEquals(2, table.encodedRequiredInsertCount(513));
     }
 
     @Test

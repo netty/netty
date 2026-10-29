@@ -153,7 +153,7 @@ final class QpackEncoder {
             // +---+---+---+---+---+---+---+---+
             // | 0 | 0 | 1 |   Capacity (5+)   |
             // +---+---+---+-------------------+
-            encodePrefixedInteger(tableCapacity, (byte) 0b0010_0000, 5, maxTableCapacity);
+            encodePrefixedInteger(tableCapacity, (byte) 0b0010_0000, 5, dynamicTable.capacity());
             closeOnFailure(encoderStream.writeAndFlush(tableCapacity));
 
             streamSectionTrackers = new LongObjectHashMap<>();
