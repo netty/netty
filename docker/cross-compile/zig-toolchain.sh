@@ -18,7 +18,7 @@
 # Cross compile toolchain on top of zig (https://ziglang.org), see docker/cross-compile/build.sh, which sets up the
 # links described below, and docker/Dockerfile.cross_compile.
 #
-# This script is invoked through symlinks named <triple>-<tool>, for example x86_64-apple-darwin-gcc or
+# This script is invoked through symlinks named <triple>-<tool>, for example aarch64-apple-darwin-gcc or
 # aarch64-linux-gnu-ar, which is the naming that autoconf (--host=<triple>), our Makefiles and CMake expect from a
 # cross toolchain. The triple selects the zig target, the tool selects the zig sub-command:
 #
