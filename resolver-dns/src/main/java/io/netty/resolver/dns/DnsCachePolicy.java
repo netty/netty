@@ -20,8 +20,9 @@ import io.netty.handler.codec.dns.DnsRecord;
 import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
 
 /**
- * The caching policy of {@link DefaultDnsCache}. It encapsulates the TTL configuration (minimum, maximum and
- * negative TTL) and the behavior that follows from it: whether a result or a failure is cached, and for how long.
+ * The caching policy shared by {@link DefaultDnsCache} and {@link DefaultDnsHttpsCache}. It encapsulates the TTL
+ * configuration (minimum, maximum and negative TTL) and the behavior that follows from it: whether a result or a
+ * failure is cached, and for how long.
  */
 final class DnsCachePolicy {
 
