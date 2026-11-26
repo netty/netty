@@ -603,7 +603,10 @@ public abstract class AbstractKQueueStreamChannel extends AbstractKQueueChannel 
 
                 // If oom will close the read event, release connection.
                 // See https://github.com/netty/netty/issues/10434
-                if (close || cause instanceof OutOfMemoryError || cause instanceof IOException) {
+                if (cause instanceof IOException) {
+                    // The connection is broken (for example reset), so there is nothing to half-close.
+                    closeAfterReadFailure();
+                } else if (close || cause instanceof OutOfMemoryError) {
                     shutdownInput(false);
                 }
             }

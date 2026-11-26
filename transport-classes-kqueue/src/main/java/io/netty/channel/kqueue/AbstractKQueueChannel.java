@@ -57,6 +57,8 @@ import static io.netty.util.internal.ObjectUtil.checkNotNull;
 
 abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChannel {
     private static final ChannelMetadata METADATA = new ChannelMetadata(false);
+    // The events that tell us the connection was reset or is gone. This is 0 on platforms without EVFILT_SOCK.
+    private static final int NOTE_RESET_MASK = Native.NOTE_CONNRESET | Native.NOTE_DISCONNECTED;
     /**
      * The future of the current connection attempt.  If not null, subsequent
      * connection attempts will fail.
@@ -215,6 +217,15 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
 
     private void clearRdHup0() {
         evSet0(Native.EVFILT_SOCK, Native.EV_DELETE_DISABLE, Native.NOTE_RDHUP);
+    }
+
+    /**
+     * Stop getting notified about the remote peer closing its write side, but keep getting notified if the connection
+     * is reset or disconnected. This is needed once the input is shut down on a half-closed channel as there is
+     * nothing else that would notice the reset, which would leave the channel (and its file descriptor) open forever.
+     */
+    private void watchForReset0() {
+        evSet0(Native.EVFILT_SOCK, Native.EV_ADD, NOTE_RESET_MASK);
     }
 
     @Override
@@ -498,6 +509,17 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
         }
 
         final void readEOF() {
+            readEOF(0);
+        }
+
+        final void readEOF(int fflags) {
+            if (inputClosedSeenErrorOnRead && (fflags & NOTE_RESET_MASK) != 0) {
+                // The input was already shut down (half-closed) and the connection was reset or disconnected
+                // afterwards. readReady(...) will bail out early in this state, so nothing else would ever notice and
+                // we would leak the Channel. Close it, which also removes the remaining filters.
+                close(voidPromise());
+                return;
+            }
             // This must happen before we attempt to read. This will ensure reading continues until an error occurs.
             final KQueueRecvByteAllocatorHandle allocHandle = recvBufAllocHandle();
             allocHandle.readEOF();
@@ -519,8 +541,22 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
                 shutdownInput(true);
             }
 
-            // Clear the RDHUP flag to prevent continuously getting woken up on this event.
-            clearRdHup0();
+            if ((fflags & NOTE_RESET_MASK) != 0 && isOpen()) {
+                // The connection was reset or disconnected together with (or right after) the FIN, before we
+                // started to watch for it. The notification was delivered with this event and will not be sent again,
+                // so watching for it now would leak the Channel. Close it.
+                close(voidPromise());
+                return;
+            }
+
+            if (NOTE_RESET_MASK != 0 && isOpen() && inputClosedSeenErrorOnRead && isAllowHalfClosure(config())) {
+                // We are half-closed. Prevent continuously getting woken up for the remote peer closing its write
+                // side, but keep watching for a reset as otherwise we would never notice it.
+                watchForReset0();
+            } else {
+                // Clear the RDHUP flag to prevent continuously getting woken up on this event.
+                clearRdHup0();
+            }
         }
 
         @Override
@@ -553,6 +589,20 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
                 pipeline().fireExceptionCaught(e);
                 unsafe().close(unsafe().voidPromise());
             }
+        }
+
+        /**
+         * Called when reading failed with an {@link IOException}, for example because the connection was reset or
+         * timed out. The connection is broken at this point, so half-closing the {@link Channel} would only leave
+         * the {@link Channel} and its fd open without anything left that would ever notice it (the error is consumed
+         * by the failed read). Close it instead.
+         */
+        final void closeAfterReadFailure() {
+            if (!socket.isInputShutdown() && isAllowHalfClosure(config())) {
+                // Keep notifying the user about the input being shut down, as it was done before.
+                pipeline().fireUserEventTriggered(ChannelInputShutdownEvent.INSTANCE);
+            }
+            close(voidPromise());
         }
 
         private void fireEventAndClose(Object evt) {

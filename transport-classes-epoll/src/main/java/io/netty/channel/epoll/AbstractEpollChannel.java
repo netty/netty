@@ -567,6 +567,35 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
             }
         }
 
+        /**
+         * Called when reading failed with an {@link IOException}, for example because the connection was reset or
+         * timed out. The connection is broken at this point, so half-closing the {@link Channel} would only leave
+         * the {@link Channel} and its fd open without anything left that would ever notice it (the error is consumed
+         * by the failed read). Close it instead.
+         */
+        final void closeAfterReadFailure() {
+            if (!socket.isInputShutdown() && isAllowHalfClosure(config())) {
+                // Keep notifying the user about the input being shut down, as it was done before.
+                pipeline().fireUserEventTriggered(ChannelInputShutdownEvent.INSTANCE);
+            }
+            close(voidPromise());
+        }
+
+        /**
+         * Called when {@code EPOLLERR} was reported for the fd. If the input was already shut down (half-closed)
+         * {@link #epollInReady()} does not try to read anymore and so would never notice that the connection was
+         * reset. Close the {@link Channel} in this case, otherwise we would leak it and its fd.
+         *
+         * @return {@code true} if the {@link Channel} was closed.
+         */
+        final boolean closeIfHalfClosedAndErrored() {
+            if (isOpen() && shouldBreakEpollInReady(config())) {
+                close(voidPromise());
+                return true;
+            }
+            return false;
+        }
+
         private void fireEventAndClose(Object evt) {
             pipeline().fireUserEventTriggered(evt);
             close(voidPromise());
