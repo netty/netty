@@ -143,6 +143,9 @@ final class Native {
     static final int POLLIN = NativeStaticallyReferencedJniMethods.pollin();
     static final int POLLOUT = NativeStaticallyReferencedJniMethods.pollout();
     static final int POLLRDHUP = NativeStaticallyReferencedJniMethods.pollrdhup();
+    // POLLERR is always reported by poll, it can't be requested. The value is part of the stable Linux ABI.
+    static final int POLLERR = 0x0008;
+    static final int POLLHUP = 0x0010;
     static final int ERRNO_ECANCELED_NEGATIVE = -NativeStaticallyReferencedJniMethods.ecanceled();
     static final int ERRNO_ECONNABORTED_NEGATIVE = -NativeStaticallyReferencedJniMethods.econnaborted();
     static final int ERRNO_ETIME_NEGATIVE = -NativeStaticallyReferencedJniMethods.etime();
