@@ -273,7 +273,7 @@ final class KQueueEventLoop extends SingleThreadEventLoop {
                 // Check READ before EOF to ensure all data is read before shutting down the input.
                 unsafe.readReady();
             } else if (filter == Native.EVFILT_SOCK && (eventList.fflags(i) & Native.NOTE_RDHUP) != 0) {
-                unsafe.readEOF();
+                unsafe.readEOF(eventList.fflags(i));
             }
 
             // Check if EV_EOF was set, this will notify us for connection-reset in which case

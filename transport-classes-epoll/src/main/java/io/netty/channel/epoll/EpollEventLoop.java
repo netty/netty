@@ -501,6 +501,13 @@ public class EpollEventLoop extends SingleThreadEventLoop {
                         unsafe.epollInReady();
                     }
 
+                    // If the input was already shut down (half-closed) epollInReady() will not try to read anymore and
+                    // so would never notice that the connection was reset. Close the Channel in this case, otherwise
+                    // we would leak it.
+                    if ((ev & Native.EPOLLERR) != 0 && unsafe.closeIfHalfClosedAndErrored()) {
+                        continue;
+                    }
+
                     // Check if EPOLLRDHUP was set, this will notify us for connection-reset in which case
                     // we may close the channel directly or try to read more data depending on the state of the
                     // Channel and als depending on the AbstractEpollChannel subtype.
