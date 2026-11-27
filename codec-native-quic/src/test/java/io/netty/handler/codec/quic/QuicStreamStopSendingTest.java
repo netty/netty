@@ -33,10 +33,12 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.InetSocketAddress;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -334,6 +336,106 @@ public class QuicStreamStopSendingTest extends AbstractQuicTest {
         } finally {
             QuicTestUtils.closeIfNotNull(channel);
             QuicTestUtils.closeIfNotNull(server);
+            shutdown(executor);
+        }
+    }
+
+    /**
+     * The STOP_SENDING is received together with a MAX_STREAMS, so the {@link QuicStreamLimitChangedEvent} is
+     * fired before the stopped stream is reported as writable. A write of a buffer with several components from that
+     * event is the first to see the stop.
+     */
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testCompositeWriteFirstToSeeStopSendingFails(Executor executor) throws Throwable {
+        Channel server = null;
+        Channel channel = null;
+        try {
+            CompletableFuture<QuicStreamChannel> serverBidiStream = new CompletableFuture<>();
+            AtomicReference<QuicStreamChannel> serverStream = new AtomicReference<>();
+            ChannelInboundHandlerAdapter serverHandler = new ChannelInboundHandlerAdapter() {
+                @Override
+                public boolean isSharable() {
+                    return true;
+                }
+
+                @Override
+                public void handlerAdded(ChannelHandlerContext ctx) {
+                    QuicStreamChannel stream = (QuicStreamChannel) ctx.channel();
+                    if (stream.type() == QuicStreamType.BIDIRECTIONAL) {
+                        serverBidiStream.complete(stream);
+                    }
+                }
+
+                @Override
+                public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                    ReferenceCountUtil.release(msg);
+                    QuicStreamChannel stopped;
+                    if (((QuicStreamChannel) ctx.channel()).type() == QuicStreamType.UNIDIRECTIONAL &&
+                            (stopped = serverStream.getAndSet(null)) != null) {
+                        // Reading the whole unidirectional stream gives its credit back: the MAX_STREAMS goes out
+                        // together with this STOP_SENDING.
+                        stopped.shutdownInput((int) ERROR_CODE);
+                    }
+                }
+            };
+            server = QuicTestUtils.newServer(QuicTestUtils.newQuicServerBuilder(executor)
+                    .initialMaxStreamsUnidirectional(1), InsecureQuicTokenHandler.INSTANCE,
+                    QuicTestUtils.NOOP_HANDLER, serverHandler);
+            channel = QuicTestUtils.newClient(executor);
+
+            AtomicReference<QuicStreamChannel> target = new AtomicReference<>();
+            CompletableFuture<ChannelFuture> write = new CompletableFuture<>();
+            AtomicReference<Boolean> outputShutdownBeforeWrite = new AtomicReference<>();
+            AtomicReference<Boolean> doneRightAway = new AtomicReference<>();
+            ByteBuf composite = Unpooled.wrappedBuffer(
+                    Unpooled.directBuffer(8).writeZero(8), Unpooled.directBuffer(8).writeZero(8));
+            QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                            QuicStreamChannel stream;
+                            if (evt == QuicStreamLimitChangedEvent.INSTANCE &&
+                                    (stream = target.getAndSet(null)) != null) {
+                                // The stop is not known yet, so this write is the first to see it.
+                                outputShutdownBeforeWrite.set(stream.isOutputShutdown());
+                                ChannelFuture f = stream.writeAndFlush(composite);
+                                doneRightAway.set(f.isDone());
+                                write.complete(f);
+                            }
+                            ctx.fireUserEventTriggered(evt);
+                        }
+                    })
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(server.localAddress())
+                    .connect()
+                    .get(5, TimeUnit.SECONDS);
+
+            ServerStreams clientEvents = new ServerStreams();
+            QuicStreamChannel clientStream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL, clientEvents)
+                    .get(5, TimeUnit.SECONDS);
+            clientStream.writeAndFlush(Unpooled.buffer().writeByte(0)).sync();
+            serverStream.set(serverBidiStream.get(5, TimeUnit.SECONDS));
+            target.set(clientStream);
+
+            // Uses the only unidirectional stream credit.
+            QuicStreamChannel uni = quicChannel.createStream(QuicStreamType.UNIDIRECTIONAL,
+                    new ChannelInboundHandlerAdapter()).get(5, TimeUnit.SECONDS);
+            uni.writeAndFlush(new DefaultQuicStreamFrame(Unpooled.directBuffer(1).writeZero(1), true)).sync();
+
+            ChannelFuture future = write.get(5, TimeUnit.SECONDS);
+            assertThat(outputShutdownBeforeWrite.get()).as("stop already known before the write").isFalse();
+            assertThat(future.await(5, TimeUnit.SECONDS)).as("composite write completed").isTrue();
+            assertThat(future.cause()).isInstanceOf(ChannelOutputShutdownException.class);
+            assertThat(composite.refCnt()).isZero();
+            assertStopped(clientEvents.next());
+            assertThat(doneRightAway.get()).as("composite write failed right away").isTrue();
+
+            quicChannel.close().sync();
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
             shutdown(executor);
         }
     }

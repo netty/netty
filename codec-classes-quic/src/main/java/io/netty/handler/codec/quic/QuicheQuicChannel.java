@@ -978,7 +978,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             while (nioBuffer.hasRemaining()) {
                 int localRes = streamSend(conn, streamId, nioBuffer, false);
                 if (localRes <= 0) {
-                    return res;
+                    // Nothing was sent yet: return the error as a write of a single buffer does.
+                    return res == 0 ? localRes : res;
                 }
                 res += localRes;
 
@@ -988,6 +989,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         int localRes = streamSend(conn, streamId, nioBuffers[lastIdx], fin);
         if (localRes > 0) {
             res += localRes;
+        } else if (res == 0) {
+            return localRes;
         }
         return res;
     }

@@ -15,8 +15,10 @@
  */
 package io.netty.handler.codec.quic;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOption;
@@ -268,6 +270,42 @@ public class QuicStreamResetTest extends AbstractQuicTest {
             serverStream.shutdownOutput().sync();
             assertThat(collector.next()).isSameAs(ChannelInputShutdownEvent.INSTANCE);
             assertThat(collector.next()).isSameAs(ChannelInputShutdownReadComplete.INSTANCE);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testWriteOfSeveralComponentsAfterShutdownOutputFails(Executor executor) throws Throwable {
+        Channel server = null;
+        Channel channel = null;
+        try {
+            ServerStreams serverStreams = new ServerStreams();
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER, serverStreams);
+            channel = QuicTestUtils.newClient(executor);
+            QuicChannel quicChannel = connect(channel, server);
+
+            QuicStreamChannel clientStream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
+                    new ChannelInboundHandlerAdapter()).get();
+            QuicStreamChannel serverStream = serverStreams.open(clientStream);
+
+            serverStream.shutdownOutput((int) ERROR_CODE).sync();
+
+            // A write of a buffer with several components fails like a write of a single buffer, instead of being
+            // queued.
+            ByteBuf composite = Unpooled.wrappedBuffer(
+                    Unpooled.directBuffer(8).writeZero(8), Unpooled.directBuffer(8).writeZero(8));
+            ChannelFuture write = serverStream.eventLoop()
+                    .submit(() -> serverStream.writeAndFlush(composite)).get(5, TimeUnit.SECONDS);
+            assertThat(write.isDone()).isTrue();
+            assertThat(write.cause()).isInstanceOf(QuicException.class);
+            assertThat(composite.refCnt()).isZero();
+
+            quicChannel.close().sync();
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
+            shutdown(executor);
         }
     }
 
