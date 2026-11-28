@@ -34,6 +34,27 @@ public class DateFormatterTest {
     private static final Date DATE = new Date(TIMESTAMP);
 
     @Test
+    public void testParseHttpLeapSecond() {
+        Date expected = new Date(1483228799000L);
+        String date = "Sat, 31 Dec 2016 23:59:60 GMT";
+        assertEquals(expected, parseHttpDate(date));
+        assertNull(parseCookieDate(date, 0, date.length()));
+        assertEquals(expected, parseHttpDate("[" + date + "]", 1, date.length() + 1));
+        assertEquals(expected, parseHttpDate("Saturday, 31-Dec-16 23:59:60 GMT"));
+        assertEquals(expected, parseHttpDate("Sat Dec 31 23:59:60 2016"));
+        assertEquals(expected, parseHttpDate("Sat, 31 Dec 2016 23:59:59 GMT"));
+        assertEquals(new Date(expected.getTime() + 1000), parseHttpDate("Sun, 01 Jan 2017 00:00:00 GMT"));
+    }
+
+    @Test
+    public void testRejectInvalidLeapSecond() {
+        assertNull(parseHttpDate("Sat, 31 Dec 2016 22:59:60 GMT"));
+        assertNull(parseHttpDate("Sat, 31 Dec 2016 23:58:60 GMT"));
+        assertNull(parseHttpDate("Sat, 31 Dec 2016 23:59:61 GMT"));
+        assertNull(parseHttpDate("Wed, 31 Jun 2015 23:59:60 GMT"));
+    }
+
+    @Test
     public void testParseWithSingleDigitDay() {
         assertEquals(DATE, parseHttpDate("Sun, 6 Nov 1994 08:49:37 GMT"));
     }
