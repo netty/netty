@@ -110,7 +110,8 @@ public class EpollDatagramChannelTest {
     @Timeout(10)
     public void testIpv4SocketRejectsIpv6RecipientInBatch() throws Exception {
         EventLoopGroup group = new EpollEventLoopGroup(1);
-        try (DatagramSocket receiver = new DatagramSocket(new InetSocketAddress(LOCALHOST4, 0))) {
+        DatagramSocket receiver = new DatagramSocket(new InetSocketAddress(LOCALHOST4, 0));
+        try {
             receiver.setSoTimeout(5000);
             InetSocketAddress ipv4Recipient = (InetSocketAddress) receiver.getLocalSocketAddress();
             // The IPv6 destination ends in the same bytes as the IPv4 destination.
@@ -143,6 +144,7 @@ public class EpollDatagramChannelTest {
                 sender.close().sync();
             }
         } finally {
+            receiver.close();
             group.shutdownGracefully();
         }
     }
