@@ -89,15 +89,6 @@ public class Http3ControlStreamInboundHandlerTest extends
     }
 
     @Override
-    protected void afterSettingsFrameRead(Http3SettingsFrame settingsFrame) {
-        if (!qpackAttributes.dynamicTableDisabled()) {
-            // settings frame initialize QPACK streams
-            readAndReleaseStreamHeader(qPACKEncoderStream());
-            readAndReleaseStreamHeader(qPACKDecoderStream());
-        }
-    }
-
-    @Override
     protected ChannelHandler newHandler(boolean server) {
         return new Http3ControlStreamInboundHandler(server, new ChannelInboundHandlerAdapter(), qpackEncoder,
                 remoteControlStreamHandler);
@@ -238,10 +229,8 @@ public class Http3ControlStreamInboundHandlerTest extends
         Object streamType = qPACKEncoderStream().readOutbound();
         assertNotNull(streamType);
         ReferenceCountUtil.release(streamType);
+        assertFalse(qpackAttributes.decoderStreamAvailable());
 
-        streamType = qPACKDecoderStream().readOutbound();
-        assertNotNull(streamType);
-        ReferenceCountUtil.release(streamType);
         return channel;
     }
 
