@@ -120,18 +120,51 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
     /**
      * Decodes a version 2, binary proxy protocol header.
      *
+     * <p>The header starts at the current reader index and must contain the full
+     * {@code 16 + address information length} bytes. The binary prefix is validated.
+     * On success the reader index is advanced to the end of the header, so trailing
+     * bytes (for example a payload) are left unread. The returned message is
+     * reference-counted and must be released by the caller.
+     *
      * @param header                     a version 2 proxy protocol header
      * @return                           {@link HAProxyMessage} instance
      * @throws HAProxyProtocolException  if any portion of the header is invalid
      */
-    static HAProxyMessage decodeHeader(ByteBuf header) {
+    public static HAProxyMessage decodeHeader(ByteBuf header) {
         ObjectUtil.checkNotNull(header, "header");
 
-        if (header.readableBytes() < 16) {
+        final int start = header.readerIndex();
+        final int readable = header.readableBytes();
+        if (readable < 16) {
             throw new HAProxyProtocolException(
-                    "incomplete header: " + header.readableBytes() + " bytes (expected: 16+ bytes)");
+                    "incomplete header: " + readable + " bytes (expected: 16+ bytes)");
+        }
+        if (!hasBinaryPrefix(header, start)) {
+            throw new HAProxyProtocolException("invalid binary prefix");
         }
 
+        // Per spec, the 15th and 16th bytes contain the address information length.
+        final int headerLength = 16 + header.getUnsignedShort(start + 14);
+        if (readable < headerLength) {
+            throw new HAProxyProtocolException(
+                    "incomplete header: " + readable + " bytes (expected: " + headerLength + " bytes)");
+        }
+
+        final HAProxyMessage message = decodeHeaderFrame(header.slice(start, headerLength));
+        header.readerIndex(start + headerLength);
+        return message;
+    }
+
+    private static boolean hasBinaryPrefix(ByteBuf header, int index) {
+        for (int i = 0; i < HAProxyConstants.BINARY_PREFIX.length; i++) {
+            if (header.getByte(index + i) != HAProxyConstants.BINARY_PREFIX[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static HAProxyMessage decodeHeaderFrame(ByteBuf header) {
         // Per spec, the 13th byte is the protocol version and command byte
         header.skipBytes(12);
         final byte verCmdByte = header.readByte();
@@ -360,11 +393,14 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
     /**
      * Decodes a version 1, human-readable proxy protocol header.
      *
+     * <p>The header must not include a trailing CRLF. The returned message is
+     * reference-counted and must be released by the caller.
+     *
      * @param header                     a version 1 proxy protocol header
      * @return                           {@link HAProxyMessage} instance
      * @throws HAProxyProtocolException  if any portion of the header is invalid
      */
-    static HAProxyMessage decodeHeader(String header) {
+    public static HAProxyMessage decodeHeader(String header) {
         if (header == null) {
             throw new HAProxyProtocolException("header");
         }
