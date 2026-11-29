@@ -16,7 +16,6 @@
 package io.netty.resolver.dns;
 
 import io.netty.handler.codec.dns.DnsRecord;
-import io.netty.util.internal.StringUtil;
 
 import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
 
@@ -75,9 +74,5 @@ final class DnsCachePolicy {
 
     static boolean emptyAdditionals(DnsRecord[] additionals) {
         return additionals == null || additionals.length == 0;
-    }
-
-    static String appendDot(String hostname) {
-        return StringUtil.endsWith(hostname, '.') ? hostname : hostname + '.';
     }
 }

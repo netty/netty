@@ -718,6 +718,23 @@ public class DnsNameResolver extends InetNameResolver {
         return ndots;
     }
 
+    /**
+     * Returns whether {@code hostname} has at least {@link #ndots()} dots, so that it is tried as is before the
+     * search domains.
+     */
+    final boolean hasNDots(String hostname) {
+        for (int idx = hostname.length() - 1, dots = 0; idx >= 0; idx--) {
+            if (hostname.charAt(idx) == '.' && ++dots >= ndots) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String appendDot(String hostname) {
+        return StringUtil.endsWith(hostname, '.') ? hostname : hostname + '.';
+    }
+
     final boolean supportsAAAARecords() {
         return supportsAAAARecords;
     }

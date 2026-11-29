@@ -111,7 +111,7 @@ public class DefaultDnsCache implements DnsCache {
     @Override
     public boolean clear(String hostname) {
         checkNotNull(hostname, "hostname");
-        return resolveCache.clear(DnsCachePolicy.appendDot(hostname));
+        return resolveCache.clear(DnsNameResolver.appendDot(hostname));
     }
 
     @Override
@@ -121,7 +121,7 @@ public class DefaultDnsCache implements DnsCache {
             return Collections.<DnsCacheEntry>emptyList();
         }
 
-        final List<? extends DnsCacheEntry> entries = resolveCache.get(DnsCachePolicy.appendDot(hostname));
+        final List<? extends DnsCacheEntry> entries = resolveCache.get(DnsNameResolver.appendDot(hostname));
         if (entries == null || entries.isEmpty()) {
             return entries;
         }
@@ -138,7 +138,7 @@ public class DefaultDnsCache implements DnsCache {
         if (!policy.cachesResult(additionals)) {
             return e;
         }
-        resolveCache.cache(DnsCachePolicy.appendDot(hostname), e, policy.ttl(originalTtl), loop);
+        resolveCache.cache(DnsNameResolver.appendDot(hostname), e, policy.ttl(originalTtl), loop);
         return e;
     }
 
@@ -153,7 +153,7 @@ public class DefaultDnsCache implements DnsCache {
             return e;
         }
 
-        resolveCache.cache(DnsCachePolicy.appendDot(hostname), e, policy.negativeTtl(), loop);
+        resolveCache.cache(DnsNameResolver.appendDot(hostname), e, policy.negativeTtl(), loop);
         return e;
     }
 

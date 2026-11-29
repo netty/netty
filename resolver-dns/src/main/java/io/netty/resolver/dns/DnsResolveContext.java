@@ -237,7 +237,7 @@ abstract class DnsResolveContext<T> {
         if (searchDomains.length == 0 || parent.ndots() == 0 || StringUtil.endsWith(hostname, '.')) {
             internalResolve(hostname, promise);
         } else {
-            final boolean startWithoutSearchDomain = hasNDots();
+            final boolean startWithoutSearchDomain = parent.hasNDots(hostname);
             final String initialHostname = startWithoutSearchDomain ? hostname : hostname + '.' + searchDomains[0];
             final int initialSearchDomainIdx = startWithoutSearchDomain ? 0 : 1;
 
@@ -273,15 +273,6 @@ abstract class DnsResolveContext<T> {
             });
             doSearchDomainQuery(initialHostname, searchDomainPromise);
         }
-    }
-
-    private boolean hasNDots() {
-        for (int idx = hostname.length() - 1, dots = 0; idx >= 0; idx--) {
-            if (hostname.charAt(idx) == '.' && ++dots >= parent.ndots()) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static final class SearchDomainUnknownHostException extends UnknownHostException {
