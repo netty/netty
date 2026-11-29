@@ -698,9 +698,34 @@ public class HttpConversionUtilTest {
     }
 
     @Test
+    public void toFullHttpRequestTestReleasesRequest() {
+        DefaultHttp2Headers h2Headers = new DefaultHttp2Headers(false);
+        h2Headers.method("GET");
+        h2Headers.path("/");
+        // triggers a failure during header conversion after a DefaultFullHttpRequest is constructed
+        h2Headers.add(":fake-pseudo", "value");
+
+        ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, () -> HttpConversionUtil.toFullHttpRequest(2, h2Headers, buffer, true));
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
     public void toFullHttpResponseTestReleasesContentWithIllegalStatus() {
         DefaultHttp2Headers h2Headers = new DefaultHttp2Headers();
         h2Headers.status("101");
+
+        ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, () -> HttpConversionUtil.toFullHttpResponse(2, h2Headers, buffer, true));
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpResponseTestReleasesResponse() {
+        DefaultHttp2Headers h2Headers = new DefaultHttp2Headers(false);
+        h2Headers.status("200");
+        // triggers a failure during header conversion after a DefaultFullHttpResponse is constructed
+        h2Headers.add(":fake-pseudo", "value");
 
         ByteBuf buffer = Unpooled.buffer();
         assertThrows(Http2Exception.class, () -> HttpConversionUtil.toFullHttpResponse(2, h2Headers, buffer, true));

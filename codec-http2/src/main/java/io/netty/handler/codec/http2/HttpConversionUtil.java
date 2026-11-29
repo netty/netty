@@ -249,7 +249,7 @@ public final class HttpConversionUtil {
     public static FullHttpResponse toFullHttpResponse(int streamId, Http2Headers http2Headers, ByteBuf content,
                                                       boolean validateHttpHeaders)
                     throws Http2Exception {
-        final FullHttpResponse msg;
+        FullHttpResponse msg = null;
         try {
             HttpResponseStatus status = parseStatus(http2Headers.status());
             // HTTP/2 does not define a way to carry the version or reason phrase that is included in an
@@ -258,10 +258,18 @@ public final class HttpConversionUtil {
                 validateHttpHeaders);
             addHttp2ToHttpHeaders(streamId, http2Headers, msg, false);
         } catch (Http2Exception e) {
-            content.release();
+            if (msg != null) {
+                msg.release();
+            } else {
+                content.release();
+            }
             throw e;
         } catch (Throwable t) {
-            content.release();
+            if (msg != null) {
+                msg.release();
+            } else {
+                content.release();
+            }
             throw streamError(streamId, PROTOCOL_ERROR, t, "HTTP/2 to HTTP/1.x headers conversion error");
         }
         return msg;
@@ -311,7 +319,7 @@ public final class HttpConversionUtil {
      */
     public static FullHttpRequest toFullHttpRequest(int streamId, Http2Headers http2Headers, ByteBuf content,
                                                 boolean validateHttpHeaders) throws Http2Exception {
-        final FullHttpRequest msg;
+        FullHttpRequest msg = null;
         try {
             // HTTP/2 does not define a way to carry the version identifier that is included in the HTTP/1.1 request
             // line.
@@ -322,10 +330,18 @@ public final class HttpConversionUtil {
                             .toString()), path.toString(), content, validateHttpHeaders);
             addHttp2ToHttpHeaders(streamId, http2Headers, msg, false);
         } catch (Http2Exception e) {
-            content.release();
+            if (msg != null) {
+                msg.release();
+            } else {
+                content.release();
+            }
             throw e;
         } catch (Throwable t) {
-            content.release();
+            if (msg != null) {
+                msg.release();
+            } else {
+                content.release();
+            }
             throw streamError(streamId, PROTOCOL_ERROR, t, "HTTP/2 to HTTP/1.x headers conversion error");
         }
         return msg;
