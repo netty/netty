@@ -58,6 +58,12 @@ final class QpackAttributes {
         encoderStreamPromise.addListener(listener);
     }
 
+    void removeWhenEncoderStreamAvailable(GenericFutureListener<Future<? super QuicStreamChannel>> listener) {
+        assert !dynamicTableDisabled;
+        assert encoderStreamPromise != null;
+        encoderStreamPromise.removeListener(listener);
+    }
+
     void whenDecoderStreamAvailable(GenericFutureListener<Future<? super QuicStreamChannel>> listener) {
         assert !dynamicTableDisabled;
         assert decoderStreamPromise != null;
