@@ -84,11 +84,32 @@ final class QpackAttributes {
     }
 
     void encoderStream(QuicStreamChannel encoderStream) {
+        encoderStreamCreated(encoderStream);
+        notifyEncoderStreamAvailable();
+    }
+
+    /**
+     * Sets the encoder stream without notifying the listeners registered via
+     * {@link #whenEncoderStreamAvailable(GenericFutureListener)}. This allows to configure the dynamic table before
+     * listeners (which may encode buffered headers) are notified.
+     * {@link #notifyEncoderStreamAvailable()} must be called afterwards.
+     */
+    void encoderStreamCreated(QuicStreamChannel encoderStream) {
         assert channel.eventLoop().inEventLoop();
         assert !dynamicTableDisabled;
         assert encoderStreamPromise != null;
         assert this.encoderStream == null;
         this.encoderStream = requireNonNull(encoderStream);
+    }
+
+    /**
+     * Notifies the listeners registered via {@link #whenEncoderStreamAvailable(GenericFutureListener)}. Must be
+     * called once after {@link #encoderStreamCreated(QuicStreamChannel)}.
+     */
+    void notifyEncoderStreamAvailable() {
+        assert channel.eventLoop().inEventLoop();
+        assert encoderStream != null;
+        assert encoderStreamPromise != null;
         encoderStreamPromise.setSuccess(encoderStream);
     }
 
