@@ -32,6 +32,25 @@ public class HttpRequestEncoder extends HttpObjectEncoder<HttpRequest> {
     private static final int SLASH_AND_SPACE_SHORT = (SLASH << 8) | SP;
     private static final int SPACE_SLASH_AND_SPACE_MEDIUM = (SP << 16) | SLASH_AND_SPACE_SHORT;
 
+    private final boolean preservePathlessAbsoluteOptions;
+
+    /**
+     * Creates an encoder that uses the default slash normalization for absolute-form request targets.
+     */
+    public HttpRequestEncoder() {
+        this(false);
+    }
+
+    /**
+     * Creates an encoder with the specified absolute-form {@code OPTIONS} target behavior.
+     *
+     * @param preservePathlessAbsoluteOptions if {@code true}, do not add a slash to an absolute-form
+     *                                        {@code OPTIONS} target with an HTTP or HTTPS scheme and no path or query
+     */
+    public HttpRequestEncoder(boolean preservePathlessAbsoluteOptions) {
+        this.preservePathlessAbsoluteOptions = preservePathlessAbsoluteOptions;
+    }
+
     @Override
     public boolean acceptOutboundMessage(Object msg) throws Exception {
         return super.acceptOutboundMessage(msg) && !(msg instanceof HttpResponse);
@@ -58,8 +77,9 @@ public class HttpRequestEncoder extends HttpObjectEncoder<HttpRequest> {
                 int index = uri.indexOf(QUESTION_MARK, authorityStart);
                 if (index == -1) {
                     if (uri.lastIndexOf(SLASH) < authorityStart) {
-                        // Preserve the server-wide absolute-form OPTIONS target (RFC 9112 section 3.2.4).
-                        needSlash = !HttpMethod.OPTIONS.equals(request.method()) || !isHttpScheme(uri, schemeEnd);
+                        // Preserve the server-wide OPTIONS target only when enabled (RFC 9112 section 3.2.4).
+                        needSlash = !preservePathlessAbsoluteOptions
+                                || !HttpMethod.OPTIONS.equals(request.method()) || !isHttpScheme(uri, schemeEnd);
                     }
                 } else {
                     if (uri.lastIndexOf(SLASH, index) < authorityStart) {
