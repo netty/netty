@@ -79,7 +79,7 @@ public final class DateFormatter {
             };
 
     /**
-     * Parse an HTTP date. A leap second at 23:59:60 UTC is mapped to 23:59:59 on the same day.
+     * Parse an HTTP date. A leap second at 23:59:60 UTC is mapped to 00:00:00 UTC on the next day.
      * @param txt text to parse
      * @return a {@link Date}, or null if text couldn't be parsed
      */
@@ -88,7 +88,7 @@ public final class DateFormatter {
     }
 
     /**
-     * Parse an HTTP date. A leap second at 23:59:60 UTC is mapped to 23:59:59 on the same day.
+     * Parse an HTTP date. A leap second at 23:59:60 UTC is mapped to 00:00:00 UTC on the next day.
      * @param txt text to parse
      * @param start the start index inside {@code txt}
      * @param end the end index inside {@code txt}
@@ -415,14 +415,12 @@ public final class DateFormatter {
 
     private boolean normalizeAndValidate() {
         // RFC 9110 allows a UTC leap second. RFC 6265 limits cookie-date seconds to 59.
-        if (!cookieDate && hours == 23 && minutes == 59 && seconds == 60) {
-            seconds = 59;
-        }
+        boolean leapSecond = !cookieDate && hours == 23 && minutes == 59 && seconds == 60;
         if (dayOfMonth < 1
                 || dayOfMonth > 31
                 || hours > 23
                 || minutes > 59
-                || seconds > 59) {
+                || (seconds > 59 && !leapSecond)) {
             return false;
         }
 

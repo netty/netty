@@ -35,15 +35,16 @@ public class DateFormatterTest {
 
     @Test
     public void testParseHttpLeapSecond() {
-        Date expected = new Date(1483228799000L);
+        Date expected = new Date(1483228800000L);
+        assertEquals(new Date(1435708800000L), parseHttpDate("Tue, 30 Jun 2015 23:59:60 GMT"));
         String date = "Sat, 31 Dec 2016 23:59:60 GMT";
         assertEquals(expected, parseHttpDate(date));
         assertNull(parseCookieDate(date, 0, date.length()));
         assertEquals(expected, parseHttpDate("[" + date + "]", 1, date.length() + 1));
         assertEquals(expected, parseHttpDate("Saturday, 31-Dec-16 23:59:60 GMT"));
         assertEquals(expected, parseHttpDate("Sat Dec 31 23:59:60 2016"));
-        assertEquals(expected, parseHttpDate("Sat, 31 Dec 2016 23:59:59 GMT"));
-        assertEquals(new Date(expected.getTime() + 1000), parseHttpDate("Sun, 01 Jan 2017 00:00:00 GMT"));
+        assertEquals(new Date(1483228799000L), parseHttpDate("Sat, 31 Dec 2016 23:59:59 GMT"));
+        assertEquals(expected, parseHttpDate("Sun, 01 Jan 2017 00:00:00 GMT"));
     }
 
     @Test
