@@ -56,12 +56,18 @@
       <artifactId>jctools-core</artifactId>
       <!-- Need compile scope to be taken into account by shade plugin -->
       <scope>compile</scope>
+      <!-- Shaded into our jar. Optional so that it is not exposed to consumers on Maven 4, where
+           the dependency-reduced POM written by the shade plugin is not what gets published. -->
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.jctools</groupId>
       <artifactId>jctools-core-jdk11</artifactId>
       <!-- Need compile scope to be taken into account by shade plugin -->
       <scope>compile</scope>
+      <!-- Shaded into our jar. Optional so that it is not exposed to consumers on Maven 4, where
+           the dependency-reduced POM written by the shade plugin is not what gets published. -->
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.jetbrains</groupId>

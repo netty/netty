@@ -24,7 +24,7 @@
   </parent>
 
   <artifactId>netty-testsuite-native-image</artifactId>
-  <packaging>${packaging.type}</packaging>
+  <packaging>jar</packaging>
 
   <name>Netty/Testsuite/NativeImage</name>
 
@@ -33,7 +33,6 @@
     <!-- Do not deploy this module -->
     <skipDeploy>true</skipDeploy>
     <maven.javadoc.skip>true</maven.javadoc.skip>
-    <packaging.type>jar</packaging.type>
     <native.maven.plugin.version>0.10.6</native.maven.plugin.version>
     <native.classifier>${os.detected.name}-${os.detected.arch}</native.classifier>
   </properties>
