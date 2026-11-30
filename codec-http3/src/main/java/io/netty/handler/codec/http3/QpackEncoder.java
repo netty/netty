@@ -606,9 +606,11 @@ final class QpackEncoder {
     }
 
     /**
-     * Whether the dynamic table must not be used to encode the next header field: either because it was disabled
-     * for this connection, or because we are already tracking {@link #MAX_OUTSTANDING_SECTIONS} field sections
-     * that are awaiting a Section Acknowledgment or Stream Cancellation instruction from the peer.
+     * Whether the dynamic table must not be used to encode the next header field: either because the encoder stream
+     * is not available (the dynamic table was disabled for this connection, or the encoder stream was not opened yet,
+     * for example when buffered writes are drained because the stream was closed), or because we are already tracking
+     * {@link #MAX_OUTSTANDING_SECTIONS} field sections that are awaiting a Section Acknowledgment or Stream
+     * Cancellation instruction from the peer.
      *
      * @param qpackAttributes  the attributes used.
      * @return {@code true} if the dynamic table can't be used, {@code false} otherwise.
