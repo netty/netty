@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.nio.channels.ClosedChannelException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
@@ -783,6 +784,26 @@ public class Http3FrameCodecTest {
         Http3TestUtils.assertFrameEquals(second, readFrame);
 
         assertFalse(codecChannel.finish());
+    }
+
+    @Test
+    public void testBufferedHeadersWrittenWhenStreamClosedBeforeEncoderStreamAvailable() throws Exception {
+        setUp(0, true);
+        Http3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
+        addRequestHeaders(headersFrame.headers());
+        // The encoder stream is not available yet, so the write is buffered.
+        assertFalse(codecChannel.writeOutbound(headersFrame));
+        assertFalse(qpackAttributes.encoderStreamAvailable());
+
+        // Closing the stream drains the buffered write while the encoder stream is still not available. The headers
+        // must be encoded without using the dynamic table.
+        codecChannel.close().syncUninterruptibly();
+        // The buffered write fails as the channel is closed, but encoding it must not fail otherwise.
+        assertThrows(ClosedChannelException.class, codecChannel::checkException);
+
+        // Completing the encoder stream later must not touch the already closed stream again.
+        setQpackEncoderStream();
+        codecChannel.checkException();
     }
 
     @Test
