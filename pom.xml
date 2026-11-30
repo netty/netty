@@ -688,7 +688,7 @@
           <plugin>
             <groupId>org.jacoco</groupId>
             <artifactId>jacoco-maven-plugin</artifactId>
-            <version>0.7.7.201606060606</version>
+            <version>0.8.14</version>
             <executions>
               <execution>
                 <id>jacoco-prepare-agent</id>
@@ -1668,7 +1668,7 @@
       </plugin>
       <plugin>
         <artifactId>maven-checkstyle-plugin</artifactId>
-        <version>3.1.0</version>
+        <version>3.6.0</version>
         <executions>
           <execution>
             <id>check-style</id>
@@ -1728,7 +1728,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>xml-maven-plugin</artifactId>
-        <version>1.0.1</version>
+        <version>1.1.0</version>
         <executions>
           <execution>
             <id>check-style</id>
@@ -1817,7 +1817,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>build-helper-maven-plugin</artifactId>
-        <version>1.10</version>
+        <version>3.6.1</version>
         <executions>
           <execution>
             <id>parse-version</id>
@@ -1881,7 +1881,7 @@
       </plugin>
       <plugin>
         <artifactId>maven-deploy-plugin</artifactId>
-        <version>2.8.2</version>
+        <version>3.1.4</version>
         <configuration>
           <retryFailedDeploymentCount>10</retryFailedDeploymentCount>
           <skip>${skipDeploy}</skip>
@@ -2018,7 +2018,7 @@
       <plugin>
         <groupId>de.thetaphi</groupId>
         <artifactId>forbiddenapis</artifactId>
-        <version>2.2</version>
+        <version>3.9</version>
       </plugin>
       <plugin>
         <groupId>org.sonatype.central</groupId>
@@ -2117,7 +2117,7 @@
         </plugin>
         <plugin>
           <artifactId>maven-clean-plugin</artifactId>
-          <version>3.0.0</version>
+          <version>3.5.0</version>
         </plugin>
         <plugin>
           <artifactId>maven-resources-plugin</artifactId>
@@ -2192,7 +2192,7 @@
         </plugin>
         <plugin>
           <artifactId>maven-assembly-plugin</artifactId>
-          <version>2.6</version>
+          <version>3.7.1</version>
         </plugin>
         <plugin>
           <artifactId>maven-jxr-plugin</artifactId>
@@ -2218,7 +2218,7 @@
         <plugin>
           <groupId>org.codehaus.mojo</groupId>
           <artifactId>build-helper-maven-plugin</artifactId>
-          <version>1.10</version>
+          <version>3.6.1</version>
         </plugin>
         <plugin>
           <groupId>org.fusesource.hawtjni</groupId>
@@ -2258,7 +2258,7 @@
         <plugin>
           <groupId>de.thetaphi</groupId>
           <artifactId>forbiddenapis</artifactId>
-          <version>2.2</version>
+          <version>3.9</version>
           <executions>
             <execution>
               <id>check-forbidden-apis</id>
