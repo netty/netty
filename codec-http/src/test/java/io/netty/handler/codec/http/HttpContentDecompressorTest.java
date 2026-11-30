@@ -90,6 +90,34 @@ public class HttpContentDecompressorTest {
 
     // See https://github.com/netty/netty/issues/15053.
     @Test
+    public void testFlowControlHandlerEmitsOneMessagePerReadAfterEmptyRead() {
+        final AtomicInteger reads = new AtomicInteger();
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new FlowControlHandler(),
+                new HttpContentDecompressor(0),
+                new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        reads.incrementAndGet();
+                        ReferenceCountUtil.release(msg);
+                    }
+                });
+        channel.config().setAutoRead(false);
+
+        channel.read();
+        // An upstream read cycle without a message, as when the HTTP decoder in front has only part of the headers.
+        channel.flushInbound();
+
+        HttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+        response.headers().set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
+        assertFalse(channel.writeInbound(response, new DefaultHttpContent(Unpooled.EMPTY_BUFFER)));
+
+        assertEquals(1, reads.get());
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    // See https://github.com/netty/netty/issues/15053.
+    @Test
     public void testFlowControlHandlerEmitsOneMessagePerRead() {
         final AtomicInteger reads = new AtomicInteger();
         final AtomicInteger readCompletes = new AtomicInteger();
