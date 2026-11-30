@@ -1889,8 +1889,9 @@
       </plugin>
       <plugin>
         <artifactId>maven-release-plugin</artifactId>
-        <!-- Downgrade to 2.4.1 if release fails -->
-        <version>2.5.3</version>
+        <!-- Downgrade to 2.5.3 (and add maven-scm-api and maven-scm-provider-gitexe 1.9.4 as plugin
+             dependencies) if release fails -->
+        <version>3.3.1</version>
         <configuration>
           <useReleaseProfile>false</useReleaseProfile>
           <arguments>-P restricted-release,sonatype-oss-release,full</arguments>
@@ -1898,18 +1899,6 @@
           <allowTimestampedSnapshots>false</allowTimestampedSnapshots>
           <tagNameFormat>netty-@{project.version}</tagNameFormat>
         </configuration>
-        <dependencies>
-          <dependency>
-            <groupId>org.apache.maven.scm</groupId>
-            <artifactId>maven-scm-api</artifactId>
-            <version>1.9.4</version>
-          </dependency>
-          <dependency>
-            <groupId>org.apache.maven.scm</groupId>
-            <artifactId>maven-scm-provider-gitexe</artifactId>
-            <version>1.9.4</version>
-          </dependency>
-        </dependencies>
       </plugin>
 
       <!-- Ensure to put maven-antrun-plugin at the end of the plugin list
