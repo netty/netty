@@ -614,7 +614,10 @@ final class QpackEncoder {
      * @return {@code true} if the dynamic table can't be used, {@code false} otherwise.
      */
     private boolean isDynamicTableUnavailable(QpackAttributes qpackAttributes) {
-        return qpackAttributes.dynamicTableDisabled() || outstandingSections >= MAX_OUTSTANDING_SECTIONS;
+        // The dynamic table can only be used once the encoder stream is available. Headers may be encoded before that
+        // (for example when buffered writes are drained because the stream was closed), in which case we need to
+        // fall back to the static table and literals.
+        return !qpackAttributes.encoderStreamAvailable() || outstandingSections >= MAX_OUTSTANDING_SECTIONS;
     }
 
     // Visible for tests
