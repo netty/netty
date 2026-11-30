@@ -238,7 +238,23 @@ public final class HttpClientCodec extends CombinedChannelDuplexHandler<HttpResp
      */
     public HttpClientCodec(
             HttpDecoderConfig config, boolean parseHttpAfterConnectRequest, boolean failOnMissingResponse) {
-        init(new Decoder(config), new Encoder());
+        this(config, parseHttpAfterConnectRequest, failOnMissingResponse, false);
+    }
+
+    /**
+     * Creates a new instance with the specified decoder options and request target encoding behavior.
+     *
+     * @param config the decoder configuration
+     * @param parseHttpAfterConnectRequest whether to keep parsing HTTP after a successful {@code CONNECT}
+     * @param failOnMissingResponse whether to fail if the channel closes with a missing response
+     * @param preservePathlessAbsoluteOptions whether to keep the path empty in an absolute-form {@code OPTIONS}
+     *                                        target with an HTTP or HTTPS scheme and no query
+     * @see HttpRequestEncoder#HttpRequestEncoder(boolean)
+     */
+    public HttpClientCodec(
+            HttpDecoderConfig config, boolean parseHttpAfterConnectRequest, boolean failOnMissingResponse,
+            boolean preservePathlessAbsoluteOptions) {
+        init(new Decoder(config), new Encoder(preservePathlessAbsoluteOptions));
         this.parseHttpAfterConnectRequest = parseHttpAfterConnectRequest;
         this.failOnMissingResponse = failOnMissingResponse;
     }
@@ -272,6 +288,10 @@ public final class HttpClientCodec extends CombinedChannelDuplexHandler<HttpResp
     private final class Encoder extends HttpRequestEncoder {
 
         boolean upgraded;
+
+        Encoder(boolean preservePathlessAbsoluteOptions) {
+            super(preservePathlessAbsoluteOptions);
+        }
 
         @Override
         protected void encode(
