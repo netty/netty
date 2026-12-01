@@ -54,7 +54,11 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         private final AtomicInteger registeredChannels = new AtomicInteger(0);
 
         TestEventExecutor(EventExecutorGroup parent, Executor executor) {
-            super(parent, executor, true, true, DEFAULT_MAX_PENDING_EXECUTOR_TASKS,
+            this(parent, executor, true);
+        }
+
+        TestEventExecutor(EventExecutorGroup parent, Executor executor, boolean supportSuspension) {
+            super(parent, executor, true, supportSuspension, DEFAULT_MAX_PENDING_EXECUTOR_TASKS,
                   RejectedExecutionHandlers.reject());
         }
 
@@ -115,17 +119,23 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         private static final Object[] ARGS = new Object[0];
 
         TestEventExecutorGroup(int minThreads, int maxThreads, long checkPeriod, TimeUnit unit) {
+            this(minThreads, maxThreads, checkPeriod, unit, true);
+        }
+
+        TestEventExecutorGroup(int minThreads, int maxThreads, long checkPeriod, TimeUnit unit,
+                               boolean supportSuspension) {
             super(maxThreads,
                   new ThreadPerTaskExecutor(Executors.defaultThreadFactory()),
                   new AutoScalingEventExecutorChooserFactory(
                           minThreads, maxThreads, checkPeriod, unit, 0.4, 0.6,
                           maxThreads, maxThreads, 2),
-                  ARGS);
+                  // newChild(...) is called from the super constructor, so pass the flag as an argument.
+                  supportSuspension ? ARGS : new Object[] { Boolean.FALSE });
         }
 
         @Override
         protected EventExecutor newChild(Executor executor, Object... args) {
-            return new TestEventExecutor(this, executor);
+            return new TestEventExecutor(this, executor, args.length == 0);
         }
     }
 
@@ -421,6 +431,30 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                 Thread.sleep(timeWindowMs);
             }
             assertTrue(pausedExecutor.isSuspended(), "Executor that was paused after idle cycles was not suspended.");
+        } finally {
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void testIdleExecutorsThatCanNotBeSuspendedStayActive() throws InterruptedException {
+        final int maxThreads = 3;
+        final int timeWindowMs = 20;
+        TestEventExecutorGroup group = new TestEventExecutorGroup(1, maxThreads,
+                timeWindowMs, TimeUnit.MILLISECONDS, false);
+        try {
+            startAllExecutors(group);
+            // Without registered channels there is nothing to drain, so executors that fail to suspend must not be
+            // taken out of rotation. Give the monitor plenty of cycles (the patience is 2 cycles) to prove it.
+            Thread.sleep(timeWindowMs * 20);
+
+            assertEquals(maxThreads, group.activeExecutorCount());
+            Set<EventExecutor> chosen = new HashSet<>();
+            for (int i = 0; i < 4 * maxThreads; i++) {
+                chosen.add(group.next());
+            }
+            assertEquals(maxThreads, chosen.size());
         } finally {
             group.shutdownGracefully().syncUninterruptibly();
         }

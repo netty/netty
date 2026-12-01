@@ -442,11 +442,11 @@ public final class AutoScalingEventExecutorChooserFactory implements EventExecut
                                 // Reset cycles upon suspension so it doesn't get immediately re-suspended on wake-up.
                                 idleChild.resetBusyCycles();
                                 idleChild.resetIdleCycles();
-                            } else {
-                                // If failed to suspend, we add it to the paused children to later be able to suspend it
-                                toPause.add(idleChild);
+                                changed = true;
                             }
-                            changed = true;
+                            // If it can't be suspended (e.g. suspension is not supported) it has no channels to drain,
+                            // so keep it active and retry in the next cycle. Pausing it would take it out of rotation
+                            // without any way to ever suspend it.
                         }
                     }
                     // If we have extra threads to remove then we can pause the executors that are idle
