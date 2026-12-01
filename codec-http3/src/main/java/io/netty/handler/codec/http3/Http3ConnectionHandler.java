@@ -133,6 +133,21 @@ public abstract class Http3ConnectionHandler extends ChannelInboundHandlerAdapte
                             Http3.setLocalControlStream(channel, (QuicStreamChannel) f.getNow());
                         }
                     });
+
+            if (!disableQpackDynamicTable) {
+                QpackAttributes attributes = Http3.getQpackAttributes(channel);
+                assert attributes != null;
+                // request streams can close before peer SETTINGS, retaining listeners on the decoder stream promise
+                channel.createStream(QuicStreamType.UNIDIRECTIONAL,
+                        new Http3ControlStreamInboundHandler.QPackDecoderStreamInitializer(attributes))
+                        .addListener(f -> {
+                            if (!f.isSuccess()) {
+                                ctx.fireExceptionCaught(new Http3Exception(Http3ErrorCode.H3_STREAM_CREATION_ERROR,
+                                        "Unable to open QPACK decoder stream", f.cause()));
+                                ctx.close();
+                            }
+                        });
+            }
         }
     }
 
