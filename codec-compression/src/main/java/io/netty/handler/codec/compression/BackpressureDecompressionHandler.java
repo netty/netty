@@ -17,6 +17,7 @@ package io.netty.handler.codec.compression;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.socket.ChannelInputShutdownEvent;
 import io.netty.util.internal.ObjectUtil;
 import io.netty.util.internal.UnstableApi;
 
@@ -27,9 +28,11 @@ import io.netty.util.internal.UnstableApi;
  * <p>
  * Disable auto-read on the channel to enforce the configured backpressure limits.
  * <p>
- * When the channel becomes inactive after some input was received, but before the compressed stream ended, the
- * end of the input is passed to the decompressor, which fails with a {@link DecompressionException} if the stream
- * was truncated.
+ * When the channel becomes inactive or its input is shut down after some input was received, but before the
+ * compressed stream ended, the remaining output is forwarded regardless of backpressure, and the end of the input is
+ * passed to the decompressor, which fails with a {@link DecompressionException} if the stream was truncated.
+ * <p>
+ * Messages that are not {@link ByteBuf}s are forwarded unchanged.
  */
 @UnstableApi
 public final class BackpressureDecompressionHandler extends AbstractBackpressureDecompressionHandler {
@@ -73,30 +76,42 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
             channelReadComplete(ctx);
             return;
         }
+        if (evt instanceof ChannelInputShutdownEvent) {
+            inputClosed(ctx);
+        }
         super.userEventTriggered(ctx, evt);
     }
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        inputClosed(ctx);
+        ctx.fireChannelInactive();
+    }
+
+    private void inputClosed(ChannelHandlerContext ctx) throws Exception {
         // Like the ByteToMessageDecoder based decoders, treat the end of the connection as the end of the input, so
         // that a truncated stream fails instead of looking complete. No input at all is not truncated.
         if (inputReceived && !endOfOutput) {
-            channelRead(ctx, EndOfContentEvent.INSTANCE);
-            channelReadComplete(ctx);
+            ignoreBackpressure(ctx);
+            if (!endOfOutput) {
+                channelRead(ctx, EndOfContentEvent.INSTANCE);
+                channelReadComplete(ctx);
+            }
         }
-        ctx.fireChannelInactive();
     }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, Object msg) throws Exception {
         if (msg == EndOfContentEvent.INSTANCE) {
             channelReadEndOfInput(ctx);
-        } else {
+        } else if (msg instanceof ByteBuf) {
             ByteBuf buf = (ByteBuf) msg;
             if (buf.isReadable()) {
                 inputReceived = true;
             }
             channelReadBytes(ctx, buf);
+        } else {
+            fireFramingMessage(ctx, msg);
         }
     }
 
@@ -108,6 +123,8 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
 
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+        inputReceived = false;
+        endOfOutput = false;
         beginDecompression(ctx, decompressorBuilder);
     }
 
@@ -117,6 +134,12 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
 
         Builder(Decompressor.AbstractDecompressorBuilder decompressorBuilder) {
             this.decompressorBuilder = ObjectUtil.checkNotNull(decompressorBuilder, "decompressorBuilder");
+        }
+
+        @Override
+        public Builder backpressureGaugeBuilder(BackpressureGauge.Builder backpressureGaugeBuilder) {
+            super.backpressureGaugeBuilder(backpressureGaugeBuilder);
+            return this;
         }
 
         /**
