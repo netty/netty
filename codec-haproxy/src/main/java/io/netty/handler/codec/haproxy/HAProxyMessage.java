@@ -164,7 +164,11 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
         return true;
     }
 
-    private static HAProxyMessage decodeHeaderFrame(ByteBuf header) {
+    /**
+     * Decodes a frame that starts at the binary prefix and contains exactly the header.
+     * The caller is responsible for validating the prefix and bounding the frame.
+     */
+    static HAProxyMessage decodeHeaderFrame(ByteBuf header) {
         // Per spec, the 13th byte is the protocol version and command byte
         header.skipBytes(12);
         final byte verCmdByte = header.readByte();
