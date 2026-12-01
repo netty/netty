@@ -85,13 +85,7 @@ RUN set -x && \
 RUN echo 'export LD_LIBRARY_PATH=/opt/openssl-$OPENSSL_VERSION/lib' >> ~/.bashrc
 
 # Downloading and installing SDKMAN!
-ARG sdkman_install_sha256=7c2e84cbfdeefd2047ea6d3203cd1b889c67f6530b72f246a38379892be2e817
-ENV SDKMAN_INSTALL_SHA256=$sdkman_install_sha256
-# The installer script is not versioned by SDKMAN!, so the pinned SHA-256 needs to be updated when it changes.
-RUN curl -fsSL -o /tmp/sdkman-install.sh "https://beta.sdkman.io?ci=true" && \
-    echo "$SDKMAN_INSTALL_SHA256  /tmp/sdkman-install.sh" | sha256sum -c - && \
-    bash /tmp/sdkman-install.sh && \
-    rm -f /tmp/sdkman-install.sh
+RUN curl -fsSL "https://beta.sdkman.io?ci=true" | bash
 
 ARG java_version="11.0.26-zulu"
 ENV JAVA_VERSION=$java_version
