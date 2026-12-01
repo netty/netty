@@ -224,9 +224,11 @@ public class NioEventLoopTest extends AbstractEventLoopTest {
                         loop.execute(task);
                         loopStarted.set(true);
                         // Don't let the queue grow without bounds if the producer is faster than the event loop,
-                        // otherwise we may run into an OutOfMemoryError. Keep it non-empty so we still race with
-                        // the task removal on shutdown.
-                        while (executor.pendingTasks() > MAX_PENDING_TASKS && !executor.isShuttingDown()) {
+                        // otherwise we may run into an OutOfMemoryError. Keep throttling while the executor is
+                        // shutting down as it still accepts tasks until it is fully shut down, and only stop once
+                        // it is shut down so the next execute(...) is rejected. Keep the queue non-empty so we
+                        // still race with the task removal on shutdown.
+                        while (executor.pendingTasks() > MAX_PENDING_TASKS && !executor.isShutdown()) {
                             Thread.yield();
                         }
                     }
@@ -307,7 +309,7 @@ public class NioEventLoopTest extends AbstractEventLoopTest {
 
             int registered;
             // As SelectionKeys are removed in a lazy fashion in the JDK implementation we may need to query a few
-            // times before we see the right number of registered chanels.
+            // times before we see the right number of registered channels.
             while ((registered = registeredChannels(loop)) == 2) {
                 Thread.sleep(50);
             }

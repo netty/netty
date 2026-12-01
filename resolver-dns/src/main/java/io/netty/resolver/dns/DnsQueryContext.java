@@ -23,7 +23,9 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.socket.DatagramChannel;
 import io.netty.handler.codec.dns.AbstractDnsOptPseudoRrRecord;
+import io.netty.handler.codec.dns.DefaultDnsOptCookieRecord;
 import io.netty.handler.codec.dns.DnsQuery;
 import io.netty.handler.codec.dns.DnsQuestion;
 import io.netty.handler.codec.dns.DnsRecord;
@@ -41,8 +43,11 @@ import io.netty.util.internal.ThrowableUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.nio.channels.UnsupportedAddressTypeException;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
 
@@ -68,8 +73,16 @@ abstract class DnsQueryContext {
     private final Promise<AddressedEnvelope<DnsResponse, InetSocketAddress>> promise;
 
     private final DnsQuestion question;
+    // The question that is actually written to the wire. This differs from question in case when 0x20 case
+    // randomization is used.
+    private final DnsQuestion wireQuestion;
+    // true if the response must echo the name of wireQuestion with exactly the same case.
+    private final boolean exactCaseMatch;
     private final DnsRecord[] additionals;
     private final DnsRecord optResource;
+    private final DnsQueryProtection protection;
+    // null if no cookie is sent with the query.
+    private final byte[] clientCookie;
 
     private final boolean recursionDesired;
 
@@ -82,6 +95,9 @@ abstract class DnsQueryContext {
 
     private int id = Integer.MIN_VALUE;
 
+    // Only accessed from the EventLoop of the channel.
+    private boolean tcpRetryStarted;
+
     DnsQueryContext(Channel channel,
                     InetSocketAddress nameServerAddr,
                     DnsQueryContextManager queryContextManager,
@@ -90,15 +106,24 @@ abstract class DnsQueryContext {
                     boolean recursionDesired,
                     long queryTimeoutMillis,
                     DnsQuestion question,
+                    DnsQuestion wireQuestion,
                     DnsRecord[] additionals,
                     Promise<AddressedEnvelope<DnsResponse, InetSocketAddress>> promise,
                     Bootstrap socketBootstrap,
-                    boolean retryWithTcpOnTimeout) {
+                    boolean retryWithTcpOnTimeout,
+                    DnsQueryProtection protection) {
         this.channel = checkNotNull(channel, "channel");
         this.queryContextManager = checkNotNull(queryContextManager, "queryContextManager");
         this.queryLifecycleObserver = checkNotNull(queryLifecycleObserver, "queryLifecycleObserver");
         this.nameServerAddr = checkNotNull(nameServerAddr, "nameServerAddr");
         this.question = checkNotNull(question, "question");
+        this.protection = protection;
+        DnsQuestion wireQ = wireQuestion;
+        if (wireQ == null && protection != null && protection.isCaseRandomizationEnabled()) {
+            wireQ = protection.randomizeCase(question);
+        }
+        this.exactCaseMatch = wireQ != null;
+        this.wireQuestion = wireQ != null ? wireQ : question;
         this.additionals = checkNotNull(additionals, "additionals");
         this.promise = checkNotNull(promise, "promise");
         this.recursionDesired = recursionDesired;
@@ -111,10 +136,18 @@ abstract class DnsQueryContext {
                 // as per RFC:
                 //  - https://datatracker.ietf.org/doc/html/rfc6891#section-6.1.1
                 !hasOptRecord(additionals)) {
-            optResource = new AbstractDnsOptPseudoRrRecord(maxPayLoadSize, 0, 0) {
-                // We may want to remove this in the future and let the user just specify the opt record in the query.
-            };
+            if (protection != null && protection.isCookiesEnabled()) {
+                clientCookie = protection.newClientCookie();
+                optResource = new DefaultDnsOptCookieRecord(maxPayLoadSize, clientCookie);
+            } else {
+                clientCookie = null;
+                optResource = new AbstractDnsOptPseudoRrRecord(maxPayLoadSize, 0, 0) {
+                    // We may want to remove this in the future and let the user just specify the opt record in
+                    // the query.
+                };
+            }
         } else {
+            clientCookie = null;
             optResource = null;
         }
     }
@@ -140,12 +173,31 @@ abstract class DnsQueryContext {
     }
 
     /**
+     * Returns the {@link Channel} that is used to write the query.
+     *
+     * @return the channel.
+     */
+    final Channel channel() {
+        return channel;
+    }
+
+    /**
      * Returns the {@link DnsQuestion} that will be written as part of the {@link DnsQuery}.
      *
      * @return the question.
      */
     final DnsQuestion question() {
         return question;
+    }
+
+    /**
+     * Returns the {@link DnsQuestion} that is written to the wire. This may differ in case from
+     * {@link #question()}.
+     *
+     * @return the question.
+     */
+    final DnsQuestion wireQuestion() {
+        return wireQuestion;
     }
 
     /**
@@ -207,12 +259,11 @@ abstract class DnsQueryContext {
                 removeFromContextManager(nameServerAddr);
             }
         });
-        final DnsQuestion question = question();
         final DnsQuery query = newQuery(id, nameServerAddr);
 
         query.setRecursionDesired(recursionDesired);
 
-        query.addRecord(DnsSection.QUESTION, question);
+        query.addRecord(DnsSection.QUESTION, wireQuestion);
 
         for (DnsRecord record: additionals) {
             query.addRecord(DnsSection.ADDITIONAL, record);
@@ -224,7 +275,7 @@ abstract class DnsQueryContext {
 
         if (logger.isDebugEnabled()) {
             logger.debug("{} WRITE: {}, [{}: {}], {}",
-                    channel, protocol(), id, nameServerAddr, question);
+                    channel, protocol(), id, nameServerAddr, wireQuestion);
         }
 
         ChannelFuture f = sendQuery(query, flush);
@@ -245,6 +296,16 @@ abstract class DnsQueryContext {
 
     private void writeQuery(final DnsQuery query,
                             final boolean flush, ChannelPromise promise) {
+        if (isIncompatibleWithIpv4Channel()) {
+            // Fail early and consistently on all JDKs / transports. Depending on the JDK, a write of an IPv6 address
+            // via an IPv4 datagram socket would otherwise fail with a platform specific SocketException (JDK 8)
+            // or an UnsupportedAddressTypeException (JDK 11+), and the native transports may even silently truncate
+            // the address.
+            ReferenceCountUtil.release(query);
+            promise.setFailure(new UnsupportedAddressTypeException());
+            onQueryWriteCompletion(queryTimeoutMillis, promise);
+            return;
+        }
         final ChannelFuture writeFuture = flush ? channel.writeAndFlush(query, promise) :
                 channel.write(query, promise);
         if (writeFuture.isDone()) {
@@ -253,6 +314,20 @@ abstract class DnsQueryContext {
             writeFuture.addListener((ChannelFutureListener) future ->
                     onQueryWriteCompletion(queryTimeoutMillis, future));
         }
+    }
+
+    /**
+     * Returns {@code true} if the channel is a datagram channel bound to an IPv4 address and the nameserver can
+     * only be reached via IPv6.
+     */
+    private boolean isIncompatibleWithIpv4Channel() {
+        if (!(channel instanceof DatagramChannel) || !(nameServerAddr.getAddress() instanceof Inet6Address)) {
+            return false;
+        }
+        // IPv4-mapped IPv6 addresses are converted to Inet4Address by the JDK, so any Inet6Address here needs an
+        // IPv6 capable socket.
+        InetSocketAddress localAddress = ((DatagramChannel) channel).localAddress();
+        return localAddress != null && localAddress.getAddress() instanceof Inet4Address;
     }
 
     private void onQueryWriteCompletion(final long queryTimeoutMillis,
@@ -284,19 +359,58 @@ abstract class DnsQueryContext {
      * This method takes ownership of passed {@link AddressedEnvelope}.
      */
     void finishSuccess(AddressedEnvelope<? extends DnsResponse, InetSocketAddress> envelope, boolean truncated) {
+        finishSuccess(envelope, truncated, true);
+    }
+
+    /**
+     * @param validateCookie    {@code false} if the response was received via a different, already authenticated,
+     *                          transport (like TCP) and so does not carry a cookie that belongs to this query.
+     */
+    private void finishSuccess(AddressedEnvelope<? extends DnsResponse, InetSocketAddress> envelope,
+                               boolean truncated, boolean validateCookie) {
         // Check if the response was not truncated or if a fallback to TCP is possible.
         if (!truncated || !retryWithTcp(envelope)) {
             final DnsResponse res = envelope.content();
             if (res.count(DnsSection.QUESTION) != 1) {
                 logger.warn("{} Received a DNS response with invalid number of questions. Expected: 1, found: {}",
                         channel, envelope);
-            } else if (!question().equals(res.recordAt(DnsSection.QUESTION))) {
+            } else if (!matchesQuestion(res.recordAt(DnsSection.QUESTION))) {
                 logger.warn("{} Received a mismatching DNS response. Expected: [{}], found: {}",
-                        channel, question(), envelope);
+                        channel, wireQuestion, envelope);
+            } else if (validateCookie && !validateCookie(res)) {
+                logger.warn("{} Received a DNS response with a missing or invalid cookie: {}",
+                        channel, envelope);
             } else if (trySuccess(envelope)) {
                 return; // Ownership transferred, don't release
             }
             envelope.release();
+        }
+    }
+
+    private boolean matchesQuestion(Object responseQuestion) {
+        // Use AbstractDnsRecord.equals(...) for the type and class. It ignores the case of the name, which is
+        // what we want unless 0x20 case randomization is used. In this case the name must be echoed exactly as it was
+        // written, as otherwise the case would not add any entropy.
+        if (!question.equals(responseQuestion)) {
+            return false;
+        }
+        return !exactCaseMatch || wireQuestion.name().equals(((DnsRecord) responseQuestion).name());
+    }
+
+    private boolean validateCookie(DnsResponse res) {
+        if (clientCookie == null) {
+            return true;
+        }
+        switch (DnsQueryProtection.checkCookie(res, clientCookie)) {
+            case VALID:
+                protection.cookieReceived(nameServerAddr);
+                return true;
+            case ABSENT:
+                // A nameserver that supports cookies must echo the client cookie. Once we have seen this, a
+                // response without one must not be trusted.
+                return !protection.isCookieExpected(nameServerAddr);
+            default:
+                return false;
         }
     }
 
@@ -351,6 +465,16 @@ abstract class DnsQueryContext {
         if (socketBootstrap == null) {
             return false;
         }
+        if (tcpRetryStarted) {
+            // The query is already retried via TCP, which will complete the promise. This happens if a truncated
+            // response is received more than once, or if the query times out or a truncated response is received
+            // after the retry was started.
+            logger.debug("{} Ignoring a further TCP retry, the query is already retried via TCP: {}",
+                    channel, originalResult);
+            ReferenceCountUtil.release(originalResult);
+            return true;
+        }
+        tcpRetryStarted = true;
 
         socketBootstrap.connect(nameServerAddr).addListener((ChannelFutureListener) future -> {
             if (!future.isSuccess()) {
@@ -365,7 +489,8 @@ abstract class DnsQueryContext {
                     tcpCh.eventLoop().newPromise();
             final TcpDnsQueryContext tcpCtx = new TcpDnsQueryContext(tcpCh,
                     (InetSocketAddress) tcpCh.remoteAddress(), queryContextManager, queryLifecycleObserver, 0,
-                    recursionDesired, queryTimeoutMillis, question(), additionals, promise);
+                    recursionDesired, queryTimeoutMillis, question(), exactCaseMatch ? wireQuestion : null,
+                    additionals, promise);
             tcpCh.pipeline().addLast(TCP_ENCODER);
             tcpCh.pipeline().addLast(new TcpDnsResponseDecoder());
             tcpCh.pipeline().addLast(new ChannelInboundHandlerAdapter() {
@@ -414,7 +539,8 @@ abstract class DnsQueryContext {
             promise.addListener(
                     (FutureListener<AddressedEnvelope<DnsResponse, InetSocketAddress>>) future1 -> {
                         if (future1.isSuccess()) {
-                            finishSuccess(future1.getNow(), false);
+                            // The cookie only protects the UDP response, the TCP connection is authenticated by itself.
+                            finishSuccess(future1.getNow(), false, false);
                             // Release the original result.
                             ReferenceCountUtil.release(originalResult);
                         } else {

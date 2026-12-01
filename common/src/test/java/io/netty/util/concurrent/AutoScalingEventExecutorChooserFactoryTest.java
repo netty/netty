@@ -127,7 +127,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             super(maxThreads,
                   new ThreadPerTaskExecutor(Executors.defaultThreadFactory()),
                   new AutoScalingEventExecutorChooserFactory(
-                          minThreads, maxThreads, checkPeriod, unit, 0.4, 0.6,
+                          minThreads, maxThreads, checkPeriod, unit, 0.4, 0.7,
                           maxThreads, maxThreads, 2),
                   // newChild(...) is called from the super constructor, so pass the flag as an argument.
                   supportSuspension ? ARGS : new Object[] { Boolean.FALSE });
@@ -291,8 +291,11 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                          "Group should scale down to 1 active executor");
 
             // Simulate a slow trickle of new work (e.g., new connections) by calling next() a few times.
+            // Each task does a small but measurable amount of work: an empty task can be measured as taking 0ns on
+            // platforms with a coarse System.nanoTime() (e.g. Windows). The monitor would then fall back to
+            // treating the recent activity as full utilization and wrongly scale up.
             for (int i = 0; i < 5; i++) {
-                group.next().execute(() -> { });
+                group.next().execute(() -> busyTask(1, TimeUnit.MILLISECONDS));
                 Thread.sleep(20);
             }
 
@@ -367,6 +370,50 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                                   assertEquals(0.0, metric.utilization(),
                                                "Suspended executor should have 0.0 utilization.");
                               });
+        } finally {
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void testIdleExecutorsWithZeroMinChildren() throws InterruptedException {
+        int maxThreads = 2;
+        int minThreads = 0;
+        int timeWindowMs = 50;
+        TestEventExecutorGroup group = new TestEventExecutorGroup(minThreads, maxThreads,
+                timeWindowMs, TimeUnit.MILLISECONDS);
+        try {
+            startAllExecutors(group);
+            // With the idle cycles, the active executor count should be the minimum threads
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (group.activeExecutorCount() > minThreads && System.nanoTime() < deadline) {
+                Thread.sleep(timeWindowMs);
+            }
+            assertEquals(minThreads, group.activeExecutorCount(),
+                         "Group should scale down to 0 active executors");
+
+            // Ensure that all of the active executors are suspended
+            boolean executorActive = false;
+            for (EventExecutor executor: group) {
+                SingleThreadEventExecutor stee = (SingleThreadEventExecutor) executor;
+                executorActive |= !stee.isSuspended();
+            }
+            assertFalse(executorActive,
+                    "At least one executor was found to be active when all should be suspended.");
+
+            // Calling group.next() while no executor is active must wake one up.
+            group.next();
+            assertTrue(group.activeExecutorCount() > 0,
+                    "There should be at least one active executor after calling group.next().");
+
+            // After scaling up, the active executor count should go back down again to minChildren
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (group.activeExecutorCount() > minThreads && System.nanoTime() < deadline) {
+                Thread.sleep(timeWindowMs);
+            }
+            assertEquals(minThreads, group.activeExecutorCount(),
+                         "Group should scale down to 0 active executors");
         } finally {
             group.shutdownGracefully().syncUninterruptibly();
         }
