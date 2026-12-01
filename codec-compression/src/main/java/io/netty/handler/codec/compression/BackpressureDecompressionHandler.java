@@ -26,10 +26,16 @@ import io.netty.util.internal.UnstableApi;
  * downstream backpressure.
  * <p>
  * Disable auto-read on the channel to enforce the configured backpressure limits.
+ * <p>
+ * When the channel becomes inactive after some input was received, but before the compressed stream ended, the
+ * end of the input is passed to the decompressor, which fails with a {@link DecompressionException} if the stream
+ * was truncated.
  */
 @UnstableApi
 public final class BackpressureDecompressionHandler extends AbstractBackpressureDecompressionHandler {
     private final Decompressor.AbstractDecompressorBuilder decompressorBuilder;
+    private boolean inputReceived;
+    private boolean endOfOutput;
 
     BackpressureDecompressionHandler(Builder builder) {
         super(builder);
@@ -71,16 +77,32 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
     }
 
     @Override
+    public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        // Like the ByteToMessageDecoder based decoders, treat the end of the connection as the end of the input, so
+        // that a truncated stream fails instead of looking complete. No input at all is not truncated.
+        if (inputReceived && !endOfOutput) {
+            channelRead(ctx, EndOfContentEvent.INSTANCE);
+            channelReadComplete(ctx);
+        }
+        ctx.fireChannelInactive();
+    }
+
+    @Override
     protected void channelRead0(ChannelHandlerContext ctx, Object msg) throws Exception {
         if (msg == EndOfContentEvent.INSTANCE) {
             channelReadEndOfInput(ctx);
         } else {
-            channelReadBytes(ctx, (ByteBuf) msg);
+            ByteBuf buf = (ByteBuf) msg;
+            if (buf.isReadable()) {
+                inputReceived = true;
+            }
+            channelReadBytes(ctx, buf);
         }
     }
 
     @Override
     protected void fireEndOfOutput(ChannelHandlerContext ctx) {
+        endOfOutput = true;
         ctx.fireUserEventTriggered(EndOfContentEvent.INSTANCE);
     }
 

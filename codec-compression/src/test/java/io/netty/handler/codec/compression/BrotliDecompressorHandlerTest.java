@@ -15,11 +15,30 @@
  */
 package io.netty.handler.codec.compression;
 
+import com.aayushatharva.brotli4j.encoder.Encoder;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
+import io.netty.channel.embedded.EmbeddedChannel;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class BrotliDecompressorHandlerTest extends BrotliDecoderTest {
     @Override
     protected ChannelHandler createDecoder() {
         return BackpressureDecompressionHandler.create(BrotliDecompressor.builder());
+    }
+
+    @Test
+    @Override
+    public void testDecompressionOfTruncatedHighlyCompressibleData() throws Exception {
+        byte[] compressed = Encoder.compress(new byte[1048576], new Encoder.Parameters().setWindow(10));
+
+        EmbeddedChannel channel = new EmbeddedChannel(createDecoder());
+        channel.writeInbound(Unpooled.wrappedBuffer(compressed, 0, compressed.length - 1));
+        assertTrue(readZeros(channel) < 1048576);
+        // Unlike BrotliDecoder, the handler reports the truncated stream when the channel becomes inactive
+        assertThrows(DecompressionException.class, channel::finishAndReleaseAll);
     }
 }

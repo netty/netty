@@ -239,7 +239,7 @@ public class BrotliDecoderTest {
         }
     }
 
-    private static long readZeros(EmbeddedChannel channel) {
+    static long readZeros(EmbeddedChannel channel) {
         long n = 0;
         ByteBuf msg;
         while ((msg = channel.readInbound()) != null) {

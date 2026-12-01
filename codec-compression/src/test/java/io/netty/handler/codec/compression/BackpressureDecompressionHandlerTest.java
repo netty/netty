@@ -26,14 +26,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.GZIPOutputStream;
 
 import static io.netty.handler.codec.compression.Decompressor.Status.COMPLETE;
 import static io.netty.handler.codec.compression.Decompressor.Status.NEED_INPUT;
 import static io.netty.handler.codec.compression.Decompressor.Status.NEED_OUTPUT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class BackpressureDecompressionHandlerTest {
     private static final String READ_COMPLETE = "readComplete";
@@ -105,6 +109,59 @@ class BackpressureDecompressionHandlerTest {
     }
 
     @Test
+    public void channelInactiveFailsTruncatedStream() throws Exception {
+        byte[] compressed = gzip(new byte[1024]);
+        EmbeddedChannel channel = new EmbeddedChannel(
+                BackpressureDecompressionHandler.create(JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP)));
+
+        // Cut off the GZIP footer: all content can be decompressed, but the stream is not complete
+        channel.writeInbound(Unpooled.wrappedBuffer(compressed, 0, compressed.length - 4));
+        assertThrows(DecompressionException.class, channel::finish);
+        releaseAll(channel);
+        assertNull(channel.readInbound());
+    }
+
+    @Test
+    public void channelInactiveAfterCompleteStream() throws Exception {
+        byte[] compressed = gzip(new byte[1024]);
+        EmbeddedChannel channel = new EmbeddedChannel(
+                BackpressureDecompressionHandler.create(JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP)));
+
+        channel.writeInbound(Unpooled.wrappedBuffer(compressed));
+        assertEquals(1024, releaseAll(channel));
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void channelInactiveWithoutInput() {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                BackpressureDecompressionHandler.create(JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP)));
+
+        assertFalse(channel.finish());
+    }
+
+    private static byte[] gzip(byte[] data) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream out = new GZIPOutputStream(bytes)) {
+            out.write(data);
+        }
+        return bytes.toByteArray();
+    }
+
+    /**
+     * Release the leading decompressed buffers and return their total size.
+     */
+    private static int releaseAll(EmbeddedChannel channel) {
+        int size = 0;
+        while (channel.inboundMessages().peek() instanceof ByteBuf) {
+            ByteBuf buf = channel.readInbound();
+            size += buf.readableBytes();
+            buf.release();
+        }
+        return size;
+    }
+
+    @Test
     public void replaysHeldMessages() {
         EmbeddedChannel channel = new EmbeddedChannel(
                 new NumberToBuffer(),
@@ -151,7 +208,8 @@ class BackpressureDecompressionHandlerTest {
                 BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
                                 .needInput()
                                 .needOutput(1)
-                                .needInput())
+                                .needInput()
+                                .complete())
                         .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
                         .build(),
                 new BufferToNumber(),
@@ -206,7 +264,8 @@ class BackpressureDecompressionHandlerTest {
                 BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
                                 .needInput()
                                 .needOutput(2)
-                                .needInput())
+                                .needInput()
+                                .complete())
                         .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(2))
                         .build(),
                 new BufferToNumber(),
@@ -233,7 +292,8 @@ class BackpressureDecompressionHandlerTest {
                 BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
                                 .needInput()
                                 .needInput()
-                                .needInput())
+                                .needInput()
+                                .complete())
                         .backpressureGaugeBuilder(BackpressureGauge.builder()
                                 .messagesPerRead(64)
                                 .bytesPerRead(8))
@@ -276,7 +336,8 @@ class BackpressureDecompressionHandlerTest {
     public void forwardsReadCompleteWithoutOutputWithAutoRead() {
         EmbeddedChannel channel = new EmbeddedChannel(
                 new NumberToBuffer(),
-                BackpressureDecompressionHandler.create(new MockDecompressor.Builder().needInput().needInput()),
+                BackpressureDecompressionHandler.create(
+                        new MockDecompressor.Builder().needInput().needInput().complete()),
                 new BufferToNumber()
         );
 
