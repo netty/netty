@@ -36,6 +36,14 @@ public class JdkZlibDecoder extends ZlibDecoder {
     private static final int FCOMMENT = 0x10;
     private static final int FRESERVED = 0xE0;
 
+    /**
+     * Smallest buffer we hand to {@link Inflater#inflate(byte[], int, int)}. The number of remaining input bytes is
+     * only a hint for how much output to expect: the inflater may still hold decoded data that did not fit into the
+     * previous output buffer, and by then it may have consumed all input bytes already
+     * ({@link Inflater#getRemaining()} == 0). Inflating into a zero-sized buffer can never make progress.
+     */
+    private static final int MIN_OUTPUT_BUFFER_SIZE = 512;
+
     private Inflater inflater;
     private final byte[] dictionary;
 
@@ -63,6 +71,10 @@ public class JdkZlibDecoder extends ZlibDecoder {
     private final int maxForwardBytes;
 
     private volatile boolean finished;
+    private boolean failed;
+    // Raw deflate (ZlibWrapper.NONE) is also used for data that is never terminated, e.g. permessage-deflate
+    // (RFC 7692) removes the end of every message, so only formats with a defined end are checked.
+    private final boolean detectTruncation;
 
     private boolean decideZlibOrNone;
 
@@ -169,6 +181,7 @@ public class JdkZlibDecoder extends ZlibDecoder {
         ObjectUtil.checkNotNull(wrapper, "wrapper");
 
         this.decompressConcatenated = decompressConcatenated;
+        this.detectTruncation = wrapper != ZlibWrapper.NONE;
         switch (wrapper) {
             case GZIP:
                 inflater = new Inflater(true);
@@ -200,6 +213,15 @@ public class JdkZlibDecoder extends ZlibDecoder {
 
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+        try {
+            decode0(ctx, in);
+        } catch (Exception e) {
+            failed = true;
+            throw e;
+        }
+    }
+
+    private void decode0(ChannelHandlerContext ctx, ByteBuf in) throws Exception {
         needsRead = true;
         if (finished) {
             // Skip data received after finished.
@@ -255,15 +277,21 @@ public class JdkZlibDecoder extends ZlibDecoder {
             }
         }
 
-        ByteBuf decompressed = prepareDecompressBuffer(ctx, null, inflater.getRemaining() << 1);
+        ByteBuf decompressed = prepareDecompressBuffer(ctx, null, preferredOutputBufferSize());
         try {
             boolean readFooter = false;
-            while (!inflater.needsInput()) {
+            // If this is true the last inflate(...) filled the output buffer completely, so the inflater may still
+            // hold decoded data even once all input bytes were consumed. needsInput() only tells us that the input
+            // was consumed, not that all output was produced, so on its own it would end the loop too early and
+            // the pending bytes would be dropped together with the input we skip below.
+            boolean pendingOutput = false;
+            while (pendingOutput || !inflater.needsInput()) {
                 byte[] outArray = decompressed.array();
                 int writerIndex = decompressed.writerIndex();
                 int outIndex = decompressed.arrayOffset() + writerIndex;
                 int writable = decompressed.writableBytes();
                 int outputLength = inflater.inflate(outArray, outIndex, writable);
+                pendingOutput = outputLength == writable;
                 if (outputLength > 0) {
                     decompressed.writerIndex(writerIndex + outputLength);
                     if (crc != null) {
@@ -282,7 +310,12 @@ public class JdkZlibDecoder extends ZlibDecoder {
                         throw new DecompressionException(
                                 "decompression failure, unable to set dictionary as non was specified");
                     }
-                    inflater.setDictionary(dictionary);
+                    try {
+                        inflater.setDictionary(dictionary);
+                    } catch (IllegalArgumentException e) {
+                        // The dictionary ID in the stream header does not match the configured dictionary.
+                        throw new DecompressionException("decompression failure, dictionary mismatch", e);
+                    }
                 }
 
                 if (inflater.finished()) {
@@ -293,7 +326,7 @@ public class JdkZlibDecoder extends ZlibDecoder {
                     }
                     break;
                 } else {
-                    decompressed = prepareDecompressBuffer(ctx, decompressed, inflater.getRemaining() << 1);
+                    decompressed = prepareDecompressBuffer(ctx, decompressed, preferredOutputBufferSize());
                 }
             }
 
@@ -317,6 +350,16 @@ public class JdkZlibDecoder extends ZlibDecoder {
         }
     }
 
+    /**
+     * The size we ask {@link #prepareDecompressBuffer(ChannelHandlerContext, ByteBuf, int)} for. Twice the remaining
+     * input is a good guess for how much output is still coming, but it must never be zero because
+     * {@link Inflater#inflate(byte[], int, int)} cannot write anything then. Any {@code maxAllocation} the user
+     * configured is still applied by {@code prepareDecompressBuffer(...)} and so keeps its meaning.
+     */
+    private int preferredOutputBufferSize() {
+        return Math.max(inflater.getRemaining() << 1, MIN_OUTPUT_BUFFER_SIZE);
+    }
+
     private boolean handleGzipFooter(ByteBuf in) {
         if (readGZIPFooter(in)) {
             finished = !decompressConcatenated;
@@ -330,6 +373,32 @@ public class JdkZlibDecoder extends ZlibDecoder {
             }
         }
         return false;
+    }
+
+    @Override
+    protected void decodeLast(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+        super.decodeLast(ctx, in, out);
+        // If decoding already failed, that failure was reported and the stream state says nothing about truncation.
+        if (detectTruncation && !finished && !failed && isTruncated(in)) {
+            // The input ended inside a stream: the deflate data has no final block, or a GZIP header or footer is
+            // incomplete. Don't let the data decoded so far look like the complete content.
+            finished = true;
+            throw new DecompressionException("Input ended before the end of the compressed stream");
+        }
+    }
+
+    /**
+     * Whether the input ended inside a stream. No input at all is not truncated, and neither is input that ends
+     * between two concatenated GZIP members.
+     */
+    private boolean isTruncated(ByteBuf in) {
+        if (in.isReadable()) {
+            return true;
+        }
+        if (crc != null) {
+            return gzipState != GzipState.HEADER_START;
+        }
+        return inflater != null && inflater.getBytesRead() != 0;
     }
 
     @Override
@@ -352,10 +421,10 @@ public class JdkZlibDecoder extends ZlibDecoder {
                     return false;
                 }
                 // read magic numbers
-                int magic0 = in.readByte();
-                int magic1 = in.readByte();
+                int magic0 = in.readUnsignedByte();
+                int magic1 = in.readUnsignedByte();
 
-                if (magic0 != 31) {
+                if (magic0 != 31 || magic1 != 139) {
                     throw new DecompressionException("Input is not in the GZIP format");
                 }
                 crc.update(magic0);
@@ -452,7 +521,7 @@ public class JdkZlibDecoder extends ZlibDecoder {
         if ((flags & flagMask) != 0) {
             for (;;) {
                 if (!in.isReadable()) {
-                    // We didnt find the end yet, need to retry again once more data is readable
+                    // We didn't find the end yet, need to retry again once more data is readable
                     return false;
                 }
                 int b = in.readUnsignedByte();

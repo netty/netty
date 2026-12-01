@@ -350,19 +350,26 @@ public class HashedWheelTimer implements Timer {
      *                               {@linkplain #stop() stopped} already
      */
     public void start() {
-        int state = WORKER_STATE_UPDATER.get(this);
-        switch (state) {
-            case WORKER_STATE_INIT:
-                if (WORKER_STATE_UPDATER.compareAndSet(this, WORKER_STATE_INIT, WORKER_STATE_STARTED)) {
+        for (;;) {
+            int state = WORKER_STATE_UPDATER.get(this);
+            switch (state) {
+                case WORKER_STATE_INIT:
+                    if (!WORKER_STATE_UPDATER.compareAndSet(this, WORKER_STATE_INIT, WORKER_STATE_STARTED)) {
+                        // The state changed after we read it. If stop() moved it from WORKER_STATE_INIT to
+                        // WORKER_STATE_SHUTDOWN the worker thread will never be started, so waiting for it below would
+                        // block forever. Read the state again so we throw in this case.
+                        continue;
+                    }
                     workerThread.start();
-                }
-                break;
-            case WORKER_STATE_STARTED:
-                break;
-            case WORKER_STATE_SHUTDOWN:
-                throw new IllegalStateException("cannot be started once stopped");
-            default:
-                throw new Error("Invalid WorkerState: " + state);
+                    break;
+                case WORKER_STATE_STARTED:
+                    break;
+                case WORKER_STATE_SHUTDOWN:
+                    throw new IllegalStateException("cannot be started once stopped");
+                default:
+                    throw new Error("Invalid WorkerState: " + state);
+            }
+            break;
         }
 
         // Wait until the startTime is initialized by the worker.
@@ -442,7 +449,12 @@ public class HashedWheelTimer implements Timer {
                 + "timeouts (" + maxPendingTimeouts + ")");
         }
 
-        start();
+        try {
+            start();
+        } catch (Throwable cause) {
+            pendingTimeouts.decrementAndGet();
+            throw cause;
+        }
 
         // Add the timeout to the timeout queue which will be processed on the next tick.
         // During processing all the queued HashedWheelTimeouts will be added to the correct HashedWheelBucket.
@@ -454,6 +466,15 @@ public class HashedWheelTimer implements Timer {
         }
         HashedWheelTimeout timeout = new HashedWheelTimeout(this, task, deadline);
         timeouts.add(timeout);
+
+        // stop() might have been called after start() returned, in which case the worker might have already drained
+        // the timeouts queue for the last time. If we can still cancel the timeout it was neither expired nor returned
+        // by stop(), so reject it as if start() had failed.
+        if (WORKER_STATE_UPDATER.get(this) == WORKER_STATE_SHUTDOWN &&
+                timeout.compareAndSetState(HashedWheelTimeout.ST_INIT, HashedWheelTimeout.ST_CANCELLED)) {
+            pendingTimeouts.decrementAndGet();
+            throw new IllegalStateException("cannot be started once stopped");
+        }
         return timeout;
     }
 
@@ -582,7 +603,7 @@ public class HashedWheelTimer implements Timer {
                     }
                 }
 
-                // Check if we run on windows, as if thats the case we will need
+                // Check if we run on windows, as if that's the case we will need
                 // to round the sleepTime as workaround for a bug that only affect
                 // the JVM if it runs on windows.
                 //

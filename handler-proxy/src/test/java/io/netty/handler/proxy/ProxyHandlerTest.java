@@ -17,6 +17,7 @@
 package io.netty.handler.proxy;
 
 import io.netty.bootstrap.Bootstrap;
+import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.Unpooled;
@@ -24,14 +25,20 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.channel.local.LocalAddress;
+import io.netty.channel.local.LocalChannel;
+import io.netty.channel.local.LocalIoHandler;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.LineBasedFrameDecoder;
 import io.netty.handler.ssl.SslContext;
@@ -41,6 +48,7 @@ import io.netty.pkitesting.CertificateBuilder;
 import io.netty.pkitesting.X509Bundle;
 import io.netty.resolver.NoopAddressResolverGroup;
 import io.netty.util.CharsetUtil;
+import io.netty.util.NetUtil;
 import io.netty.util.internal.SocketUtils;
 import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.Future;
@@ -54,7 +62,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -498,6 +508,135 @@ public class ProxyHandlerTest {
     @MethodSource("testItems")
     public void test(TestItem testItem) throws Exception {
         testItem.test();
+    }
+
+    static Collection<String> proxyTypes() {
+        return Arrays.asList("http", "socks4", "socks5");
+    }
+
+    private static ProxyHandler newProxyHandler(String type, SocketAddress proxyAddress) {
+        switch (type) {
+            case "http":
+                return new HttpProxyHandler(proxyAddress);
+            case "socks4":
+                return new Socks4ProxyHandler(proxyAddress);
+            case "socks5":
+                return new Socks5ProxyHandler(proxyAddress);
+            default:
+                throw new IllegalArgumentException(type);
+        }
+    }
+
+    @ParameterizedTest(name = "{index}: {0}")
+    @MethodSource("proxyTypes")
+    public void testPendingWritesFailedWhenConnectionToProxyFails(String type) throws Exception {
+        EventLoopGroup localGroup = new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory());
+        try {
+            // Nothing is bound to this address, so the connection to the proxy server fails and the channel is
+            // closed without ever becoming active.
+            ProxyHandler handler = newProxyHandler(type, new LocalAddress("unbound-proxy-" + type));
+            Channel ch = new Bootstrap().group(localGroup).channel(LocalChannel.class).handler(handler)
+                    .register().sync().channel();
+
+            // Written before the connection is established, so the handler queues it until the proxy handshake
+            // is done.
+            ByteBuf msg = Unpooled.copiedBuffer("hello", CharsetUtil.US_ASCII);
+            ChannelFuture writeFuture = ch.writeAndFlush(msg);
+            ChannelFuture connectFuture = ch.connect(DESTINATION);
+
+            assertThat(connectFuture.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(connectFuture.cause()).isInstanceOf(ConnectException.class);
+            assertThat(writeFuture.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(writeFuture.cause()).isInstanceOf(ProxyConnectException.class);
+            assertThat(msg.refCnt()).isZero();
+            assertThat(handler.connectFuture().await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(handler.connectFuture().cause()).isInstanceOf(ProxyConnectException.class);
+        } finally {
+            localGroup.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+        }
+    }
+
+    @ParameterizedTest(name = "{index}: {0}")
+    @MethodSource("proxyTypes")
+    public void testPendingWritesFailedWhenHandlerRemoved(String type) {
+        ProxyHandler handler = newProxyHandler(type, new InetSocketAddress(NetUtil.LOCALHOST, 8080));
+        EmbeddedChannel ch = new EmbeddedChannel(handler) {
+            @Override
+            public boolean isActive() {
+                // Simulate that the connection to the proxy server is not established yet.
+                return false;
+            }
+        };
+        ByteBuf msg = Unpooled.copiedBuffer("hello", CharsetUtil.US_ASCII);
+        ChannelFuture writeFuture = ch.writeAndFlush(msg);
+        assertThat(writeFuture.isDone()).isFalse();
+
+        ch.pipeline().remove(handler);
+
+        assertThat(writeFuture.isDone()).isTrue();
+        assertThat(writeFuture.cause()).isInstanceOf(ProxyConnectException.class);
+        assertThat(msg.refCnt()).isZero();
+        assertThat(handler.connectFuture().isDone()).isTrue();
+        assertThat(handler.connectFuture().cause()).isInstanceOf(ProxyConnectException.class);
+        assertThat(ch.finishAndReleaseAll()).isFalse();
+    }
+
+    @ParameterizedTest(name = "{index}: {0}")
+    @MethodSource("proxyTypes")
+    public void testChannelInactiveWhenProxyDisconnectsDuringHandshake(String type) throws Exception {
+        Channel server = new ServerBootstrap().group(group).channel(NioServerSocketChannel.class)
+                .childHandler(new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel ch) {
+                        ch.pipeline().addLast(new SimpleChannelInboundHandler<ByteBuf>() {
+                            @Override
+                            protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) {
+                                // Disconnect after receiving the initial handshake message, without responding.
+                                ctx.close();
+                            }
+                        });
+                    }
+                }).bind(NetUtil.LOCALHOST, 0).sync().channel();
+        final ProxyHandler handler = newProxyHandler(type, server.localAddress());
+        handler.setConnectTimeoutMillis(0);
+        final Queue<Object> events = new LinkedBlockingQueue<Object>();
+        final CountDownLatch unregistered = new CountDownLatch(1);
+        Channel ch = null;
+        try {
+            ch = new Bootstrap().group(group).channel(NioSocketChannel.class)
+                    .resolver(NoopAddressResolverGroup.INSTANCE)
+                    .handler(new ChannelInitializer<SocketChannel>() {
+                        @Override
+                        protected void initChannel(SocketChannel ch) {
+                            ch.pipeline().addLast(handler, new ChannelInboundHandlerAdapter() {
+                                @Override
+                                public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                                    events.add(cause);
+                                }
+
+                                @Override
+                                public void channelInactive(ChannelHandlerContext ctx) {
+                                    events.add("channelInactive");
+                                }
+
+                                @Override
+                                public void channelUnregistered(ChannelHandlerContext ctx) {
+                                    unregistered.countDown();
+                                }
+                            });
+                        }
+                    }).connect(DESTINATION).sync().channel();
+
+            assertThat(unregistered.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(handler.connectFuture().cause()).isInstanceOf(ProxyConnectException.class)
+                    .hasMessageContaining("disconnected");
+            assertThat(events).containsExactly(handler.connectFuture().cause(), "channelInactive");
+        } finally {
+            if (ch != null) {
+                ch.close().sync();
+            }
+            server.close().sync();
+        }
     }
 
     @AfterEach

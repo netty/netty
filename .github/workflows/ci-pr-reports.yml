@@ -21,7 +21,7 @@ on:
       - completed
 
 env:
-  MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.http.retryhandler.count=5 -Dmaven.wagon.httpconnectionManager.ttlSeconds=240
+  MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.connectionMaxTtl=240
 
 permissions: read-all
 
@@ -33,6 +33,8 @@ concurrency:
 
 jobs:
   tests:
+    # Nothing to report if the run was cancelled, for example by cancel-on-merge.yml once the PR was merged.
+    if: github.event.workflow_run.conclusion != 'cancelled'
     permissions:
       actions: read  # for dawidd6/action-download-artifact to query and download artifacts
       checks: write  # for scacap/action-surefire-report to publish result as PR check
@@ -52,8 +54,9 @@ jobs:
           - setup: windows-x86_64-java11-boringssl
     continue-on-error: ${{ matrix.ignore-if-missing }}
     steps:
+      # Pinned to v24
       - name: Download Artifacts
-        uses: dawidd6/action-download-artifact@v6
+        uses: dawidd6/action-download-artifact@d63b86af1b34672e53c440b1b83979861906bad7
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           workflow: ${{ github.event.workflow_run.workflow_id }}
@@ -61,8 +64,9 @@ jobs:
           commit: ${{ github.event.workflow_run.head_commit.id }}
           # File location set in ci-pr.yml and must be coordinated.
           name: test-results-${{ matrix.setup }}
+      # Pinned to v1.13.0
       - name: Publish Test Report
-        uses: scacap/action-surefire-report@v1.7.3
+        uses: scacap/action-surefire-report@c38a2d74b9840ae8950a4387ae02b637421d0f39
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           report_paths: '**/target/surefire-reports/TEST-*.xml'

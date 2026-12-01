@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -26,9 +27,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -98,7 +104,7 @@ public class HashedWheelTimerTest {
     @org.junit.jupiter.api.Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
     public void testTimerShouldThrowExceptionAfterShutdownForNewTimeouts() throws InterruptedException {
         final CountDownLatch latch = new CountDownLatch(3);
-        final Timer timer = new HashedWheelTimer();
+        final HashedWheelTimer timer = new HashedWheelTimer();
         for (int i = 0; i < 3; i ++) {
             timer.newTimeout(new TimerTask() {
                 @Override
@@ -111,12 +117,32 @@ public class HashedWheelTimerTest {
         latch.await();
         timer.stop();
 
-        try {
-            timer.newTimeout(createNoOpTimerTask(), 1, TimeUnit.MILLISECONDS);
-            fail("Expected exception didn't occur.");
-        } catch (IllegalStateException ignored) {
-            // expected
-        }
+        assertThrows(IllegalStateException.class, () ->
+                timer.newTimeout(createNoOpTimerTask(), 1, TimeUnit.MILLISECONDS));
+        // All three timeouts expired and the rejected one must not be counted either.
+        assertEquals(0, timer.pendingTimeouts());
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
+    public void testNewTimeoutRacingWithStop() {
+        final AtomicReference<Set<Timeout>> unprocessed = new AtomicReference<Set<Timeout>>();
+        final HashedWheelTimer timer = new HashedWheelTimer() {
+            @Override
+            public void start() {
+                super.start();
+                // Stop the timer after newTimeout() started it but before it added the timeout to the queue. This
+                // lets the worker terminate before the timeout is added.
+                if (unprocessed.get() == null) {
+                    unprocessed.set(stop());
+                }
+            }
+        };
+
+        assertThrows(IllegalStateException.class, () ->
+                timer.newTimeout(createNoOpTimerTask(), 1, TimeUnit.MILLISECONDS));
+        assertTrue(unprocessed.get().isEmpty());
+        assertEquals(0, timer.pendingTimeouts());
     }
 
     @Test
@@ -203,10 +229,8 @@ public class HashedWheelTimerTest {
         timer.newTimeout(createNoOpTimerTask(), 5, TimeUnit.SECONDS);
         timer.newTimeout(createNoOpTimerTask(), 5, TimeUnit.SECONDS);
         try {
-            timer.newTimeout(createNoOpTimerTask(), 1, TimeUnit.MILLISECONDS);
-            fail("Timer allowed adding 3 timeouts when maxPendingTimeouts was 2");
-        } catch (RejectedExecutionException e) {
-            // Expected
+            assertThrows(RejectedExecutionException.class, () ->
+                    timer.newTimeout(createNoOpTimerTask(), 1, TimeUnit.MILLISECONDS));
         } finally {
             timer.stop();
         }
@@ -347,6 +371,55 @@ public class HashedWheelTimerTest {
         Thread.sleep(2000);
         assertEquals(0, timer.pendingTimeouts());
         timer.stop();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testNewTimeoutRacingStopOnUnstartedTimerDoesNotHang() throws Exception {
+        // start() reads WORKER_STATE_INIT, stop() then moves the state to WORKER_STATE_SHUTDOWN, the CAS in start()
+        // fails, and start() used to wait forever for a worker thread that is never started.
+        final AtomicReference<HashedWheelTimer> timerRef = new AtomicReference<HashedWheelTimer>();
+        final AtomicInteger round = new AtomicInteger();
+        final AtomicInteger newTimeoutDone = new AtomicInteger();
+        final AtomicBoolean done = new AtomicBoolean();
+        Thread newTimeoutThread = new Thread(() -> {
+            for (int i = 1; ; i++) {
+                while (round.get() < i) {
+                    if (done.get()) {
+                        return;
+                    }
+                    Thread.yield();
+                }
+                try {
+                    timerRef.get().newTimeout(createNoOpTimerTask(), 1, TimeUnit.HOURS);
+                } catch (IllegalStateException expected) {
+                    // stop() won the race.
+                }
+                newTimeoutDone.set(i);
+            }
+        });
+        newTimeoutThread.setDaemon(true);
+        newTimeoutThread.start();
+        try {
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            for (int i = 1; i <= 2000 && System.nanoTime() < end; i++) {
+                HashedWheelTimer timer = new HashedWheelTimer(
+                        Executors.defaultThreadFactory(), 100, TimeUnit.MILLISECONDS, 8);
+                timerRef.set(timer);
+                round.set(i);
+                timer.stop();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (newTimeoutDone.get() < i) {
+                    assertThat(System.nanoTime() - deadline)
+                            .as("newTimeout() racing stop() did not return in round %d", i)
+                            .isNegative();
+                    Thread.yield();
+                }
+            }
+        } finally {
+            done.set(true);
+        }
+        newTimeoutThread.join();
     }
 
     private static TimerTask createNoOpTimerTask() {

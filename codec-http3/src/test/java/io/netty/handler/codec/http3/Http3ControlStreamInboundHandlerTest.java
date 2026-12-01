@@ -15,28 +15,34 @@
  */
 package io.netty.handler.codec.http3;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.quic.QuicStreamType;
 import io.netty.util.ReferenceCountUtil;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.netty.handler.codec.http3.Http3TestUtils.assertException;
 import static io.netty.handler.codec.http3.Http3TestUtils.assertFrameReleased;
 import static io.netty.handler.codec.http3.Http3TestUtils.assertFrameSame;
 import static io.netty.handler.codec.http3.Http3TestUtils.verifyClose;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class Http3ControlStreamInboundHandlerTest extends
         AbstractHttp3FrameTypeValidationHandlerTest<Http3ControlStreamFrame> {
@@ -46,6 +52,25 @@ public class Http3ControlStreamInboundHandlerTest extends
 
     public Http3ControlStreamInboundHandlerTest() {
         super(QuicStreamType.UNIDIRECTIONAL, false, false);
+    }
+
+    @Test
+    public void testStreamInactiveFailuresDoNotFillInStackTrace() {
+        // These are static, so they must not populate a (native) backtrace: doing so would pin the Classloader of
+        // whatever thread happened to trigger the class initialization
+        // (see https://github.com/netty/netty/issues/17128).
+        assertNoStackTrace(Http3ControlStreamInboundHandler.ENCODER_STREAM_INACTIVE);
+        assertNoStackTrace(Http3ControlStreamInboundHandler.DECODER_STREAM_INACTIVE);
+    }
+
+    private static void assertNoStackTrace(ClosedChannelException cause) {
+        StackTraceElement[] before = cause.getStackTrace();
+        assertEquals(1, before.length);
+        assertEquals("streamClosed()", before[0].getMethodName());
+
+        // fillInStackTrace() must be a no-op; otherwise it would repopulate the backtrace with native frames.
+        cause.fillInStackTrace();
+        assertArrayEquals(before, cause.getStackTrace());
     }
 
     static Collection<Object[]> testData() {
@@ -64,15 +89,6 @@ public class Http3ControlStreamInboundHandlerTest extends
         qpackEncoder = new QpackEncoder(QpackSensitivityDetector.NEVER_SENSITIVE);
         remoteControlStreamHandler = new Http3ControlStreamOutboundHandler(server, new DefaultHttp3SettingsFrame(),
                 new ChannelInboundHandlerAdapter());
-    }
-
-    @Override
-    protected void afterSettingsFrameRead(Http3SettingsFrame settingsFrame) {
-        if (!qpackAttributes.dynamicTableDisabled()) {
-            // settings frame initialize QPACK streams
-            readAndReleaseStreamHeader(qPACKEncoderStream());
-            readAndReleaseStreamHeader(qPACKDecoderStream());
-        }
     }
 
     @Override
@@ -199,6 +215,44 @@ public class Http3ControlStreamInboundHandlerTest extends
         assertFalse(channel.finish());
     }
 
+    @Test
+    public void testDynamicTableConfiguredBeforeEncoderStreamListenersAreNotified() throws Exception {
+        setUp(true);
+        EmbeddedQuicStreamChannel channel = newStream(QuicStreamType.UNIDIRECTIONAL,
+                new Http3ControlStreamInboundHandler(true, null, qpackEncoder, remoteControlStreamHandler));
+
+        // Buffered headers are encoded when the listeners are notified, so the dynamic table must be configured, and
+        // the Set Dynamic Table Capacity instruction must have been written, by then.
+        AtomicInteger writtenWhenNotified = new AtomicInteger(-1);
+        AtomicInteger firstInstructionByte = new AtomicInteger(-1);
+        qpackAttributes.whenEncoderStreamAvailable(future -> {
+            assertTrue(future.isSuccess());
+            EmbeddedQuicStreamChannel encoderStream = (EmbeddedQuicStreamChannel) qpackAttributes.encoderStream();
+            writtenWhenNotified.set(encoderStream.outboundMessages().size());
+        });
+
+        Http3SettingsFrame settingsFrame = new DefaultHttp3SettingsFrame();
+        settingsFrame.settings().put(Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY.id(), 1024L);
+        settingsFrame.settings().put(Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_BLOCKED_STREAMS.id(), 16L);
+        assertFalse(channel.writeInbound(settingsFrame));
+        assertFrameReleased(settingsFrame);
+
+        // The stream type and the Set Dynamic Table Capacity instruction.
+        assertEquals(2, writtenWhenNotified.get());
+        EmbeddedQuicStreamChannel encoderStream = qPACKEncoderStream();
+        readAndReleaseStreamHeader(encoderStream);
+        ByteBuf capacity = encoderStream.readOutbound();
+        assertNotNull(capacity);
+        try {
+            firstInstructionByte.set(capacity.getUnsignedByte(capacity.readerIndex()));
+        } finally {
+            capacity.release();
+        }
+        // 001xxxxx: Set Dynamic Table Capacity.
+        assertEquals(0b001, firstInstructionByte.get() >>> 5);
+        assertFalse(channel.finish());
+    }
+
     private EmbeddedQuicStreamChannel newStream(boolean server, boolean forwardControlFrames) throws Exception {
         EmbeddedQuicStreamChannel channel = newStream(QuicStreamType.UNIDIRECTIONAL,
                         new Http3ControlStreamInboundHandler(server,
@@ -216,10 +270,8 @@ public class Http3ControlStreamInboundHandlerTest extends
         Object streamType = qPACKEncoderStream().readOutbound();
         assertNotNull(streamType);
         ReferenceCountUtil.release(streamType);
+        assertFalse(qpackAttributes.decoderStreamAvailable());
 
-        streamType = qPACKDecoderStream().readOutbound();
-        assertNotNull(streamType);
-        ReferenceCountUtil.release(streamType);
         return channel;
     }
 

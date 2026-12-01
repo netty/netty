@@ -7,6 +7,10 @@ services:
     build:
       context: ../
       dockerfile: docker/Dockerfile.centos7
+      cache_from:
+        - type=registry,ref=ghcr.io/netty/netty-build-cache:centos7
+      cache_to:
+        - type=registry,ref=ghcr.io/netty/netty-build-cache:centos7,mode=max,ignore-error=true
 
   common: &common
     image: netty-codec-http3-centos7:default
@@ -16,7 +20,6 @@ services:
       - GPG_PASSPHRASE
       - GPG_PRIVATE_KEY
       - MAVEN_OPTS
-      - CI
     volumes:
       - ~/.ssh:/root/.ssh:delegated
       - ~/.gnupg:/root/.gnupg:delegated

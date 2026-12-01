@@ -13,15 +13,8 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package io.netty.channel.nio;
 
-import io.netty.channel.AbstractIoHandlerEventCountTest;
-import io.netty.channel.IoHandlerFactory;
-
-public class NioIoHandlerEventCountTest extends AbstractIoHandlerEventCountTest {
-
-    @Override
-    protected IoHandlerFactory newIoHandlerFactory() {
-        return NioIoHandler.newFactory();
-    }
-}
+/**
+ * Placeholder package.
+ */
+package io.netty.util.internal.shaded.org.jctools.queues.varhandle;
