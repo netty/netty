@@ -149,16 +149,24 @@ public class HAProxyMessageDecoderTest {
         });
     }
 
-    @Test
-    public void testInvalidIPV6Address() {
-        final String header =
-                "PROXY TCP6 r001:0db8:85a3:0000:0000:8a2e:0370:7334 1050:0:0:0:5:600:300c:326b 56324 443\r\n";
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "PROXY TCP6 r001:0db8:85a3:0000:0000:8a2e:0370:7334 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 fe80::1%eth0 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 2001:0db8:85a3:0000:0000:8a2e:0370:7334 fe80::1%eth0 56324 443\r\n",
+            "PROXY TCP6 [::1%eth0] 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 ::ffff:10.0.0.1%eth0 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 ::1% 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 ::1%\n\r\u001b 1050:0:0:0:5:600:300c:326b 56324 443\r\n"
+    })
+    public void testInvalidIPV6Address(final String header) {
         assertThrows(HAProxyProtocolException.class, new Executable() {
             @Override
             public void execute() {
                 ch.writeInbound(copiedBuffer(header, CharsetUtil.US_ASCII));
             }
         });
+        assertNull(ch.readInbound());
     }
 
     @Test
