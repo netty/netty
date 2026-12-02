@@ -53,6 +53,8 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
 
 import java.lang.reflect.Constructor;
 import java.net.InetSocketAddress;
@@ -954,12 +956,15 @@ public class Http2FrameCodecTest {
         channel.freezeTime();
 
         // Keep the PUSH_PROMISE write pending, so the new stream is counted as buffered.
-        final AtomicReference<ChannelPromise> pushPromisePromise = new AtomicReference<>();
+        final AtomicReference<ChannelPromise> pushPromisePromise = new AtomicReference<ChannelPromise>();
         when(frameWriter.writePushPromise(any(ChannelHandlerContext.class), anyInt(), anyInt(), any(Http2Headers.class),
-                anyInt(), anyChannelPromise())).thenAnswer(invocation -> {
-            ChannelPromise promise = invocation.getArgument(5);
-            pushPromisePromise.set(promise);
-            return promise;
+                anyInt(), anyChannelPromise())).thenAnswer(new Answer<ChannelFuture>() {
+            @Override
+            public ChannelFuture answer(InvocationOnMock invocation) {
+                ChannelPromise promise = invocation.getArgument(5);
+                pushPromisePromise.set(promise);
+                return promise;
+            }
         });
 
         frameInboundWriter.writeInboundHeaders(1, request, 0, true);
