@@ -13,29 +13,23 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package io.netty.handler.codec.haproxy.publicapi;
+package io.netty.handler.codec.haproxy;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
-import io.netty.handler.codec.haproxy.HAProxyCommand;
-import io.netty.handler.codec.haproxy.HAProxyMessage;
-import io.netty.handler.codec.haproxy.HAProxyProtocolException;
-import io.netty.handler.codec.haproxy.HAProxyProtocolVersion;
-import io.netty.handler.codec.haproxy.HAProxyProxiedProtocol;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Exercises {@link HAProxyMessage#decodeHeader(ByteBuf)} and
- * {@link HAProxyMessage#decodeHeader(String)} from outside
- * {@code io.netty.handler.codec.haproxy}, so the methods must be public.
+ * Exercises the public {@link HAProxyMessage#decodeHeader(ByteBuf)} and
+ * {@link HAProxyMessage#decodeHeader(String)} entry points.
  */
 public class HAProxyMessagePublicApiTest {
 
     @Test
-    public void testDecodeV1FromOutsidePackage() {
+    public void testDecodeV1() {
         HAProxyMessage message = HAProxyMessage.decodeHeader(
                 "PROXY TCP4 192.168.0.1 192.168.0.11 56324 443");
         try {
@@ -50,7 +44,7 @@ public class HAProxyMessagePublicApiTest {
     }
 
     @Test
-    public void testDecodeV2FromOutsidePackage() {
+    public void testDecodeV2() {
         byte[] header = v2Ipv4Header();
         ByteBuf buffer = Unpooled.wrappedBuffer(header);
         try {
