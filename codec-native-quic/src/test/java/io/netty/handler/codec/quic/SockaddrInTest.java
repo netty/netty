@@ -28,7 +28,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-public class SockaddrInTest {
+public class SockaddrInTest extends AbstractQuicTest {
     // 0xBEEB, the port from https://github.com/netty/netty/issues/18607.
     private static final int PORT = 48875;
     private static final byte PORT_HIGH_BYTE = (byte) (PORT >>> 8);
@@ -80,6 +80,23 @@ public class SockaddrInTest {
                 new byte[SockaddrIn.IPV6_ADDRESS_LENGTH], new byte[SockaddrIn.IPV4_ADDRESS_LENGTH]);
         assertThat(roundTrip.getPort()).isEqualTo(PORT);
         assertThat(roundTrip.getAddress().getAddress()).isEqualTo(address.getAddress());
+    }
+
+    @ParameterizedTest
+    @MethodSource("byteOrders")
+    public void testIPv4AddressInIPv6SockaddrRoundTrip(ByteOrder order) throws Exception {
+        ByteBuffer buffer = allocate(Quiche.SIZEOF_SOCKADDR_IN6, order);
+
+        // An Inet4Address is stored as an IPv4-mapped IPv6 address.
+        assertThat(SockaddrIn.setIPv6(buffer, address("127.0.0.1"), PORT))
+                .isEqualTo(Quiche.SIZEOF_SOCKADDR_IN6);
+
+        assertPort(buffer, Quiche.SOCKADDR_IN6_OFFSETOF_SIN6_PORT);
+        InetSocketAddress roundTrip = SockaddrIn.getIPv6(buffer,
+                new byte[SockaddrIn.IPV6_ADDRESS_LENGTH], new byte[SockaddrIn.IPV4_ADDRESS_LENGTH]);
+        assertThat(roundTrip.getPort()).isEqualTo(PORT);
+        assertThat(roundTrip.getAddress()).isInstanceOf(Inet4Address.class);
+        assertThat(roundTrip.getAddress().getHostAddress()).isEqualTo("127.0.0.1");
     }
 
     @ParameterizedTest
