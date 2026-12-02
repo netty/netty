@@ -32,7 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class HttpObjectEncoderOutOfDirectMemoryTest {
 
@@ -51,11 +51,9 @@ public class HttpObjectEncoderOutOfDirectMemoryTest {
                 .start();
         try {
             int exitCode = process.waitFor();
-            assertThat(exitCode)
-                    .as(new String(Files.readAllBytes(output.toPath()), CharsetUtil.UTF_8))
-                    .isZero();
+            assertEquals(0, exitCode, new String(Files.readAllBytes(output.toPath()), CharsetUtil.UTF_8));
         } finally {
-            process.destroyForcibly();
+            process.destroyForcibly().waitFor();
         }
     }
 
@@ -66,7 +64,6 @@ public class HttpObjectEncoderOutOfDirectMemoryTest {
             fillDirectMemory(filler, 64 * 1024);
             fillDirectMemory(filler, 1);
 
-            // The first use of the class, while no direct memory is left.
             HttpRequestEncoder encoder = new HttpRequestEncoder();
 
             for (ByteBuf buf : filler) {
@@ -82,18 +79,21 @@ public class HttpObjectEncoderOutOfDirectMemoryTest {
                     LastHttpContent.EMPTY_LAST_CONTENT);
 
             ByteBuf encoded = Unpooled.buffer();
-            for (;;) {
-                ByteBuf buf = channel.readOutbound();
-                if (buf == null) {
-                    break;
+            try {
+                for (;;) {
+                    ByteBuf buf = channel.readOutbound();
+                    if (buf == null) {
+                        break;
+                    }
+                    encoded.writeBytes(buf);
+                    buf.release();
                 }
-                encoded.writeBytes(buf);
-                buf.release();
+                assertEquals("POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n",
+                        encoded.toString(CharsetUtil.US_ASCII));
+            } finally {
+                encoded.release();
+                channel.finishAndReleaseAll();
             }
-            assertThat(encoded.toString(CharsetUtil.US_ASCII))
-                    .isEqualTo("POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n");
-            encoded.release();
-            channel.finishAndReleaseAll();
         }
 
         private static void fillDirectMemory(List<ByteBuf> filler, int size) {

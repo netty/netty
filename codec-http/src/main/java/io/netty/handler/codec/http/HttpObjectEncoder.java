@@ -92,8 +92,8 @@ public abstract class HttpObjectEncoder<H extends HttpMessage> extends MessageTo
     private final List<Object> out = new ArrayList<Object>();
 
     /**
-     * Creates the buffer of a constant. A failed static initializer leaves the class unusable for the lifetime of
-     * the JVM, so this falls back to a heap buffer if no direct memory is available.
+     * A static initializer that fails leaves the class unusable for the lifetime of the JVM, so the constants
+     * must not depend on direct memory being available.
      */
     private static ByteBuf directOrHeapBuffer(byte[] bytes) {
         try {
