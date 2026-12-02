@@ -1328,6 +1328,32 @@ public class FlowControlHandlerTest {
     }
 
     @Test
+    public void testUpstreamCompletingEmptyReadSynchronouslyDoesNotRecurse() throws Exception {
+        final AtomicInteger upstreamReads = new AtomicInteger();
+        final EmbeddedChannel channel = new EmbeddedChannel(
+                false, false,
+                new ChannelDuplexHandler() {
+                    @Override
+                    public void read(ChannelHandlerContext ctx) {
+                        // An upstream with nothing buffered that reports the empty read at once.
+                        upstreamReads.incrementAndGet();
+                        ctx.fireChannelReadComplete();
+                    }
+                },
+                new FlowControlHandler(),
+                new ChannelInboundHandlerAdapter());
+        channel.config().setAutoRead(false);
+        channel.register();
+
+        // The empty cycle answering the first read makes the handler ask once more for the read it is still owed.
+        // The empty cycle answering that second read must not make it ask again, or the two would recurse.
+        channel.read();
+        assertEquals(2, upstreamReads.get());
+
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
     public void testReadCompleteIsRelayedAfterAutoReadIsTurnedOff() throws Exception {
         final AtomicInteger readCompletes = new AtomicInteger();
         final EmbeddedChannel channel = new EmbeddedChannel(

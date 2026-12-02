@@ -122,6 +122,12 @@ public class FlowControlHandler extends ChannelDuplexHandler {
      */
     private boolean dequeuing;
 
+    /**
+     * {@code true} while a {@code read()} forwarded from {@link #channelReadComplete(ChannelHandlerContext)} is on
+     * the stack, so an upstream that answers it at once with an empty completion does not make this handler recurse.
+     */
+    private boolean forwardingReadFromReadComplete;
+
     public FlowControlHandler() {
         this(true);
     }
@@ -244,9 +250,15 @@ public class FlowControlHandler extends ChannelDuplexHandler {
         }
         // With auto-read off the transport reads again only when asked, so ask for the reads that are still owed,
         // unless one was already forwarded after the last message.
-        if (!config.isAutoRead() && unsatisfiedReads > 0 && !readForwardedSinceLastMessage) {
+        if (!config.isAutoRead() && unsatisfiedReads > 0 && !readForwardedSinceLastMessage
+                && !forwardingReadFromReadComplete) {
             readForwardedSinceLastMessage = true;
-            ctx.read();
+            forwardingReadFromReadComplete = true;
+            try {
+                ctx.read();
+            } finally {
+                forwardingReadFromReadComplete = false;
+            }
         }
     }
 
