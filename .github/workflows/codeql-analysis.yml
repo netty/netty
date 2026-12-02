@@ -53,6 +53,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
       # Pinned to v5.1.0
       - name: Cache local Maven repository
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
