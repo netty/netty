@@ -852,9 +852,13 @@ final class Http3FrameCodec extends ByteToMessageDecoder implements ChannelOutbo
     private static final class WriteResumptionListener
             implements FutureListener<QuicStreamChannel> {
         private static final Object FLUSH = new Object();
-        private final PendingWriteQueue queue;
-        private final ChannelHandlerContext ctx;
-        private final Http3FrameCodec codec;
+        // The references below are cleared once drained. The listener is registered on the connection-wide encoder
+        // stream promise, which may stay incomplete for a long time (until the peer sent its SETTINGS), and there is
+        // no way to remove a listener from a Future. Clearing the references ensures a stream that was closed before
+        // that does not stay reachable via the promise.
+        private PendingWriteQueue queue;
+        private ChannelHandlerContext ctx;
+        private Http3FrameCodec codec;
 
         private WriteResumptionListener(ChannelHandlerContext ctx, Http3FrameCodec codec) {
             this.ctx = ctx;
@@ -880,6 +884,13 @@ final class Http3FrameCodec extends ByteToMessageDecoder implements ChannelOutbo
         }
 
         void drain() {
+            final ChannelHandlerContext ctx = this.ctx;
+            final Http3FrameCodec codec = this.codec;
+            final PendingWriteQueue queue = this.queue;
+            if (ctx == null) {
+                // Already drained.
+                return;
+            }
             assert ctx.channel().executor().inEventLoop();
             boolean flushSeen = false;
             try {
@@ -900,6 +911,9 @@ final class Http3FrameCodec extends ByteToMessageDecoder implements ChannelOutbo
                 // happen while we are draining, hence we would not write out of order.
                 codec.writeResumptionListener = null;
             } finally {
+                this.ctx = null;
+                this.codec = null;
+                this.queue = null;
                 if (flushSeen) {
                     codec.flush(ctx);
                 }
@@ -907,7 +921,8 @@ final class Http3FrameCodec extends ByteToMessageDecoder implements ChannelOutbo
         }
 
         long pendingBytes() {
-            return queue.bytes();
+            PendingWriteQueue queue = this.queue;
+            return queue == null ? 0 : queue.bytes();
         }
 
         static WriteResumptionListener newListener(ChannelHandlerContext ctx, Http3FrameCodec codec) {
