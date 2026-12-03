@@ -147,6 +147,9 @@ static jint netty_kqueue_bsdsocket_connectx(JNIEnv* env, jclass clazz,
             // The kernel also reports the number of bytes that were copied to the socket send buffer when the
             // connect is still in progress. This might be less than iovDataLength if the send buffer could not
             // hold all the data.
+            // See:
+            // - https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/tcp_usrreq.c#L750-L768
+            // - https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/uipc_syscalls.c#L966-L976
             jint written = len > (size_t) iovDataLength ? iovDataLength : (jint) len;
             (*env)->SetIntArrayRegion(env, bytesWritten, 0, 1, &written);
         }
