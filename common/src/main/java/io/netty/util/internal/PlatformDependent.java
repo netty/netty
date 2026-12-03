@@ -177,11 +177,11 @@ public final class PlatformDependent {
     static {
         // Here is how the system property is used:
         //
-        // * <  0  - Don't use cleaner, and inherit max direct memory from java. In this case the
-        //           "practical max direct memory" would be 2 * max memory as defined by the JDK.
-        // * == 0  - Use cleaner, Netty will not enforce max memory, and instead will defer to JDK.
-        // * >  0  - Don't use cleaner. This will limit Netty's total direct memory
-        //           (note: that JDK's direct memory limit is independent of this).
+        // * <  0  - Use Netty's estimate of the JDK's direct memory limit as the Netty limit.
+        // * == 0  - Disable Netty's direct memory accounting and limit. ByteBuffer.allocateDirect() is still
+        //           subject to the JDK's limit. FFM cleaners allocate outside that limit and can free memory
+        //           explicitly, subject to the expensive-clean policy in allocateDirect(int, boolean).
+        // * >  0  - Set Netty's direct memory limit in bytes, independently of the JDK's limit.
         long maxDirectMemory = SystemPropertyUtil.getLong("io.netty.maxDirectMemory", -1);
 
         // Initialize the direct memory counter independently of Unsafe availability,
@@ -211,20 +211,18 @@ public final class PlatformDependent {
                 // Try Java 9 cleaner first, because it's based on Unsafe and can skip a few steps.
                 if (CleanerJava9.isSupported()) {
                     LEGACY_CLEANER = new CleanerJava9();
-                } else if (maxDirectMemory != 0 && CleanerJava24Linker.isSupported()) {
+                } else if (CleanerJava24Linker.isSupported()) {
                     // On Java 24+ we'd like to not use Unsafe because it produces warnings. We have MemorySegment,
                     // but we cannot use "shared" arenas due to JDK bugs.
                     // If the "linker" implementation is supported, then we have native access permissions
                     // in the "io.netty.common" module, and we can link directly to the process' malloc() and free().
                     LEGACY_CLEANER = new CleanerJava24Linker();
-                } else if (maxDirectMemory != 0 && CleanerJava25.isSupported()) {
+                } else if (CleanerJava25.isSupported()) {
                     // On Java 25+ we can't use Unsafe, but we have functioning MemorySegment support.
                     // We don't have native access permissions to link malloc() and free() directly, but we can
                     // use shared memory segment instances.
                     LEGACY_CLEANER = new CleanerJava25();
                 } else {
-                    // FFM allocations bypass the JDK's direct memory limit. When maxDirectMemory is zero,
-                    // allocate with ByteBuffer.allocateDirect() so the JDK accounts for the memory.
                     LEGACY_CLEANER = NOOP;
                 }
             } else {
@@ -631,7 +629,8 @@ public final class PlatformDependent {
      * @param permitExpensiveClean Whether to allow expensive clean operations or not. If expensive clean operations
      * are not permitted ({@code false}), then the buffer cleaning may instead be delegated to the GC and reference
      * processing. Pooling allocators would typically permit expensive clean operations, while unpooled buffers
-     * would not.
+     * would not. Setting {@code io.netty.ignoreExpensiveClean} to {@code true} allows expensive cleaning even
+     * when this parameter is {@code false}.
      * @return The {@link CleanableDirectBuffer} instance that contain the buffer and its deallocation mechanism.
      */
     public static CleanableDirectBuffer allocateDirect(int capacity, boolean permitExpensiveClean) {
