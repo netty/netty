@@ -224,9 +224,9 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
         if (!channelPromise.setUncancellable()) {
             return;
         }
-        parent().streamShutdown(streamId(), false, true, error, channelPromise);
         outputShutdown = true;
         setUnwritable();
+        parent().streamShutdown(streamId(), false, true, error, channelPromise);
         closeIfDone();
     }
 

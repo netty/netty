@@ -22,6 +22,7 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.socket.ChannelOutputShutdownException;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -349,6 +350,43 @@ public class QuicStreamShutdownTest extends AbstractQuicTest {
             // Both directions are terminated locally, so the stream is closed, while the connection is still open.
             assertThat(stream.closeFuture().await(2, TimeUnit.SECONDS)).isTrue();
             assertThat(quicChannel.isActive()).isTrue();
+
+            quicChannel.close().sync();
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
+            shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testStateUpdatedWhenShutdownOutputWithErrorCompletes(Executor executor) throws Throwable {
+        Channel server = null;
+        Channel channel = null;
+        try {
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER, new ChannelInboundHandlerAdapter());
+            channel = QuicTestUtils.newClient(executor);
+            QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(server.localAddress())
+                    .connect()
+                    .get(5, TimeUnit.SECONDS);
+            QuicStreamChannel stream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
+                    new ChannelInboundHandlerAdapter()).get(5, TimeUnit.SECONDS);
+
+            AtomicReference<String> state = new AtomicReference<>();
+            CountDownLatch notified = new CountDownLatch(1);
+            ChannelPromise promise = stream.newPromise();
+            promise.addListener(f -> {
+                state.set("writable=" + stream.isWritable() + " outputShutdown=" + stream.isOutputShutdown());
+                notified.countDown();
+            });
+            stream.shutdownOutput(100, promise).sync();
+            assertThat(notified.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(state.get()).isEqualTo("writable=false outputShutdown=true");
 
             quicChannel.close().sync();
         } finally {
