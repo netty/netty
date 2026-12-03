@@ -340,6 +340,60 @@ public class QuicStreamStopSendingTest extends AbstractQuicTest {
 
     @ParameterizedTest
     @MethodSource("newSslTaskExecutors")
+    public void testConnectionClosedFromStopSendingEvent(Executor executor) throws Throwable {
+        // A handler closes the connection when the STOP_SENDING is reported. The connection is then freed while its
+        // writable streams are handled, and the streams left in that pass must not call into quiche any more.
+        //
+        // Without the check, each of the other open streams leads to a call into quiche with the freed connection.
+        // A single run like this one goes through that path but rarely crashes, as the freed memory is usually not
+        // reused yet. To reproduce the crash, remove the conn.isFreed() check in handleWritableStreams and:
+        // - repeat this scenario 1000 times, with a new connection each time,
+        // - while another thread keeps allocating direct buffers of 16 bytes to 64 KiB, fills them and releases them,
+        //   so the freed memory of the connection gets reused.
+        // The JVM then crashes with a SIGSEGV in quiche_conn_stream_capacity, in 4 out of 5 runs on macOS aarch64.
+        Channel server = null;
+        Channel channel = null;
+        try {
+            ServerStreams serverStreams = new ServerStreams();
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER, serverStreams);
+            channel = QuicTestUtils.newClient(executor);
+            QuicChannel quicChannel = connect(channel, server);
+
+            QuicStreamChannel clientStream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
+                    new ChannelInboundHandlerAdapter()).get(5, TimeUnit.SECONDS);
+            QuicStreamChannel serverStream = serverStreams.open(clientStream);
+            serverStream.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                @Override
+                public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                    if (evt instanceof QuicStreamStoppedEvent) {
+                        ctx.channel().parent().close();
+                    }
+                    ctx.fireUserEventTriggered(evt);
+                }
+            });
+
+            // Other open streams, which are writable and handled after the stopped one.
+            for (int i = 0; i < 20; i++) {
+                serverStreams.open(quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
+                        new ChannelInboundHandlerAdapter()).get(5, TimeUnit.SECONDS));
+            }
+
+            clientStream.shutdownInput((int) ERROR_CODE).sync();
+
+            assertStopped(serverStreams.next());
+            assertThat(serverStream.parent().closeFuture().await(5, TimeUnit.SECONDS)).isTrue();
+
+            quicChannel.close().sync();
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
+            shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
     public void testStreamClosedWhenStopSendingReceivedAfterFin(Executor executor) throws Throwable {
         testStreamClosedOnceStoppedAndInputEnded(executor, false, false);
     }

@@ -1192,6 +1192,9 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                         int writable = Quiche.quiche_stream_iter_next(
                                 writableIterator, writableStreams);
                         for (int i = 0; i < writable; i++) {
+                            if (conn.isFreed()) {
+                                return false;
+                            }
                             long streamId = writableStreams[i];
                             QuicheQuicStreamChannel streamChannel = streams.get(streamId);
                             if (streamChannel != null) {
