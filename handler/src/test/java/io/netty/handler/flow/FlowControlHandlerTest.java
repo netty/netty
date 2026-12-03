@@ -35,14 +35,17 @@ import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.ByteToMessageDecoder;
+import io.netty.handler.codec.FixedLengthFrameDecoder;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.handler.timeout.IdleStateHandler;
+import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.net.SocketAddress;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -753,7 +756,12 @@ public class FlowControlHandlerTest {
         channel.read();
         channel.flushInbound();
 
+        // The empty cycle is not completed downstream; the read stays owed and is answered by the next message.
         assertEquals(1, reads.get());
+        assertEquals(1, readCompletes.get());
+
+        channel.writeOneInbound("msg2").syncUninterruptibly();
+        assertEquals(2, reads.get());
         assertEquals(2, readCompletes.get());
 
         assertFalse(channel.finishAndReleaseAll());
@@ -784,15 +792,15 @@ public class FlowControlHandlerTest {
         channel.register();
 
         // Downstream issues a read() but upstream has no data and only fires channelReadComplete.
-        // FlowControlHandler must forward that channelReadComplete to satisfy the outstanding read.
+        // Nothing was delivered, so nothing is completed downstream and the read stays owed.
         channel.read();
         channel.flushInbound();
 
         assertEquals(0, reads.get());
-        assertEquals(1, readCompletes.get());
+        assertEquals(0, readCompletes.get());
 
-        // The empty read() could not be satisfied from the queue, so it was forwarded upstream exactly once.
-        assertEquals(1, upstream.reads.get());
+        // The read() was forwarded once when issued and once more when the empty cycle ended.
+        assertEquals(2, upstream.reads.get());
 
         assertFalse(channel.finishAndReleaseAll());
     }
@@ -836,23 +844,18 @@ public class FlowControlHandlerTest {
         channel.read();
         channel.read();
 
-        // empty read
+        // empty read: not completed downstream, the reads stay owed
         channel.flushInbound();
 
         assertEquals(1, reads.get());
-        assertEquals(2, readCompletes.get());
+        assertEquals(1, readCompletes.get());
 
         // quick check that internal state is not broken
         channel.writeOneInbound("msg2");
         channel.flushInbound();
 
-        assertEquals(1, reads.get());
-        assertEquals(2, readCompletes.get());
-
-        channel.read();
-
         assertEquals(2, reads.get());
-        assertEquals(3, readCompletes.get());
+        assertEquals(2, readCompletes.get());
 
         assertFalse(channel.finishAndReleaseAll());
     }
@@ -1191,6 +1194,263 @@ public class FlowControlHandlerTest {
         msg2.release();
     }
 
+    @Test
+    public void testReadFromLastMessageOfCycleIsKeptAcrossReadComplete() throws Exception {
+        final UpstreamReadCounter upstream = new UpstreamReadCounter();
+        final List<Object> received = new ArrayList<Object>();
+        final AtomicInteger readCompletes = new AtomicInteger();
+        final EmbeddedChannel channel = new EmbeddedChannel(false, false,
+                upstream,
+                new FlowControlHandler(),
+                new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        received.add(msg);
+                        if (received.size() == 1) {
+                            ctx.read();
+                        }
+                    }
+
+                    @Override
+                    public void channelReadComplete(ChannelHandlerContext ctx) {
+                        readCompletes.incrementAndGet();
+                    }
+                });
+        channel.config().setAutoRead(false);
+        channel.register();
+
+        channel.read();
+        assertEquals(1, upstream.reads.get());
+
+        // "a" is the only message of this cycle. While handling it the downstream asks for the next one, which is
+        // forwarded at once because the queue is empty.
+        channel.writeOneInbound("a");
+        assertEquals(Arrays.asList("a"), received);
+        assertEquals(2, upstream.reads.get());
+        assertEquals(0, readCompletes.get());
+
+        // The cycle ends: the batch holding "a" is completed, the read for "b" stays owed and is not forwarded
+        // a second time.
+        channel.flushInbound();
+        assertEquals(1, readCompletes.get());
+        assertEquals(2, upstream.reads.get());
+
+        channel.writeOneInbound("b");
+        assertEquals(Arrays.asList("a", "b"), received);
+        assertEquals(2, readCompletes.get());
+
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testCycleWithoutMessageKeepsReadAndReadsUpstreamAgain() throws Exception {
+        final UpstreamReadCounter upstream = new UpstreamReadCounter();
+        final List<Object> received = new ArrayList<Object>();
+        final AtomicInteger readCompletes = new AtomicInteger();
+        final EmbeddedChannel channel = new EmbeddedChannel(false, false,
+                upstream,
+                new FlowControlHandler(),
+                new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        received.add(msg);
+                    }
+
+                    @Override
+                    public void channelReadComplete(ChannelHandlerContext ctx) {
+                        readCompletes.incrementAndGet();
+                    }
+                });
+        channel.config().setAutoRead(false);
+        channel.register();
+
+        channel.read();
+        assertEquals(1, upstream.reads.get());
+
+        // The upstream cycle brings nothing for this handler: nothing is completed downstream and the transport
+        // is asked to read again for the read that is still owed.
+        channel.flushInbound();
+        assertEquals(0, received.size());
+        assertEquals(0, readCompletes.get());
+        assertEquals(2, upstream.reads.get());
+
+        // A second empty cycle asks once more; the owed read is still exactly one.
+        channel.flushInbound();
+        assertEquals(3, upstream.reads.get());
+
+        channel.writeInbound("m");
+        assertEquals(Arrays.asList("m"), received);
+        assertEquals(1, readCompletes.get());
+        assertEquals(3, upstream.reads.get());
+
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testFrameSplitAcrossCyclesIsDeliveredToReadFromChannelRead() throws Exception {
+        final List<String> received = new ArrayList<String>();
+        final EmbeddedChannel channel = new EmbeddedChannel(false, false,
+                new FixedLengthFrameDecoder(4),
+                new FlowControlHandler(),
+                new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        ByteBuf frame = (ByteBuf) msg;
+                        received.add(frame.toString(CharsetUtil.US_ASCII));
+                        frame.release();
+                        ctx.read();
+                    }
+                });
+        channel.config().setAutoRead(false);
+        channel.register();
+
+        channel.read();
+
+        // Half a frame: the decoder emits nothing, so this cycle carries no message for the handler.
+        channel.writeInbound(Unpooled.copiedBuffer("ab", CharsetUtil.US_ASCII));
+        assertEquals(0, received.size());
+
+        // The other half completes the first frame; the read issued from channelRead gets the second one.
+        channel.writeInbound(Unpooled.copiedBuffer("cd", CharsetUtil.US_ASCII));
+        channel.writeInbound(Unpooled.copiedBuffer("efgh", CharsetUtil.US_ASCII));
+        assertEquals(Arrays.asList("abcd", "efgh"), received);
+
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testReadFromReadCompleteGetsOneMessagePerReadAcrossEmptyCycle() throws Exception {
+        final UpstreamReadCounter upstream = new UpstreamReadCounter();
+        final List<Object> received = new ArrayList<Object>();
+        final AtomicInteger readCompletes = new AtomicInteger();
+        final EmbeddedChannel channel = new EmbeddedChannel(false, false,
+                upstream,
+                new FlowControlHandler(),
+                new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        received.add(msg);
+                    }
+
+                    @Override
+                    public void channelReadComplete(ChannelHandlerContext ctx) {
+                        readCompletes.incrementAndGet();
+                        ctx.read();
+                    }
+                });
+        channel.config().setAutoRead(false);
+        channel.register();
+
+        channel.read();
+        assertEquals(1, upstream.reads.get());
+
+        // An empty cycle must not be completed downstream: the downstream would read again and be owed two
+        // messages, which would then arrive without a completion between them.
+        channel.flushInbound();
+        assertEquals(0, readCompletes.get());
+        assertEquals(2, upstream.reads.get());
+
+        channel.writeOneInbound("m1");
+        assertEquals(Arrays.asList("m1"), received);
+        assertEquals(1, readCompletes.get());
+
+        channel.writeOneInbound("m2");
+        assertEquals(Arrays.asList("m1", "m2"), received);
+        assertEquals(2, readCompletes.get());
+
+        // The read issued from the last completion was forwarded already; the cycle end does not forward again.
+        assertEquals(4, upstream.reads.get());
+        channel.flushInbound();
+        assertEquals(2, readCompletes.get());
+        assertEquals(4, upstream.reads.get());
+
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testSecondOwedReadIsForwardedAgainWhenCycleBringsOneMessage() throws Exception {
+        final UpstreamReadCounter upstream = new UpstreamReadCounter();
+        final FlowControlHandler flow = new FlowControlHandler();
+        final List<Object> received = new ArrayList<Object>();
+        final AtomicInteger readCompletes = new AtomicInteger();
+        final EmbeddedChannel channel = new EmbeddedChannel(false, false,
+                upstream,
+                flow,
+                new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        received.add(msg);
+                    }
+
+                    @Override
+                    public void channelReadComplete(ChannelHandlerContext ctx) {
+                        readCompletes.incrementAndGet();
+                    }
+                });
+        channel.config().setAutoRead(false);
+        channel.register();
+
+        channel.read();
+        channel.read();
+        assertEquals(2, upstream.reads.get());
+
+        // One message for two reads: the cycle is completed, and the transport is asked again for the second
+        // message as the read forwarded earlier has been used up by this cycle.
+        channel.writeInbound("m1");
+        assertEquals(Arrays.asList("m1"), received);
+        assertEquals(1, readCompletes.get());
+        assertEquals(3, upstream.reads.get());
+
+        channel.writeInbound("m2");
+        assertEquals(Arrays.asList("m1", "m2"), received);
+        assertEquals(2, readCompletes.get());
+        assertEquals(3, upstream.reads.get());
+
+        // Nothing is owed any more, so a further message is held back.
+        channel.writeInbound("m3");
+        assertEquals(Arrays.asList("m1", "m2"), received);
+        assertFalse(flow.isQueueEmpty());
+
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testUpstreamDeliveringInsideReadDoesNotDuplicateReadCompletes() throws Exception {
+        final BufferingUpstream upstream = new BufferingUpstream("m1", "m2", "m3");
+        final List<Object> received = new ArrayList<Object>();
+        final AtomicInteger readCompletes = new AtomicInteger();
+        final EmbeddedChannel channel = new EmbeddedChannel(false, false,
+                upstream,
+                new FlowControlHandler(),
+                new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        received.add(msg);
+                    }
+
+                    @Override
+                    public void channelReadComplete(ChannelHandlerContext ctx) {
+                        readCompletes.incrementAndGet();
+                        ctx.read();
+                    }
+                });
+        channel.config().setAutoRead(false);
+        channel.register();
+
+        // Each read() is answered from inside the upstream read() call, so the three cycles nest. Each message
+        // gets exactly one completion; the nested upstream completions that carried nothing add none.
+        channel.read();
+        assertEquals(Arrays.asList("m1", "m2", "m3"), received);
+        assertEquals(3, readCompletes.get());
+
+        // The downstream's last read is still owed and answered by the next message.
+        channel.writeInbound("m4");
+        assertEquals(Arrays.asList("m1", "m2", "m3", "m4"), received);
+        assertEquals(4, readCompletes.get());
+
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
     /**
      * This is a fictional message decoder. It decodes each {@code byte}
      * into three strings.
@@ -1218,6 +1478,30 @@ public class FlowControlHandlerTest {
         public void read(ChannelHandlerContext ctx) throws Exception {
             reads.incrementAndGet();
             super.read(ctx);
+        }
+    }
+
+    /**
+     * Answers {@code read()} the way {@code LocalChannel} does: everything buffered is fired, followed by a
+     * {@code channelReadComplete}, inside the {@code read()} call. With nothing buffered the read is left pending.
+     */
+    private static final class BufferingUpstream extends ChannelDuplexHandler {
+        private final Queue<Object> buffered;
+
+        BufferingUpstream(Object... messages) {
+            buffered = new ArrayDeque<Object>(Arrays.asList(messages));
+        }
+
+        @Override
+        public void read(ChannelHandlerContext ctx) {
+            if (buffered.isEmpty()) {
+                return;
+            }
+            Object msg;
+            while ((msg = buffered.poll()) != null) {
+                ctx.fireChannelRead(msg);
+            }
+            ctx.fireChannelReadComplete();
         }
     }
 }
