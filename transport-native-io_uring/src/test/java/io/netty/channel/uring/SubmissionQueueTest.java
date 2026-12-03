@@ -22,6 +22,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -302,6 +303,31 @@ public class SubmissionQueueTest {
         } finally {
             ringBuffer.close();
         }
+    }
+
+    @Test
+    public void testCqe32ExtraData() {
+        int entries = 2;
+        ByteBuffer cqes = ByteBuffer.allocateDirect(entries * Native.CQE32_SIZE).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < entries; i++) {
+            int offset = i * Native.CQE32_SIZE;
+            cqes.putLong(offset, i);
+            cqes.putLong(offset + Native.CQE_SIZE, i + 10);
+            cqes.putLong(offset + Native.CQE_SIZE + Long.BYTES, i + 20);
+        }
+        ByteBuffer head = ByteBuffer.allocateDirect(Integer.BYTES);
+        ByteBuffer tail = ByteBuffer.allocateDirect(Integer.BYTES).order(ByteOrder.nativeOrder());
+        tail.putInt(0, entries);
+        CompletionQueue queue = new CompletionQueue(head, tail, entries - 1, entries, null,
+                cqes, cqes.capacity(), 0, -1, entries, Native.CQE32_SIZE, true);
+
+        long packed = queue.process((res, flags, udata, extraCqeData) -> {
+            extraCqeData.order(ByteOrder.nativeOrder());
+            assertThat(extraCqeData.getLong(0)).isEqualTo(udata + 10);
+            assertThat(extraCqeData.getLong(Long.BYTES)).isEqualTo(udata + 20);
+            return true;
+        });
+        assertThat((int) (packed >>> 32)).isEqualTo(entries);
     }
 
     @Test
