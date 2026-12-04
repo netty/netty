@@ -29,12 +29,15 @@ import io.netty.channel.local.LocalAddress;
 import io.netty.channel.local.LocalChannel;
 import io.netty.channel.local.LocalIoHandler;
 import io.netty.channel.local.LocalServerChannel;
+import io.netty.internal.tcnative.SSLPrivateKeyMethod;
 import io.netty.pkitesting.CertificateBuilder;
 import io.netty.pkitesting.X509Bundle;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.internal.EmptyArrays;
 import io.netty.util.internal.PlatformDependent;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -45,6 +48,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.Socket;
+import java.security.GeneralSecurityException;
+import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.Principal;
 import java.security.PrivateKey;
@@ -268,8 +273,6 @@ public class PkiTestingTlsTest {
     /**
      * The OPENSSL provider should report Ed25519 in the peer's supported signature algorithms when the client
      * offers it, so key managers can see what the client actually supports.
-     * <p>
-     * This is currently limited to BoringSSL, because stock OpenSSL has no combined signature-and-hash NID for them.
      */
     @EnabledForJreRange(min = JRE.JAVA_15)
     @EnabledIf("isBoringSSLAvailable")
@@ -338,6 +341,117 @@ public class PkiTestingTlsTest {
 
         testTlsConnection(serverContext, clientContext, null);
         assertThat(peerAlgorithms.get()).contains("Ed25519");
+    }
+
+    /**
+     * ML-DSA requires Java 24+ and a native library whose BoringSSL supports ML-DSA in TLS. netty-tcnative exposes
+     * the ML-DSA signature algorithm constants.
+     */
+    static boolean isMlDsaAvailable() {
+        if (!isBoringSSLAvailable() || !OpenSsl.supportsKeyManagerFactory()) {
+            return false;
+        }
+        try {
+            SSLPrivateKeyMethod.class.getField("SSL_SIGN_ML_DSA_65");
+            KeyPairGenerator.getInstance("ML-DSA");
+            return true;
+        } catch (ReflectiveOperationException | GeneralSecurityException e) {
+            return false;
+        }
+    }
+
+    private static X509Bundle selfSigned(CertificateBuilder.Algorithm algorithm) throws Exception {
+        return new CertificateBuilder()
+                .algorithm(algorithm)
+                .setIsCertificateAuthority(true)
+                .subject("CN=localhost")
+                .buildSelfSigned();
+    }
+
+    private static KeyManagerFactory keyManagerFactory(X509Bundle... bundles) throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+        keyStore.load(null, null);
+        for (int i = 0; i < bundles.length; i++) {
+            keyStore.setKeyEntry("key" + i, bundles[i].getKeyPair().getPrivate(), EmptyArrays.EMPTY_CHARS,
+                    bundles[i].getCertificatePath());
+        }
+        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(keyStore, EmptyArrays.EMPTY_CHARS);
+        return kmf;
+    }
+
+    /**
+     * The JDK's TLS implementation doesn't support ML-DSA until Java 28, so use BouncyCastle's provider for the client.
+     * BouncyCastle doesn't offer ML-DSA by default, so clients must set their signature schemes.
+     */
+    private static SslContext mlDsaCapableClientContext(X509Certificate... trustedCertificates) throws Exception {
+        return SslContextBuilder.forClient()
+                .trustManager(trustedCertificates)
+                .sslProvider(SslProvider.JDK)
+                .sslContextProvider(new BouncyCastleJsseProvider(new BouncyCastleProvider()))
+                .serverName(new SNIHostName("localhost"))
+                .protocols("TLSv1.3")
+                .build();
+    }
+
+    @EnabledIf("isMlDsaAvailable")
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void connectWithMlDsa(boolean useKeyManagerFactory) throws Exception {
+        X509Bundle cert = selfSigned(CertificateBuilder.Algorithm.mlDsa65);
+
+        SslContextBuilder serverBuilder = useKeyManagerFactory ?
+                SslContextBuilder.forServer(cert.toKeyManagerFactory()) :
+                SslContextBuilder.forServer(cert.getKeyPair().getPrivate(), cert.getCertificate());
+        final SslContext serverContext = serverBuilder
+                .sslProvider(SslProvider.OPENSSL)
+                .build();
+
+        SSLSession session = testTlsConnection(serverContext, mlDsaCapableClientContext(cert.getCertificate()),
+                null, new String[] {"mldsa65"});
+        assertThat(session.getPeerCertificates()[0]).isEqualTo(cert.getCertificate());
+    }
+
+    static List<Arguments> mlDsaAndEcdsaParams() {
+        List<Arguments> args = new ArrayList<>();
+        args.add(Arguments.of(new String[] {"mldsa65", "ecdsa_secp384r1_sha384"}, "ML-DSA"));
+        args.add(Arguments.of(new String[] {"ecdsa_secp384r1_sha384", "mldsa65"}, "EC"));
+        args.add(Arguments.of(new String[] {"ecdsa_secp384r1_sha384"}, "EC"));
+        // The server only has an ML-DSA-65 key, so it can't use it for a client that only offers ML-DSA-87
+        args.add(Arguments.of(new String[] {"mldsa87", "ecdsa_secp384r1_sha384"}, "EC"));
+        return args;
+    }
+
+    @EnabledIf("isMlDsaAvailable")
+    @ParameterizedTest
+    @MethodSource("mlDsaAndEcdsaParams")
+    public void connectWithMlDsaAndEcdsa(String[] clientSignatureSchemes, String expectedAlgorithm)
+        throws Exception {
+        X509Bundle mlDsa = selfSigned(CertificateBuilder.Algorithm.mlDsa65);
+        X509Bundle ecdsa = selfSigned(CertificateBuilder.Algorithm.ecp384);
+
+        final SslContext serverContext = SslContextBuilder.forServer(keyManagerFactory(mlDsa, ecdsa))
+            .sslProvider(SslProvider.OPENSSL)
+            .build();
+
+        SSLSession session = testTlsConnection(serverContext,
+            mlDsaCapableClientContext(mlDsa.getCertificate(), ecdsa.getCertificate()),
+            null, clientSignatureSchemes);
+        X509Bundle expected = "ML-DSA".equals(expectedAlgorithm) ? mlDsa : ecdsa;
+        assertThat(session.getPeerCertificates()[0]).isEqualTo(expected.getCertificate());
+    }
+
+    @EnabledIf("isMlDsaAvailable")
+    @Test
+    public void connectWithMlDsaFailsWithoutMatchingParameterSet() throws Exception {
+        X509Bundle cert = selfSigned(CertificateBuilder.Algorithm.mlDsa87);
+
+        final SslContext serverContext = SslContextBuilder.forServer(cert.toKeyManagerFactory())
+                .sslProvider(SslProvider.OPENSSL)
+                .build();
+
+        assertThrows(SSLException.class, () -> testTlsConnection(serverContext,
+                mlDsaCapableClientContext(cert.getCertificate()), null, new String[] {"mldsa65"}));
     }
 
     static boolean isBoringSSLAvailable() {
