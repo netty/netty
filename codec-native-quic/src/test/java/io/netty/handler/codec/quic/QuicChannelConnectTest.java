@@ -1290,6 +1290,62 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
 
     @ParameterizedTest
     @MethodSource("newSslTaskExecutors")
+    public void testConnectionCloseEventWithEmptyReason(Executor executor) throws Throwable {
+        testConnectionCloseEventReason(executor, new byte[0]);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testConnectionCloseEventWithReason(Executor executor) throws Throwable {
+        testConnectionCloseEventReason(executor, "my-reason".getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private static void testConnectionCloseEventReason(Executor executor, byte[] reason) throws Throwable {
+        CompletableFuture<QuicChannel> serverQuicChannel = new CompletableFuture<>();
+        Channel server = QuicTestUtils.newServer(executor, new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelActive(ChannelHandlerContext ctx) {
+                serverQuicChannel.complete((QuicChannel) ctx.channel());
+                ctx.fireChannelActive();
+            }
+        }, new ChannelInboundHandlerAdapter());
+        InetSocketAddress address = (InetSocketAddress) server.localAddress();
+        Channel channel = QuicTestUtils.newClient(executor);
+        CompletableFuture<QuicConnectionCloseEvent> closeEvent = new CompletableFuture<>();
+        try {
+            QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                            if (evt instanceof QuicConnectionCloseEvent) {
+                                closeEvent.complete((QuicConnectionCloseEvent) evt);
+                            }
+                            ctx.fireUserEventTriggered(evt);
+                        }
+                    })
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(address)
+                    .connect()
+                    .get();
+
+            serverQuicChannel.get().close(true, 10, Unpooled.wrappedBuffer(reason)).sync();
+            quicChannel.closeFuture().sync();
+
+            QuicConnectionCloseEvent event = closeEvent.get();
+            assertTrue(event.isApplicationClose());
+            assertEquals(10, event.error());
+            assertThat(event.reason()).isEqualTo(reason);
+        } finally {
+            server.close().sync();
+            // Close the parent Datagram channel as well.
+            channel.close().sync();
+
+            shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
     public void testALPNProtocolMissmatch(Executor executor) throws Throwable {
         CountDownLatch latch = new CountDownLatch(1);
         CountDownLatch eventLatch = new CountDownLatch(1);

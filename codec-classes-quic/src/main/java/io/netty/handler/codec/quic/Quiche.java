@@ -19,6 +19,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.util.collection.IntObjectHashMap;
 import io.netty.util.internal.ClassInitializerUtil;
+import io.netty.util.internal.EmptyArrays;
 import io.netty.util.internal.NativeLibraryLoader;
 import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.logging.InternalLogger;
@@ -375,7 +376,12 @@ final class Quiche {
         if (error == null) {
             return null;
         }
-        return new QuicConnectionCloseEvent((Boolean) error[0], (Integer) error[1], (byte[]) error[2]);
+        byte[] reason = (byte[]) error[2];
+        if (reason == null) {
+            // The native code returns null if the reason is empty.
+            reason = EmptyArrays.EMPTY_BYTES;
+        }
+        return new QuicConnectionCloseEvent((Boolean) error[0], (Integer) error[1], reason);
     }
 
     private static native Object @Nullable [] quiche_conn_peer_error0(long connAddr);
