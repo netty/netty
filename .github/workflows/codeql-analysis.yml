@@ -58,11 +58,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
-      - name: Use Google Maven Central mirror
-        shell: bash
-        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
-
       # Pinned to v6.1.0
       - name: Cache local Maven repository
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -79,6 +74,11 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: '25'
+
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
 
       # Pinned to v4.38.0
       - name: Initialize CodeQL
