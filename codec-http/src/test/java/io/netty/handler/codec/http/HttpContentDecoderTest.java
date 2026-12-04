@@ -559,7 +559,7 @@ public class HttpContentDecoderTest {
         // case 5: Test that HttpObjectDecoder correctly resets its internal state after a failed expectation.
         HttpRequestDecoder decoder = new HttpRequestDecoder();
         final int maxBytes = 10;
-        HttpObjectAggregator aggregator = new HttpObjectAggregator(maxBytes);
+        HttpObjectAggregator aggregator = new HttpObjectAggregator(maxBytes, false);
         final AtomicReference<FullHttpRequest> secondRequestRef = new AtomicReference<FullHttpRequest>();
         EmbeddedChannel channel = new EmbeddedChannel(decoder, aggregator, new ChannelInboundHandlerAdapter() {
             @Override
