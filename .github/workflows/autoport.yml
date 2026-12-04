@@ -1,0 +1,312 @@
+# Cherry-picks a merged pull request onto every branch named by one of its needs-cherry-pick-<branch> labels and opens
+# a pull request for each of them.
+#
+# This workflow deliberately does NOT use pull_request_target. That trigger runs with secrets for events caused by
+# arbitrary (fork) pull requests and GitHub blocks it by default on public repositories. Instead we use only triggers
+# that maintainers (or GitHub itself) cause:
+#
+#  - push: fires for commits that already landed on one of our branches and ports the pull request that was merged by
+#    the pushed commit. This is the fast path for labels that were added before the merge.
+#  - schedule: periodically looks at recently merged pull requests that still have a needs-cherry-pick-<branch> label.
+#    This picks up labels that were added after the merge (within a few minutes) and runs that were dropped.
+#  - workflow_dispatch: ports the given pull request right away (ignoring earlier attempts), or does the same as
+#    schedule when no pull request is given.
+#
+# A (pull request, branch) combination is attempted once per time the label was applied: it is skipped if a port pull
+# request for it exists already (in any state) or if the bot reported a failure for it after the label was last added.
+# So after fixing a failure, remove and re-add the label (or run the workflow with the pull request number).
+#
+# The jobs holding secrets (the SSH key to push the port branch and the token to open the pull request) only ever
+# cherry-pick commits that are already part of one of our branches. They never check out or execute pull request code
+# and the untrusted pull request title and body are only handled as data by the GitHub API.
+name: Auto-port
+
+on:
+  push:
+    branches:
+      - '4.1'
+      - '4.2'
+      - '5.0'
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Number of an already merged pull request to port (empty: look at all recently merged ones)'
+        required: false
+        type: string
+
+permissions: {}
+
+# Runs must not overlap: a run decides what to do based on the state the previous run left behind. A run that is
+# waiting can be replaced by a newer waiting run as everything it would have done is found by the next one as well.
+concurrency:
+  group: autoport
+  cancel-in-progress: false
+
+jobs:
+  find:
+    name: "Find pull requests to port"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.find.outputs.matrix }}
+    steps:
+      - name: Find the needs-cherry-pick labels
+        id: find
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PR_INPUT: ${{ inputs.pr }}
+        with:
+          script: |
+            const TARGETS = ['4.1', '4.2', '5.0'];
+            const LOOKBACK_DAYS = 7;
+            const BOT = 'netty-project-bot';
+            const { owner, repo } = context.repo;
+            const label = target => `needs-cherry-pick-${target}`;
+
+            // Pull requests to look at by number, mapped to whether we should ignore earlier attempts.
+            const candidates = new Map();
+            let explicit = false;
+
+            const input = (process.env.PR_INPUT || '').trim().replace(/^#/, '');
+            if (context.eventName === 'workflow_dispatch' && input !== '') {
+              if (!/^[0-9]+$/.test(input)) {
+                core.setFailed(`'${input}' is not a pull request number`);
+                return;
+              }
+              candidates.set(Number(input), true);
+              explicit = true;
+            } else {
+              if (context.eventName === 'push') {
+                const branch = context.ref.replace('refs/heads/', '');
+                let associated = [];
+                // The commit to pull request association can lag behind the push a little.
+                for (let attempt = 0; attempt < 6 && associated.length === 0; attempt++) {
+                  if (attempt > 0) {
+                    await new Promise(resolve => setTimeout(resolve, 5000));
+                  }
+                  const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                    owner, repo, commit_sha: context.sha
+                  });
+                  // Only the pull request that was merged by exactly this commit, not any pull request that merely
+                  // contains it.
+                  associated = data.filter(pr => pr.merged_at && pr.base.ref === branch &&
+                      pr.merge_commit_sha === context.sha);
+                }
+                for (const pr of associated) {
+                  candidates.set(pr.number, false);
+                }
+              }
+              // Recently merged pull requests that still have a label. This is what catches labels added after the
+              // merge. Older ones are left alone, a label that is still there then was most likely left behind on
+              // purpose (for example after porting by hand).
+              const since = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+              for (const target of TARGETS) {
+                const items = await github.paginate(github.rest.search.issuesAndPullRequests, {
+                  q: `repo:${owner}/${repo} is:pr is:merged label:"${label(target)}" merged:>=${since}`,
+                  per_page: 100
+                });
+                for (const item of items) {
+                  if (!candidates.has(item.number)) {
+                    candidates.set(item.number, false);
+                  }
+                }
+              }
+            }
+
+            const include = [];
+            for (const [number, force] of candidates) {
+              const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+              if (!pr.merged_at || !TARGETS.includes(pr.base.ref)) {
+                const message = `#${number} is not merged into one of ${TARGETS}`;
+                if (explicit) {
+                  core.setFailed(message);
+                  return;
+                }
+                core.info(message);
+                continue;
+              }
+              const labels = new Set(pr.labels.map(l => l.name));
+              for (const target of TARGETS) {
+                if (target === pr.base.ref || !labels.has(label(target))) {
+                  continue;
+                }
+                if (!/^[0-9a-f]{40}$/.test(pr.merge_commit_sha || '')) {
+                  core.setFailed(`#${number} has no usable merge commit`);
+                  return;
+                }
+                // Do not open a second pull request if this one was already ported (in any state).
+                const { data: existing } = await github.rest.pulls.list({
+                  owner, repo, state: 'all', head: `${owner}:auto-port-pr-${number}-to-${target}`
+                });
+                if (existing.length > 0) {
+                  core.info(`#${number} was already ported to ${target} by #${existing[0].number}`);
+                  continue;
+                }
+                if (!force) {
+                  // Did we already report a failure for this application of the label?
+                  const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                    owner, repo, issue_number: number, per_page: 100
+                  });
+                  const labeledAt = Math.max(0, ...events
+                      .filter(e => e.event === 'labeled' && e.label && e.label.name === label(target))
+                      .map(e => Date.parse(e.created_at)));
+                  const comments = await github.paginate(github.rest.issues.listComments, {
+                    owner, repo, issue_number: number, per_page: 100
+                  });
+                  const failedAt = Math.max(0, ...comments
+                      .filter(c => c.user && c.user.login === BOT &&
+                          c.body.startsWith('Could not create auto-port PR.') &&
+                          (c.body.includes(`onto ${target}.`) || c.body.includes(`onto ${target} just fine`)))
+                      .map(c => Date.parse(c.created_at)));
+                  if (failedAt > labeledAt) {
+                    core.info(`#${number} to ${target} failed before and the label was not applied again since`);
+                    continue;
+                  }
+                }
+                core.info(`Will port #${number} (${pr.merge_commit_sha}) to ${target}`);
+                include.push({ pr: number, target, sha: pr.merge_commit_sha });
+              }
+            }
+            core.setOutput('matrix', JSON.stringify(include));
+
+  port:
+    name: "Auto-port #${{ matrix.pr }} to ${{ matrix.target }}"
+    needs: find
+    if: needs.find.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # to remove the needs-cherry-pick label
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.find.outputs.matrix) }}
+    env:
+      PR_NUMBER: ${{ matrix.pr }}
+      TARGET: ${{ matrix.target }}
+      MERGE_COMMIT: ${{ matrix.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ssh-key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
+          ssh-known-hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+          fetch-depth: '0' # Cherry-pick needs full history
+
+      - name: Setup git configuration
+        run: |
+          git config --global user.email "netty-project-bot@users.noreply.github.com"
+          git config --global user.name "Netty Project Bot"
+
+      - name: Create auto-port PR branch and cherry-pick
+        id: cherry-pick
+        run: |
+          echo "Auto-porting commit: $MERGE_COMMIT"
+
+          PORT_BRANCH="auto-port-pr-${PR_NUMBER}-to-${TARGET}"
+          git fetch origin "+refs/heads/${TARGET}:refs/remotes/origin/${TARGET}"
+          git checkout -b "$PORT_BRANCH" "origin/${TARGET}"
+
+          if git cherry-pick -x "$MERGE_COMMIT"; then
+            echo "Cherry-pick successful"
+          else
+            echo "Cherry-pick failed - conflicts detected"
+            git cherry-pick --abort
+            exit 1
+          fi
+          echo "branch=$PORT_BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Push auto-port branch
+        id: push
+        run: |
+          if ! git push origin "${{ steps.cherry-pick.outputs.branch }}"; then
+            echo "Auto-port branch push failed"
+            exit 1
+          fi
+
+      - name: Create pull request
+        id: create-pr
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PORT_BRANCH: ${{ steps.cherry-pick.outputs.branch }}
+        with:
+          github-token: '${{ secrets.PAT_TOKEN_READ_WRITE_PR }}'
+          script: |
+            const { owner, repo } = context.repo;
+            const target = process.env.TARGET;
+            const number = Number(process.env.PR_NUMBER);
+            const { data: original } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+
+            const { data: pr } = await github.rest.pulls.create({
+              owner,
+              repo,
+              title: `Auto-port ${target}: ${original.title}`,
+              head: process.env.PORT_BRANCH,
+              base: target,
+              body: `Auto-port of #${number} to ${target}\n` +
+                    `Cherry-picked commit: ${process.env.MERGE_COMMIT}\n\n---\n` +
+                    `${original.body || ''}`
+            });
+            console.log(`Created auto-port PR: ${pr.html_url}`);
+
+            // The pull request exists at this point, so failing to decorate it must not fail the step. The branch
+            // is removed when this step fails, which would close the pull request again.
+            try {
+              await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: ['autoport'] });
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: number, body: `Auto-port PR for ${target}: #${pr.number}`
+              });
+            } catch (e) {
+              core.warning(`Created #${pr.number} but could not label it or comment on #${number}: ${e.message}`);
+            }
+
+      # Important: This script MUST run with the default GITHUB_TOKEN to avoid triggering other actions.
+      - name: Remove triggering label
+        if: steps.create-pr.outcome == 'success'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            await github.rest.issues.removeLabel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: Number(process.env.PR_NUMBER),
+              name: `needs-cherry-pick-${process.env.TARGET}`
+            });
+
+      - name: Report cherry-pick conflicts
+        if: failure() && steps.cherry-pick.outcome == 'failure'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          github-token: '${{ secrets.PAT_TOKEN_READ_WRITE_PR }}'
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: Number(process.env.PR_NUMBER),
+              body: `Could not create auto-port PR.\nGot conflicts when cherry-picking onto ${process.env.TARGET}.`
+            });
+
+      - name: Report auto-port branch push failure
+        if: failure() && steps.push.outcome == 'failure'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          github-token: '${{ secrets.PAT_TOKEN_READ_WRITE_PR }}'
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: Number(process.env.PR_NUMBER),
+              body: `Could not create auto-port PR.\n` +
+                    `I could cherry-pick onto ${process.env.TARGET} just fine, but pushing the new branch failed.`
+            });
+
+      # Only when creating the pull request failed. Removing the branch of an existing pull request would close it.
+      - name: Remove branch on PR create failure
+        if: failure() && steps.push.outcome == 'success' && steps.create-pr.outcome == 'failure'
+        run: |
+          git push -d origin "${{ steps.cherry-pick.outputs.branch }}"
