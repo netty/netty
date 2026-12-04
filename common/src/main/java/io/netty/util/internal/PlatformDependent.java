@@ -217,8 +217,9 @@ public final class PlatformDependent {
                     // If the "linker" implementation is supported, then we have native access permissions
                     // in the "io.netty.common" module, and we can link directly to the process' malloc() and free().
                     LEGACY_CLEANER = new CleanerJava24Linker();
-                } else if (CleanerJava25.isSupported()) {
-                    // On Java 25+ we can't use Unsafe, but we have functioning MemorySegment support.
+                } else if (javaVersion() >= 25 && CleanerJava25.isSupported()) {
+                    // Keep the version check foldable so older native images do not reach the shared-arena cleaner.
+                    // Shared arenas require Java 25 because of JDK-8357145 and JDK-8357268.
                     // We don't have native access permissions to link malloc() and free() directly, but we can
                     // use shared memory segment instances.
                     LEGACY_CLEANER = new CleanerJava25();

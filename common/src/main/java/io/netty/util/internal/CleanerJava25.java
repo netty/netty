@@ -30,48 +30,23 @@ import java.nio.ByteBuffer;
  * class, which is only loaded on Java versions that have the FFM API.
  */
 final class CleanerJava25 implements Cleaner {
-    private static final InternalLogger logger;
+    private static final InternalLogger logger = InternalLoggerFactory.getInstance(CleanerJava25.class);
 
     private static final boolean SUPPORTED;
 
     static {
-        boolean suitableJavaVersion;
-        if (System.getProperty("org.graalvm.nativeimage.imagecode") != null) {
-            // native image supports this since 25, but we don't use PlatformDependent0 here, since
-            // we need to initialize CleanerJava25 at build time.
-            String v = System.getProperty("java.specification.version");
-            try {
-                suitableJavaVersion = Integer.parseInt(v) >= 25;
-            } catch (NumberFormatException e) {
-                suitableJavaVersion = false;
-            }
-            // also need to prevent initializing the logger at build time
-            logger = null;
-        } else {
-            // Only attempt to use MemorySegments on Java 25 or greater, because of the following JDK bugs:
-            // - https://bugs.openjdk.org/browse/JDK-8357145
-            // - https://bugs.openjdk.org/browse/JDK-8357268
-            suitableJavaVersion = PlatformDependent0.javaVersion() >= 25;
-            logger = InternalLoggerFactory.getInstance(CleanerJava25.class);
-        }
-
+        // PlatformDependent guards access to this cleaner so older native images never reach this probe.
         Throwable error;
-        if (suitableJavaVersion) {
-            try {
-                Arenas.checkShared();
-                error = null;
-            } catch (Throwable throwable) {
-                error = throwable;
-            }
-        } else {
-            error = new UnsupportedOperationException("java.lang.foreign.MemorySegment unavailable");
+        try {
+            Arenas.checkShared();
+            error = null;
+        } catch (Throwable throwable) {
+            error = throwable;
         }
-        if (logger != null) {
-            if (error == null) {
-                logger.debug("java.nio.ByteBuffer.cleaner(): available");
-            } else {
-                logger.debug("java.nio.ByteBuffer.cleaner(): unavailable", error);
-            }
+        if (error == null) {
+            logger.debug("java.nio.ByteBuffer.cleaner(): available");
+        } else {
+            logger.debug("java.nio.ByteBuffer.cleaner(): unavailable", error);
         }
         SUPPORTED = error == null;
     }
