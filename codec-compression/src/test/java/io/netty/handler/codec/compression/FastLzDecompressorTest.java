@@ -15,7 +15,15 @@
  */
 package io.netty.handler.codec.compression;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
+import io.netty.channel.embedded.EmbeddedChannel;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class FastLzDecompressorTest extends AbstractDecompressorTest {
 
@@ -30,5 +38,30 @@ public class FastLzDecompressorTest extends AbstractDecompressorTest {
     @Override
     protected Decompressor.AbstractDecompressorBuilder createDecompressor() {
         return FastLzFrameDecompressor.builder();
+    }
+
+    @Test
+    public void endOfInputFailsInsideBlockHeader() throws Exception {
+        EmbeddedChannel encoder = new EmbeddedChannel(createCompressor());
+        encoder.writeOutbound(Unpooled.wrappedBuffer(new byte[] { 1, 2, 3 }));
+        encoder.finish();
+        ByteBuf compressed = Unpooled.buffer();
+        ByteBuf encoded;
+        while ((encoded = encoder.readOutbound()) != null) {
+            compressed.writeBytes(encoded);
+            encoded.release();
+        }
+        // the first bytes of another block header
+        compressed.writeByte('F').writeByte('L');
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(compressed);
+            while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                decompressor.takeOutput().release();
+            }
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            assertThrows(DecompressionException.class, decompressor::endOfInput);
+        }
     }
 }
