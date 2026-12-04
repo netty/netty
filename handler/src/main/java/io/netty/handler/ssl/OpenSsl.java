@@ -659,7 +659,7 @@ public final class OpenSsl {
      * @return {@code true} if renegotiation is supported, otherwise {@code false}.
      */
     public static boolean isRenegotiationSupported() {
-        return !IS_BORINGSSL && !IS_AWSLC;
+        return isAvailable() && !IS_BORINGSSL && !IS_AWSLC;
     }
 
     /**
