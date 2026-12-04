@@ -56,7 +56,11 @@ final class PlatformDependent0 {
     private static final MethodHandle MEMORY_SEGMENT_ADDRESS_OF_BUFFER;
     private static final MethodHandle SPLITTABLE_RANDOM_NEXT_BYTES;
     private static final boolean IS_ANDROID = isAndroid0();
-    private static final int JAVA_VERSION = javaVersion0();
+
+    static {
+        logger.debug("Java version: {}", javaVersion());
+    }
+
     private static final Throwable EXPLICIT_NO_UNSAFE_CAUSE = explicitNoUnsafeCause0();
 
     private static final Throwable UNSAFE_UNAVAILABILITY_CAUSE;
@@ -1236,21 +1240,33 @@ final class PlatformDependent0 {
     }
 
     static int javaVersion() {
-        return JAVA_VERSION;
+        return JavaVersion.JAVA_VERSION;
     }
 
-    private static int javaVersion0() {
-        final int majorVersion;
+    private static final class JavaVersion {
+        static final boolean IN_NATIVE_IMAGE = System.getProperty("org.graalvm.nativeimage.imagecode") != null;
+        static final int JAVA_VERSION = javaVersion0();
 
-        if (isAndroid()) {
-            majorVersion = 6;
-        } else {
-            majorVersion = majorVersionFromJavaSpecificationVersion();
+        private JavaVersion() {
         }
 
-        logger.debug("Java version: {}", majorVersion);
+        private static int javaVersion0() {
+            if (!IN_NATIVE_IMAGE) {
+                if (isAndroid()) {
+                    return 6;
+                } else {
+                    return majorVersionFromJavaSpecificationVersion();
+                }
+            }
 
-        return majorVersion;
+            // Native Image initializes this holder at build time, independently of PlatformDependent0.
+            String version = System.getProperty("java.specification.version", "6");
+            try {
+                return Math.max(6, Integer.parseInt(version));
+            } catch (NumberFormatException e) {
+                return 6;
+            }
+        }
     }
 
     // Package-private for testing only
