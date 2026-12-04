@@ -347,7 +347,7 @@ public class Http3RequestStreamValidationHandlerTest extends Http3FrameTypeValid
         trailersFrame.headers().setLong(HttpHeaderNames.CONTENT_LENGTH, 5);
         assertTrue(channel.writeInbound(trailersFrame));
 
-        channel.pipeline().fireUserEventTriggered(ChannelInputShutdownReadComplete.INSTANCE);
+        channel.pipeline().fireChannelShutdown(ChannelShutdownType.newInbound());
         Exception e = assertThrows(Exception.class, channel::checkException);
         assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
         assertEquals((Integer) Http3ErrorCode.H3_MESSAGE_ERROR.code, channel.outputShutdownError());
