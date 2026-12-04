@@ -60,6 +60,7 @@ import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 
 import java.net.InetAddress;
 import java.net.URL;
+import java.security.GeneralSecurityException;
 import java.security.InvalidAlgorithmParameterException;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -67,16 +68,20 @@ import java.security.cert.CertPathBuilder;
 import java.security.cert.CertPathBuilderException;
 import java.security.cert.CertPathBuilderResult;
 import java.security.cert.CertStore;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.CollectionCertStoreParameters;
 import java.security.cert.PKIXBuilderParameters;
+import java.security.cert.PKIXCertPathBuilderResult;
 import java.security.cert.TrustAnchor;
 import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static io.netty.handler.codec.http.HttpMethod.POST;
 import static io.netty.handler.codec.http.HttpVersion.HTTP_1_1;
@@ -292,6 +297,69 @@ final class OcspClient {
             responsePromise.trySuccess(basicResponse);
         } catch (Exception ex) {
             responsePromise.tryFailure(ex);
+        }
+    }
+
+    /**
+     * Find the certificate that issued the end-entity certificate at index {@code 0} of the peer-supplied
+     * {@code chain}.
+     * <p>
+     * The chain is sent by the peer and the {@code TrustManager} is free to build the trusted path from certificates
+     * it already knows, ignoring what was sent. Position {@code 1} is therefore not guaranteed to be the issuer, and
+     * an attacker-chosen certificate there would be used to verify the OCSP response signature.
+     * <p>
+     * Matching the issuer name and verifying the signature of the end-entity certificate is not enough either: for
+     * RSA a different key pair can be computed that verifies an existing signature (duplicate signature key
+     * selection), so a certificate carrying such a key would be accepted as the issuer. The issuer is therefore taken
+     * from a PKIX path that is built from the end-entity certificate to one of the {@code trustAnchors}, which are
+     * the certificates the {@code TrustManager} that validated the handshake trusts.
+     *
+     * @param chain         the peer certificate chain
+     * @param trustAnchors  the trusted certificates, usually {@code X509TrustManager.getAcceptedIssuers()}
+     * @return the issuer of {@code chain[0]}
+     * @throws CertificateException if no trusted path to the end-entity certificate can be built
+     */
+    static X509Certificate findIssuer(Certificate[] chain, X509Certificate[] trustAnchors)
+            throws CertificateException {
+        if (chain == null || chain.length < 1 || !(chain[0] instanceof X509Certificate)) {
+            throw new CertificateException("Peer did not present an end-entity certificate");
+        }
+        if (trustAnchors == null || trustAnchors.length == 0) {
+            throw new CertificateException("No trusted certificates to verify the issuer of the end-entity " +
+                    "certificate against");
+        }
+        X509Certificate leaf = (X509Certificate) chain[0];
+        try {
+            Set<TrustAnchor> anchors = new HashSet<TrustAnchor>(trustAnchors.length);
+            for (X509Certificate trustAnchor : trustAnchors) {
+                anchors.add(new TrustAnchor(trustAnchor, null));
+            }
+            X509CertSelector target = new X509CertSelector();
+            target.setCertificate(leaf);
+
+            PKIXBuilderParameters params = new PKIXBuilderParameters(anchors, target);
+            params.addCertStore(CertStore.getInstance("Collection",
+                    new CollectionCertStoreParameters(Arrays.asList(chain))));
+            // The revocation status of the end-entity certificate is what we are about to find out using OCSP.
+            params.setRevocationEnabled(false);
+
+            PKIXCertPathBuilderResult result =
+                    (PKIXCertPathBuilderResult) CertPathBuilder.getInstance("PKIX").build(params);
+            List<? extends Certificate> path = result.getCertPath().getCertificates();
+            if (path.size() > 1) {
+                // The path does not include the trust anchor, so the issuer is the next certificate after the leaf.
+                return (X509Certificate) path.get(1);
+            }
+            X509Certificate anchor = result.getTrustAnchor().getTrustedCert();
+            if (path.isEmpty() || anchor == null) {
+                // The end-entity certificate is a trust anchor itself, so there is no issuer to ask.
+                throw new CertificateException("The end-entity certificate " + leaf.getSubjectX500Principal() +
+                        " has no trusted issuer");
+            }
+            return anchor;
+        } catch (GeneralSecurityException e) {
+            throw new CertificateException("Unable to build a trusted path from the end-entity certificate " +
+                    leaf.getSubjectX500Principal() + " to its issuer", e);
         }
     }
 
