@@ -18,8 +18,10 @@ package io.netty.channel.pool;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.local.LocalAddress;
@@ -38,6 +40,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.netty.channel.pool.ChannelPoolTestUtils.getLocalAddrId;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -529,5 +532,140 @@ public class SimpleChannelPoolTest {
             pool.close();
             group.shutdownGracefully();
         }
+    }
+
+    @Test
+    public void testReleaseAfterCloseClosesChannel() throws Exception {
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(LocalIoHandler.newFactory());
+        LocalAddress addr = new LocalAddress(getLocalAddrId());
+        Channel sc = startServer(group, addr);
+        CountingChannelPoolHandler handler = new CountingChannelPoolHandler();
+        SimpleChannelPool pool = new SimpleChannelPool(newBootstrap(group, addr), handler);
+        try {
+            Channel channel = pool.acquire().sync().getNow();
+            pool.close();
+
+            Future<Void> release = pool.release(channel).await();
+
+            assertThat(release.cause()).isInstanceOf(IllegalStateException.class);
+            assertThat(channel.closeFuture().await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(pool.pollChannel()).isNull();
+            assertThat(handler.releasedCount()).isEqualTo(1);
+        } finally {
+            sc.close().sync();
+            group.shutdownGracefully();
+        }
+    }
+
+    @Test
+    public void testAcquireAfterCloseFails() throws Exception {
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(LocalIoHandler.newFactory());
+        LocalAddress addr = new LocalAddress(getLocalAddrId());
+        Channel sc = startServer(group, addr);
+        CountingChannelPoolHandler handler = new CountingChannelPoolHandler();
+        SimpleChannelPool pool = new SimpleChannelPool(newBootstrap(group, addr), handler);
+        try {
+            pool.close();
+
+            Future<Channel> acquire = pool.acquire().await();
+
+            assertThat(acquire.cause()).isInstanceOf(IllegalStateException.class);
+            assertThat(handler.channelCount()).isZero();
+        } finally {
+            sc.close().sync();
+            group.shutdownGracefully();
+        }
+    }
+
+    @Test
+    public void testConnectCompletingAfterCloseClosesChannel() throws Exception {
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(LocalIoHandler.newFactory());
+        LocalAddress addr = new LocalAddress(getLocalAddrId());
+        Channel sc = startServer(group, addr);
+        CountingChannelPoolHandler handler = new CountingChannelPoolHandler();
+        final BlockingQueue<ChannelFuture> connects = new LinkedBlockingQueue<ChannelFuture>();
+        final Promise<Void> connectGate = group.next().newPromise();
+        SimpleChannelPool pool = new SimpleChannelPool(newBootstrap(group, addr), handler) {
+            @Override
+            protected ChannelFuture connectChannel(Bootstrap bs) {
+                // Hold the connect result back until the test lets it through, so the pool can be closed while
+                // the connect is still in progress.
+                ChannelFuture connect = bs.connect();
+                ChannelPromise delayed = connect.channel().newPromise();
+                connectGate.addListener(gate -> connect.addListener(f -> {
+                    if (f.isSuccess()) {
+                        delayed.setSuccess();
+                    } else {
+                        delayed.setFailure(f.cause());
+                    }
+                }));
+                connects.add(connect);
+                return delayed;
+            }
+        };
+        try {
+            Future<Channel> acquire = pool.acquire();
+            ChannelFuture connect = connects.poll(5, TimeUnit.SECONDS);
+            assertThat(connect).isNotNull();
+            pool.close();
+            connectGate.setSuccess(null);
+
+            assertThat(acquire.await().cause()).isInstanceOf(IllegalStateException.class);
+            assertThat(connect.channel().closeFuture().await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(handler.acquiredCount()).isZero();
+        } finally {
+            sc.close().sync();
+            group.shutdownGracefully();
+        }
+    }
+
+    @Test
+    public void testHealthCheckCompletingAfterCloseClosesChannel() throws Exception {
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(LocalIoHandler.newFactory());
+        LocalAddress addr = new LocalAddress(getLocalAddrId());
+        Channel sc = startServer(group, addr);
+        CountingChannelPoolHandler handler = new CountingChannelPoolHandler();
+        final BlockingQueue<Promise<Boolean>> healthChecks = new LinkedBlockingQueue<Promise<Boolean>>();
+        ChannelHealthChecker healthChecker = channel -> {
+            Promise<Boolean> healthCheck = channel.eventLoop().newPromise();
+            healthChecks.add(healthCheck);
+            return healthCheck;
+        };
+        SimpleChannelPool pool = new SimpleChannelPool(newBootstrap(group, addr), handler, healthChecker, false);
+        try {
+            Channel channel = pool.acquire().sync().getNow();
+            pool.release(channel).sync();
+
+            // The pooled Channel is taken out of the pool for its health check, so close() can not see it.
+            Future<Channel> acquire = pool.acquire();
+            Promise<Boolean> healthCheck = healthChecks.poll(5, TimeUnit.SECONDS);
+            assertThat(healthCheck).isNotNull();
+            pool.close();
+            healthCheck.setSuccess(Boolean.TRUE);
+
+            assertThat(acquire.await().cause()).isInstanceOf(IllegalStateException.class);
+            assertThat(channel.closeFuture().await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(handler.acquiredCount()).isEqualTo(1);
+        } finally {
+            sc.close().sync();
+            group.shutdownGracefully();
+        }
+    }
+
+    private static Channel startServer(EventLoopGroup group, LocalAddress addr) throws InterruptedException {
+        return new ServerBootstrap()
+                .group(group)
+                .channel(LocalServerChannel.class)
+                .childHandler(new ChannelInitializer<LocalChannel>() {
+                    @Override
+                    public void initChannel(LocalChannel ch) {
+                        ch.pipeline().addLast(new ChannelInboundHandlerAdapter());
+                    }
+                })
+                .bind(addr).sync().channel();
+    }
+
+    private static Bootstrap newBootstrap(EventLoopGroup group, LocalAddress addr) {
+        return new Bootstrap().group(group).channel(LocalChannel.class).remoteAddress(addr);
     }
 }
