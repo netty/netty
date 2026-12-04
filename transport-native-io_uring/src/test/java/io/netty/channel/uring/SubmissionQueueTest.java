@@ -331,6 +331,52 @@ public class SubmissionQueueTest {
     }
 
     @Test
+    public void testCqe32CompletionQueueRingFullyMapped() {
+        // Use IORING_SETUP_NO_SQARRAY as otherwise the submission queue array is placed after the CQEs and
+        // so the mapping would always be large enough when IORING_FEAT_SINGLE_MMAP is supported.
+        int setupFlags = Native.IORING_SETUP_CQE32 | Native.IORING_SETUP_NO_SQARRAY;
+        assumeTrue(Native.ioUringSetupSupportsFlags(setupFlags));
+
+        // Use a ring that is big enough so the CQEs span multiple pages.
+        RingBuffer ringBuffer = Native.createRingBuffer(256, setupFlags | Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            // Fill every slot of the completion queue so we also access the CQEs at the end of the ring.
+            int expected = 0;
+            while (expected < completionQueue.ringEntries) {
+                int added = 0;
+                while (submissionQueue.remaining() > 0 && expected + added < completionQueue.ringEntries) {
+                    assertThat(submissionQueue.addNop((byte) 0, 1)).isNotZero();
+                    added++;
+                }
+                assertEquals(added, submissionQueue.submitAndGet());
+                expected += added;
+            }
+            assertEquals(completionQueue.ringEntries, completionQueue.count());
+
+            int[] processed = new int[1];
+            completionQueue.process((res, flags, udata, extraCqeData) -> {
+                assertEquals(0, res);
+                assertEquals(1, udata);
+                assertNotNull(extraCqeData);
+                assertEquals(16, extraCqeData.limit());
+                // Access the extra data of the CQE, this would crash if the ring was not mapped completely.
+                extraCqeData.getLong(0);
+                extraCqeData.getLong(8);
+                processed[0]++;
+                return true;
+            });
+            assertEquals(completionQueue.ringEntries, processed[0]);
+            assertFalse(completionQueue.hasCompletions());
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    @Test
     public void testGetOp() {
         RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
