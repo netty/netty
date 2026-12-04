@@ -24,6 +24,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class OpenSslTest {
 
     @Test
+    void ocspSupportMatchesNativeLibrary() throws Exception {
+        if (!OpenSsl.isAvailable()) {
+            assertFalse(OpenSsl.isOcspSupported());
+            return;
+        }
+        long ctx = SSLContext.make(SSL.SSL_PROTOCOL_TLSV1_2, SSL.SSL_MODE_CLIENT);
+        try {
+            try {
+                SSLContext.enableOcsp(ctx, true);
+            } catch (Throwable unsupported) {
+                assertFalse(OpenSsl.isOcspSupported());
+                return;
+            }
+            assertTrue(OpenSsl.isOcspSupported());
+        } finally {
+            SSLContext.free(ctx);
+        }
+    }
+
+    @Test
     void testDefaultCiphers() {
         if (!OpenSsl.isTlsv13Supported()) {
             assertTrue(
