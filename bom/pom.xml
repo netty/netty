@@ -79,6 +79,11 @@
   <build>
     <plugins>
       <plugin>
+        <!-- oss-parent:7 binds maven-enforcer-plugin 1.0, which does not work with Maven 4. -->
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>3.0.0</version>
+      </plugin>
+      <plugin>
         <groupId>com.commsen.maven</groupId>
         <artifactId>bom-helper-maven-plugin</artifactId>
         <version>0.4.0</version>

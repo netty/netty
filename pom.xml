@@ -688,7 +688,7 @@
           <plugin>
             <groupId>org.jacoco</groupId>
             <artifactId>jacoco-maven-plugin</artifactId>
-            <version>0.7.7.201606060606</version>
+            <version>0.8.14</version>
             <executions>
               <execution>
                 <id>jacoco-prepare-agent</id>
@@ -1649,13 +1649,11 @@
         <artifactId>maven-compiler-plugin</artifactId>
         <version>3.14.0</version>
         <configuration>
-          <compilerVersion>1.8</compilerVersion>
           <fork>true</fork>
           <source>${maven.compiler.source}</source>
           <target>${maven.compiler.target}</target>
           <release>${maven.compiler.release}</release>
           <debug>true</debug>
-          <optimize>true</optimize>
           <showDeprecation>true</showDeprecation>
           <showWarnings>true</showWarnings>
           <compilerArgument>-Xlint:-options</compilerArgument>
@@ -1676,7 +1674,7 @@
       </plugin>
       <plugin>
         <artifactId>maven-checkstyle-plugin</artifactId>
-        <version>3.1.0</version>
+        <version>3.6.0</version>
         <executions>
           <execution>
             <id>check-style</id>
@@ -1736,7 +1734,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>xml-maven-plugin</artifactId>
-        <version>1.0.1</version>
+        <version>1.1.0</version>
         <executions>
           <execution>
             <id>check-style</id>
@@ -1825,7 +1823,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>build-helper-maven-plugin</artifactId>
-        <version>1.10</version>
+        <version>3.6.1</version>
         <executions>
           <execution>
             <id>parse-version</id>
@@ -1889,7 +1887,7 @@
       </plugin>
       <plugin>
         <artifactId>maven-deploy-plugin</artifactId>
-        <version>2.8.2</version>
+        <version>3.1.4</version>
         <configuration>
           <retryFailedDeploymentCount>10</retryFailedDeploymentCount>
           <skip>${skipDeploy}</skip>
@@ -1897,8 +1895,9 @@
       </plugin>
       <plugin>
         <artifactId>maven-release-plugin</artifactId>
-        <!-- Downgrade to 2.4.1 if release fails -->
-        <version>2.5.3</version>
+        <!-- Downgrade to 2.5.3 (and add maven-scm-api and maven-scm-provider-gitexe 1.9.4 as plugin
+             dependencies) if release fails -->
+        <version>3.3.1</version>
         <configuration>
           <useReleaseProfile>false</useReleaseProfile>
           <arguments>-P restricted-release,sonatype-oss-release,full</arguments>
@@ -1906,18 +1905,6 @@
           <allowTimestampedSnapshots>false</allowTimestampedSnapshots>
           <tagNameFormat>netty-@{project.version}</tagNameFormat>
         </configuration>
-        <dependencies>
-          <dependency>
-            <groupId>org.apache.maven.scm</groupId>
-            <artifactId>maven-scm-api</artifactId>
-            <version>1.9.4</version>
-          </dependency>
-          <dependency>
-            <groupId>org.apache.maven.scm</groupId>
-            <artifactId>maven-scm-provider-gitexe</artifactId>
-            <version>1.9.4</version>
-          </dependency>
-        </dependencies>
       </plugin>
 
       <!-- Ensure to put maven-antrun-plugin at the end of the plugin list
@@ -2026,7 +2013,7 @@
       <plugin>
         <groupId>de.thetaphi</groupId>
         <artifactId>forbiddenapis</artifactId>
-        <version>2.2</version>
+        <version>3.9</version>
       </plugin>
       <plugin>
         <groupId>org.sonatype.central</groupId>
@@ -2125,11 +2112,11 @@
         </plugin>
         <plugin>
           <artifactId>maven-clean-plugin</artifactId>
-          <version>3.0.0</version>
+          <version>3.5.0</version>
         </plugin>
         <plugin>
           <artifactId>maven-resources-plugin</artifactId>
-          <version>3.0.1</version>
+          <version>3.3.1</version>
           <executions>
             <execution>
               <id>default-testResources</id>
@@ -2169,7 +2156,7 @@
         </plugin>
         <plugin>
           <artifactId>maven-jar-plugin</artifactId>
-          <version>3.0.2</version>
+          <version>3.4.2</version>
           <executions>
             <execution>
               <id>default-jar</id>
@@ -2196,11 +2183,11 @@
         </plugin>
         <plugin>
           <artifactId>maven-dependency-plugin</artifactId>
-          <version>2.10</version>
+          <version>3.9.0</version>
         </plugin>
         <plugin>
           <artifactId>maven-assembly-plugin</artifactId>
-          <version>2.6</version>
+          <version>3.7.1</version>
         </plugin>
         <plugin>
           <artifactId>maven-jxr-plugin</artifactId>
@@ -2208,7 +2195,7 @@
         </plugin>
         <plugin>
           <artifactId>maven-antrun-plugin</artifactId>
-          <version>1.8</version>
+          <version>3.1.0</version>
           <dependencies>
             <dependency>
               <groupId>ant-contrib</groupId>
@@ -2226,7 +2213,7 @@
         <plugin>
           <groupId>org.codehaus.mojo</groupId>
           <artifactId>build-helper-maven-plugin</artifactId>
-          <version>1.10</version>
+          <version>3.6.1</version>
         </plugin>
         <plugin>
           <groupId>org.fusesource.hawtjni</groupId>
@@ -2241,7 +2228,7 @@
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-shade-plugin</artifactId>
-          <version>3.2.1</version>
+          <version>3.6.2</version>
         </plugin>
         <plugin>
           <groupId>io.github.dmlloyd.module-info</groupId>
@@ -2266,14 +2253,14 @@
         <plugin>
           <groupId>de.thetaphi</groupId>
           <artifactId>forbiddenapis</artifactId>
-          <version>2.2</version>
+          <version>3.9</version>
           <executions>
             <execution>
               <id>check-forbidden-apis</id>
               <configuration>
                 <targetVersion>${maven.compiler.target}</targetVersion>
-                <!-- allow undocumented classes like sun.misc.Unsafe: -->
-                <internalRuntimeForbidden>false</internalRuntimeForbidden>
+                <!-- Undocumented classes like sun.misc.Unsafe are allowed: this is the default as long as the
+                     'jdk-non-portable' and 'jdk-internal' bundled signatures are not enabled. -->
                 <!-- if the used Java version is too new, don't fail, just do nothing: -->
                 <failOnUnsupportedJava>false</failOnUnsupportedJava>
                 <bundledSignatures>
@@ -2297,8 +2284,8 @@
               <id>check-forbidden-test-apis</id>
               <configuration>
                 <targetVersion>${maven.compiler.target}</targetVersion>
-                <!-- allow undocumented classes like sun.misc.Unsafe: -->
-                <internalRuntimeForbidden>false</internalRuntimeForbidden>
+                <!-- Undocumented classes like sun.misc.Unsafe are allowed: this is the default as long as the
+                     'jdk-non-portable' and 'jdk-internal' bundled signatures are not enabled. -->
                 <!-- if the used Java version is too new, don't fail, just do nothing: -->
                 <failOnUnsupportedJava>false</failOnUnsupportedJava>
                 <bundledSignatures>
