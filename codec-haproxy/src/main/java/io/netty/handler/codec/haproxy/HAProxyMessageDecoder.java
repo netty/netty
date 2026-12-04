@@ -260,7 +260,7 @@ public class HAProxyMessageDecoder extends ByteToMessageDecoder {
                 if (version == 1) {
                     out.add(HAProxyMessage.decodeHeader(decoded.toString(CharsetUtil.US_ASCII)));
                 } else {
-                    out.add(HAProxyMessage.decodeHeader(decoded));
+                    out.add(HAProxyMessage.decodeHeaderFrame(decoded));
                 }
             } catch (HAProxyProtocolException e) {
                 fail(ctx, null, e);
