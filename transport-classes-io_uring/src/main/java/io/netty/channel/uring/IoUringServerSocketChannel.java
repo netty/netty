@@ -327,7 +327,7 @@ public final class IoUringServerSocketChannel extends AbstractIoUringChannel imp
         IoUringIoHandler handler = registration().attachment();
         LinuxSocket socket = new LinuxSocket(fd, this.socket.protocolFamily());
         if (socket.protocolFamily() != SocketProtocolFamily.UNIX && acceptedAddressMemory != null) {
-            // We didnt use ACCEPT_MULTISHOT And so can depend on the addresses.
+            // We didn't use ACCEPT_MULTISHOT And so can depend on the addresses.
             final InetSocketAddress address;
             if (socket.protocolFamily() == SocketProtocolFamily.INET6) {
                 byte[] ipv6Array = handler.inet6AddressArray();
