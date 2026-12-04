@@ -491,11 +491,10 @@ public class DefaultHttp2ConnectionTest {
     @Test
     public void goAwaySentShouldDisallowRemoteCreation() throws Http2Exception {
         server.goAwaySent(0, 1L, Unpooled.EMPTY_BUFFER);
-
         assertThrows(Http2Exception.class, new Executable() {
             @Override
             public void execute() throws Throwable {
-                server.remote().createStream(2, true);
+                server.remote().createStream(3, true);
             }
         });
     }
