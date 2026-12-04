@@ -144,6 +144,54 @@ public class DefaultHttp2LocalFlowControllerTest {
     }
 
     @Test
+    public void streamWindowMustNotWrapAroundAfterInitialWindowSizeDecrease() throws Http2Exception {
+        // Auto-refill the connection window so only the stream window is relevant for this test.
+        initController(true);
+
+        // Use the largest possible windows for the stream and the connection.
+        controller.initialWindowSize(Integer.MAX_VALUE);
+        controller.incrementWindowSize(connection.connectionStream(), Integer.MAX_VALUE - DEFAULT_WINDOW_SIZE);
+        assertEquals(Integer.MAX_VALUE, window(STREAM_ID));
+        assertEquals(Integer.MAX_VALUE, window(CONNECTION_STREAM_ID));
+
+        // The peer uses up the whole stream window. Use padding so we don't need to allocate 2GB of memory.
+        receiveFlowControlledFrame(stream(STREAM_ID), 0, Integer.MAX_VALUE, false);
+        assertEquals(0, window(STREAM_ID));
+        assertEquals(Integer.MAX_VALUE, window(CONNECTION_STREAM_ID));
+
+        // Decreasing the initial window size makes the stream window negative. The lowest legal value is
+        // -(2^31 - 1), see https://www.rfc-editor.org/rfc/rfc9113#section-6.9.2
+        controller.initialWindowSize(0);
+        assertEquals(-Integer.MAX_VALUE, window(STREAM_ID));
+
+        // A frame of length 0 does not exceed the window.
+        receiveFlowControlledFrame(STREAM_ID, 0, 0, false);
+        assertEquals(-Integer.MAX_VALUE, window(STREAM_ID));
+
+        // Any more data exceeds the window. It must be rejected and the window must not wrap around to a positive
+        // value, as that would allow the peer to send an unlimited amount of data.
+        Http2Exception.StreamException e = assertThrows(Http2Exception.StreamException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                receiveFlowControlledFrame(STREAM_ID, 16384, 0, false);
+            }
+        });
+        assertEquals(Http2Error.FLOW_CONTROL_ERROR, e.error());
+        assertEquals(STREAM_ID, e.streamId());
+        assertTrue(window(STREAM_ID) < 0, "window must not wrap around: " + window(STREAM_ID));
+
+        // Same when the frame only barely exceeds the window, which does not need a long to be detected.
+        e = assertThrows(Http2Exception.StreamException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                receiveFlowControlledFrame(STREAM_ID, 1, 0, false);
+            }
+        });
+        assertEquals(Http2Error.FLOW_CONTROL_ERROR, e.error());
+        assertTrue(window(STREAM_ID) < 0, "window must not wrap around: " + window(STREAM_ID));
+    }
+
+    @Test
     public void windowUpdateShouldNotBeSentAfterEndOfStream() throws Http2Exception {
         int dataSize = (int) (DEFAULT_WINDOW_SIZE * DEFAULT_WINDOW_UPDATE_RATIO) + 1;
 
