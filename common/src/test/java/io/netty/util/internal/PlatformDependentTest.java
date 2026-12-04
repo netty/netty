@@ -19,9 +19,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.JRE;
 
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.util.HashSet;
 import java.util.Random;
+import java.util.Set;
 import java.util.SplittableRandom;
 
+import static io.netty.util.internal.NativeImageTestUtils.assertInitializedAtRuntime;
 import static io.netty.util.internal.PlatformDependent.hashCodeAscii;
 import static io.netty.util.internal.PlatformDependent.hashCodeAsciiSafe;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -208,5 +214,47 @@ public class PlatformDependentTest {
                 "The CleanerJava25 implementation must be supported on Java 25+");
         // Note: we're not testing on `PlatformDependent.directBufferPreferred()` because some builds
         // might intentionally disable it, in order to exercise those code paths.
+    }
+
+    @EnabledForJreRange(min = JRE.JAVA_25)
+    @Test
+    void java25CleanerMustNotCheckSharedArenaAtImageBuildTime() throws Exception {
+        // A native image initializes CleanerJava25 at build time, where shared arenas always work,
+        // but GraalVM 25 cannot close them at run time without -H:+SharedArenaSupport.
+        final Set<String> loadedClasses = new HashSet<String>();
+        URL classes = CleanerJava25.class.getProtectionDomain().getCodeSource().getLocation();
+        ClassLoader loader = new URLClassLoader(new URL[] { classes }, null) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                loadedClasses.add(name);
+                return super.loadClass(name, resolve);
+            }
+        };
+        String imageCode = "org.graalvm.nativeimage.imagecode";
+        String previousImageCode = SystemPropertyUtil.get(imageCode);
+        Class<?> cleaner;
+        System.setProperty(imageCode, "buildtime");
+        try {
+            cleaner = Class.forName(CleanerJava25.class.getName(), true, loader);
+        } finally {
+            if (previousImageCode != null) {
+                System.setProperty(imageCode, previousImageCode);
+            } else {
+                System.clearProperty(imageCode);
+            }
+        }
+        assertFalse(loadedClasses.contains("java.lang.foreign.Arena"),
+                "Shared arenas must not be checked when CleanerJava25 is initialized at image build time");
+
+        Method isSupported = cleaner.getDeclaredMethod("isSupported");
+        isSupported.setAccessible(true);
+        assertTrue((Boolean) isSupported.invoke(null));
+    }
+
+    @Test
+    void sharedArenaCheckIsInitializedAtRuntime() throws Exception {
+        // Loading the class by name fails this test if it is renamed without updating native-image.properties.
+        assertInitializedAtRuntime(Class.forName(CleanerJava25.class.getName() + "$SharedArenaCheck", false,
+                getClass().getClassLoader()));
     }
 }

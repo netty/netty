@@ -32,7 +32,7 @@ import java.nio.ByteBuffer;
 final class CleanerJava25 implements Cleaner {
     private static final InternalLogger logger;
 
-    private static final boolean SUPPORTED;
+    private static final boolean SUITABLE_JAVA_VERSION;
 
     static {
         boolean suitableJavaVersion;
@@ -54,30 +54,24 @@ final class CleanerJava25 implements Cleaner {
             suitableJavaVersion = PlatformDependent0.javaVersion() >= 25;
             logger = InternalLoggerFactory.getInstance(CleanerJava25.class);
         }
-
-        Throwable error;
-        if (suitableJavaVersion) {
-            try {
-                Arenas.checkShared();
-                error = null;
-            } catch (Throwable throwable) {
-                error = throwable;
-            }
-        } else {
-            error = new UnsupportedOperationException("java.lang.foreign.MemorySegment unavailable");
+        if (!suitableJavaVersion) {
+            logAvailability(new UnsupportedOperationException("java.lang.foreign.MemorySegment unavailable"));
         }
-        if (logger != null) {
-            if (error == null) {
-                logger.debug("java.nio.ByteBuffer.cleaner(): available");
-            } else {
-                logger.debug("java.nio.ByteBuffer.cleaner(): unavailable", error);
-            }
-        }
-        SUPPORTED = error == null;
+        SUITABLE_JAVA_VERSION = suitableJavaVersion;
     }
 
     static boolean isSupported() {
-        return SUPPORTED;
+        return SUITABLE_JAVA_VERSION && SharedArenaCheck.SUPPORTED;
+    }
+
+    private static void logAvailability(Throwable unavailabilityCause) {
+        if (logger != null) {
+            if (unavailabilityCause == null) {
+                logger.debug("java.nio.ByteBuffer.cleaner(): available");
+            } else {
+                logger.debug("java.nio.ByteBuffer.cleaner(): unavailable", unavailabilityCause);
+            }
+        }
     }
 
     @Override
@@ -104,6 +98,27 @@ final class CleanerJava25 implements Cleaner {
         // Closing shared arenas can be fairly expensive if we do it a lot,
         // because it relies on inter-thread handshakes.
         return true;
+    }
+
+    /**
+     * Checks that shared arenas can be closed. A native image initializes this class at run time, unlike
+     * {@link CleanerJava25}, because GraalVM 25 cannot close them without {@code -H:+SharedArenaSupport},
+     * while the JVM that builds the image always can.
+     */
+    private static final class SharedArenaCheck {
+        static final boolean SUPPORTED;
+
+        static {
+            Throwable error;
+            try {
+                Arenas.checkShared();
+                error = null;
+            } catch (Throwable throwable) {
+                error = throwable;
+            }
+            logAvailability(error);
+            SUPPORTED = error == null;
+        }
     }
 
     private static final class Arenas {
