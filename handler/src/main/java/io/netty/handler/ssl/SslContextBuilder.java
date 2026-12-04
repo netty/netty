@@ -256,6 +256,8 @@ public final class SslContextBuilder {
     /**
      * Trusted certificates for verifying the remote endpoint's certificate. The file should
      * contain an X.509 certificate collection in PEM format. {@code null} uses the system default.
+     * Only {@code BEGIN CERTIFICATE} PEM blocks are used; others (such as OpenSSL {@code TRUSTED CERTIFICATE}
+     * blocks, whose trust settings are not supported) are ignored.
      */
     public SslContextBuilder trustManager(File trustCertCollectionFile) {
         try {
@@ -269,7 +271,9 @@ public final class SslContextBuilder {
     /**
      * Trusted certificates for verifying the remote endpoint's certificate. The input stream should
      * contain an X.509 certificate collection in PEM format. {@code null} uses the system default.
-     *
+     * Only {@code BEGIN CERTIFICATE} PEM blocks are used; others (such as OpenSSL {@code TRUSTED CERTIFICATE}
+     * blocks, whose trust settings are not supported) are ignored.
+     * <p>
      * The caller is responsible for calling {@link InputStream#close()} after {@link #build()} has been called.
      */
     public SslContextBuilder trustManager(InputStream trustCertCollectionInputStream) {
