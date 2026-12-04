@@ -18,12 +18,23 @@ package io.netty.util.internal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.JRE;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.SplittableRandom;
+import java.util.concurrent.TimeUnit;
 
 import static io.netty.util.internal.PlatformDependent.hashCodeAscii;
 import static io.netty.util.internal.PlatformDependent.hashCodeAsciiSafe;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -208,5 +219,58 @@ public class PlatformDependentTest {
                 "The CleanerJava25 implementation must be supported on Java 25+");
         // Note: we're not testing on `PlatformDependent.directBufferPreferred()` because some builds
         // might intentionally disable it, in order to exercise those code paths.
+    }
+
+    @EnabledForJreRange(min = JRE.JAVA_25)
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false"})
+    void testZeroMaxDirectMemoryKeepsFfmCleaner(boolean nativeAccess, boolean ignoreExpensiveClean) throws Exception {
+        List<String> command = new ArrayList<>();
+        command.add(Paths.get(System.getProperty("java.home"), "bin", "java").toString());
+        command.add("-XX:MaxDirectMemorySize=16m");
+        command.add("-Dio.netty.maxDirectMemory=0");
+        command.add("-Dio.netty.noUnsafe=true");
+        command.add("-Dio.netty.ignoreExpensiveClean=" + ignoreExpensiveClean);
+        if (nativeAccess) {
+            command.add("--enable-native-access=ALL-UNNAMED");
+        }
+        command.add("-cp");
+        command.add(System.getProperty("java.class.path"));
+        command.add(FfmDirectMemory.class.getName());
+        Path output = Files.createTempFile("netty-direct-memory", ".log");
+        try {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true)
+                    .redirectOutput(output.toFile()).start();
+            try {
+                assertThat(process.waitFor(30, TimeUnit.SECONDS)).as("child JVM finished").isTrue();
+                assertThat(process.exitValue())
+                        .withFailMessage("Child JVM output:%n%s",
+                                new String(Files.readAllBytes(output), StandardCharsets.UTF_8)).isZero();
+            } finally {
+                process.destroyForcibly();
+            }
+        } finally {
+            Files.deleteIfExists(output);
+        }
+    }
+
+    public static final class FfmDirectMemory {
+        public static void main(String[] args) {
+            assertThat(PlatformDependent.usedDirectMemory()).isEqualTo(-1);
+            int capacity = 17 << 20; // Larger than the 16 MiB JDK direct memory limit.
+            allocateAndClean(capacity, true);
+            assertThat(PlatformDependent.canReliabilyFreeDirectBuffers()).isTrue();
+
+            if (CleanerJava24Linker.isSupported() || Boolean.getBoolean("io.netty.ignoreExpensiveClean")) {
+                allocateAndClean(capacity, false);
+            } else {
+                // The shared-arena cleaner is expensive, so this allocation falls back to the JDK.
+                assertThatThrownBy(() -> allocateAndClean(capacity, false)).isExactlyInstanceOf(OutOfMemoryError.class);
+            }
+        }
+
+        private static void allocateAndClean(int capacity, boolean permitExpensiveClean) {
+            PlatformDependent.allocateDirect(capacity, permitExpensiveClean).clean();
+        }
     }
 }
