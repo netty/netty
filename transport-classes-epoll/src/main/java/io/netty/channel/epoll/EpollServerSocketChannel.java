@@ -99,7 +99,22 @@ public final class EpollServerSocketChannel extends AbstractEpollServerChannel i
 
     @Override
     protected Channel newChildChannel(int fd, byte[] address, int offset, int len) throws Exception {
-        return new EpollSocketChannel(this, new LinuxSocket(fd), address(address, offset, len));
+        LinuxSocket accepted = new LinuxSocket(fd);
+        boolean success = false;
+        try {
+            Channel channel = new EpollSocketChannel(this, accepted, address(address, offset, len));
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    accepted.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
+        }
     }
 
     Collection<InetAddress> tcpMd5SigAddresses() {
