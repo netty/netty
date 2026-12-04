@@ -17,13 +17,109 @@ package io.netty.handler.ssl;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.util.CharsetUtil;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PemReaderTest {
+    private static final String CA_BODY =
+            "MIIBhTCCASugAwIBAgIUNaUTTs2faenxSK/7nGAbTHrZnUYwCgYIKoZIzj0EAwIw\n" +
+            "GDEWMBQGA1UEAwwNTmV0dHkgVGVzdCBDQTAeFw0yNjExMjYwODQwNTNaFw0zNjEx\n" +
+            "MjMwODQwNTNaMBgxFjAUBgNVBAMMDU5ldHR5IFRlc3QgQ0EwWTATBgcqhkjOPQIB\n" +
+            "BggqhkjOPQMBBwNCAAS0q16jzOr+wS2iRS1QAbzlsEmpszFsdXK5mjKCwmo6Nk1J\n" +
+            "DJCI0S2EJbnshX2u+X6wbqXcHLK7RlcBXufNzFpKo1MwUTAdBgNVHQ4EFgQUfdSz\n" +
+            "NHQD4xOt1vHbpiRDaLnMKcowHwYDVR0jBBgwFoAUfdSzNHQD4xOt1vHbpiRDaLnM\n" +
+            "KcowDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiBKRhCMlA9XeyO5\n" +
+            "IMQv7ORllIxnIRjyBWI45Zn1tlC9vQIhANcMTCEx4DB07nIBHpTLLmonEG/ZFj9F\n";
+
+    private static final String CA =
+            "-----BEGIN CERTIFICATE-----\n" +
+            CA_BODY +
+            "vYlnvQ4fLsoV\n" +
+            "-----END CERTIFICATE-----\n";
+
+    // Generated with: openssl x509 -in ca.pem -trustout -addreject serverAuth
+    // The DER encoded certificate is followed by an X509_CERT_AUX structure that rejects serverAuth.
+    private static final String TRUSTED_CA_REJECT_SERVER_AUTH =
+            "-----BEGIN TRUSTED CERTIFICATE-----\n" +
+            CA_BODY +
+            "vYlnvQ4fLsoVMAygCgYIKwYBBQUHAwE=\n" +
+            "-----END TRUSTED CERTIFICATE-----\n";
+
+    // Same content as above but with a "CERTIFICATE" label, so the trust settings show up as trailing data.
+    private static final String CA_WITH_TRAILING_DATA =
+            "-----BEGIN CERTIFICATE-----\n" +
+            CA_BODY +
+            "vYlnvQ4fLsoVMAygCgYIKwYBBQUHAwE=\n" +
+            "-----END CERTIFICATE-----\n";
+
+    private static ByteArrayInputStream in(String pem) {
+        return new ByteArrayInputStream(pem.getBytes(CharsetUtil.US_ASCII));
+    }
+
+    @Test
+    public void trustedCertificateBlocksAreSkipped() throws Exception {
+        ByteBuf[] bufs = PemReader.readCertificates(in(TRUSTED_CA_REJECT_SERVER_AUTH + CA));
+        try {
+            assertThat(bufs.length).isEqualTo(1);
+        } finally {
+            for (ByteBuf buf : bufs) {
+                buf.release();
+            }
+        }
+
+        X509Certificate[] certs = SslContext.toX509Certificates(in(CA + TRUSTED_CA_REJECT_SERVER_AUTH));
+        assertThat(certs).hasSize(1);
+        assertThat(certs[0].getSubjectX500Principal().getName()).isEqualTo("CN=Netty Test CA");
+    }
+
+    @Test
+    public void onlyTrustedCertificateBlocksMustFail() {
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                PemReader.readCertificates(in(TRUSTED_CA_REJECT_SERVER_AUTH));
+            }
+        })
+                .isInstanceOf(CertificateException.class)
+                .hasMessageContaining("found no certificates")
+                .hasMessageContaining("TRUSTED CERTIFICATE");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                SslContextBuilder.forClient().trustManager(in(TRUSTED_CA_REJECT_SERVER_AUTH));
+            }
+        })
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasCauseInstanceOf(CertificateException.class);
+    }
+
+    @Test
+    public void trailingDataAfterCertificateMustFail() {
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                SslContext.toX509Certificates(in(CA_WITH_TRAILING_DATA));
+            }
+        })
+                .isInstanceOf(CertificateException.class)
+                .hasMessageContaining("Unexpected data");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                SslContext.toX509Certificates(in(CA + CA_WITH_TRAILING_DATA));
+            }
+        })
+                .isInstanceOf(CertificateException.class)
+                .hasMessageContaining("Unexpected data");
+    }
+
     @Test
     public void mustBeAbleToReadMultipleCertificates() throws Exception {
         byte[] certs = ("-----BEGIN CERTIFICATE-----\n" +
