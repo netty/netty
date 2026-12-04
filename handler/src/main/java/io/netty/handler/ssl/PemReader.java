@@ -42,18 +42,27 @@ import java.util.regex.Pattern;
 final class PemReader {
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(PemReader.class);
 
-    // The patterns capture the label so we can allowlist plain "CERTIFICATE" blocks only. Other labels such as
-    // OpenSSL's "TRUSTED CERTIFICATE" carry additional data (X509_CERT_AUX trust settings) that we can not honor, so
-    // these blocks are skipped instead of being silently turned into unrestricted trust anchors.
+    // The patterns below are written so that matching is linear in the size of the input, as the PEM data may be
+    // supplied by an untrusted party (ReDoS, CWE-1333):
+    //  - We do not start with an unbounded "-+" as this makes Matcher.find(...) quadratic for a long run of '-'
+    //    (every start offset in the run is tried and consumes the rest of the run). Instead we match the keyword
+    //    and require that it is directly preceded by a '-' via a lookbehind. The leading dashes are not needed
+    //    by the callers, only the end of the match is used.
+    //  - The label between the keyword and the closing dashes is first checked with a lookahead and then consumed
+    //    with a possessive quantifier, so there is no backtracking over every occurrence of the label text.
+    //
+    // The certificate patterns capture the label so we can allowlist plain "CERTIFICATE" blocks only. Other labels
+    // such as OpenSSL's "TRUSTED CERTIFICATE" carry additional data (X509_CERT_AUX trust settings) that we can not
+    // honor, so these blocks are skipped instead of being silently turned into unrestricted trust anchors.
     private static final String CERTIFICATE_LABEL = "CERTIFICATE";
     private static final Pattern CERT_HEADER = Pattern.compile(
-            "-+BEGIN\\s([^-\\r\\n]*CERTIFICATE[^-\\r\\n]*)-+(?:\\s|\\r|\\n)+");
+            "(?<=-)BEGIN\\s(?=[^-\\r\\n]*CERTIFICATE)([^-\\r\\n]*+)-++\\s++");
     private static final Pattern CERT_FOOTER = Pattern.compile(
-            "-+END\\s([^-\\r\\n]*CERTIFICATE[^-\\r\\n]*)-+(?:\\s|\\r|\\n)*");
+            "(?<=-)END\\s(?=[^-\\r\\n]*CERTIFICATE)([^-\\r\\n]*+)-++\\s*+");
     private static final Pattern KEY_HEADER = Pattern.compile(
-            "-+BEGIN\\s[^-\\r\\n]*PRIVATE\\s+KEY[^-\\r\\n]*-+(?:\\s|\\r|\\n)+");
+            "(?<=-)BEGIN\\s(?=[^-\\r\\n]*PRIVATE\\s+KEY)[^-\\r\\n]*+-++\\s++");
     private static final Pattern KEY_FOOTER = Pattern.compile(
-            "-+END\\s[^-\\r\\n]*PRIVATE\\s+KEY[^-\\r\\n]*-+(?:\\s|\\r|\\n)*");
+            "(?<=-)END\\s(?=[^-\\r\\n]*PRIVATE\\s+KEY)[^-\\r\\n]*+-++\\s*+");
     private static final Pattern BODY = Pattern.compile("[a-z0-9+/=][a-z0-9+/=\\r\\n]*", Pattern.CASE_INSENSITIVE);
 
     static ByteBuf[] readCertificates(File file) throws CertificateException {

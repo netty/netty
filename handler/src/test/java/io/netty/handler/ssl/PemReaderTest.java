@@ -20,11 +20,16 @@ import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.security.KeyException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
+import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class PemReaderTest {
     private static final String CA_BODY =
@@ -160,5 +165,121 @@ class PemReaderTest {
         ByteBuf buf = PemReader.readPrivateKey(in);
         assertThat(buf.readableBytes()).isEqualTo(686);
         buf.release();
+    }
+
+    // The inputs used by the ReDoS tests below would take minutes or longer with the previous quadratic patterns,
+    // while parsing them now takes a few milliseconds. The timeout is only there so a regression fails the test
+    // instead of hanging the build, so it is deliberately very generous.
+    private static final Duration REDOS_TIMEOUT = Duration.ofSeconds(30);
+    private static final int REDOS_SIZE = 256 * 1024;
+
+    private static String repeat(String s, int times) {
+        StringBuilder sb = new StringBuilder(s.length() * times);
+        for (int i = 0; i < times; i++) {
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    private static void assertCertificatesRejectedQuickly(final String pem) {
+        assertTimeoutPreemptively(REDOS_TIMEOUT, () -> {
+            assertThrows(CertificateException.class,
+                    () -> PemReader.readCertificates(new ByteArrayInputStream(pem.getBytes(CharsetUtil.US_ASCII))));
+        });
+    }
+
+    private static void assertKeyRejectedQuickly(final String pem) {
+        assertTimeoutPreemptively(REDOS_TIMEOUT, () -> {
+            assertThrows(KeyException.class,
+                    () -> PemReader.readPrivateKey(new ByteArrayInputStream(pem.getBytes(CharsetUtil.US_ASCII))));
+        });
+    }
+
+    @Test
+    public void longRunOfDashesMustNotBeQuadratic() {
+        String pem = repeat("-", REDOS_SIZE);
+        assertCertificatesRejectedQuickly(pem);
+        assertKeyRejectedQuickly(pem);
+    }
+
+    @Test
+    public void longRunOfDashesAfterBodyMustNotBeQuadratic() {
+        // Valid header and body, but the footer is replaced by a long run of dashes.
+        assertCertificatesRejectedQuickly(
+                "-----BEGIN CERTIFICATE-----\nMIIB\n" + repeat("-", REDOS_SIZE));
+        assertKeyRejectedQuickly(
+                "-----BEGIN PRIVATE KEY-----\nMIIB\n" + repeat("-", REDOS_SIZE));
+    }
+
+    @Test
+    public void longRunOfDashesAfterHeaderLabelMustNotBeQuadratic() {
+        assertCertificatesRejectedQuickly("-----BEGIN CERTIFICATE" + repeat("-", REDOS_SIZE));
+        assertKeyRejectedQuickly("-----BEGIN PRIVATE KEY" + repeat("-", REDOS_SIZE));
+    }
+
+    @Test
+    public void repeatedLabelTextMustNotBeQuadratic() {
+        assertCertificatesRejectedQuickly("-----BEGIN " + repeat("CERTIFICATE", REDOS_SIZE / 11));
+        assertKeyRejectedQuickly("-----BEGIN " + repeat("PRIVATE KEY", REDOS_SIZE / 11));
+        assertCertificatesRejectedQuickly("-----BEGIN CERTIFICATE-----\nMIIB\n-----END " +
+                repeat("CERTIFICATE", REDOS_SIZE / 11));
+    }
+
+    @Test
+    public void repeatedBeginMustNotBeQuadratic() {
+        assertCertificatesRejectedQuickly(repeat("-----BEGIN ", REDOS_SIZE / 11));
+        assertKeyRejectedQuickly(repeat("-----BEGIN ", REDOS_SIZE / 11));
+        assertCertificatesRejectedQuickly(repeat("BEGIN ", REDOS_SIZE / 6));
+    }
+
+    @Test
+    public void headerWithManyDashesMustStillBeAccepted() throws Exception {
+        // Dashes are not limited to the usual five, make sure we still accept arbitrary many of them.
+        String dashes = repeat("-", 1000);
+        ByteBuf[] certs = PemReader.readCertificates(new ByteArrayInputStream((dashes + "BEGIN CERTIFICATE" +
+                dashes + "\nMIIB\n" + dashes + "END CERTIFICATE" + dashes + "\n").getBytes(CharsetUtil.US_ASCII)));
+        try {
+            assertThat(certs).hasSize(1);
+        } finally {
+            for (ByteBuf cert : certs) {
+                cert.release();
+            }
+        }
+        ByteBuf key = PemReader.readPrivateKey(new ByteArrayInputStream((dashes + "BEGIN PRIVATE KEY" +
+                dashes + "\nMIIB\n" + dashes + "END PRIVATE KEY" + dashes + "\n").getBytes(CharsetUtil.US_ASCII)));
+        key.release();
+    }
+
+    @Test
+    public void headerMustStartWithDash() {
+        assertCertificatesRejectedQuickly("BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+        assertKeyRejectedQuickly("BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n");
+    }
+
+    @Test
+    public void labelsMustBeStillRecognized() throws Exception {
+        ByteBuf[] certs = PemReader.readCertificates(new ByteArrayInputStream(
+                "-----BEGIN CERTIFICATE-----\r\nMIIB\r\n-----END CERTIFICATE-----".getBytes(CharsetUtil.US_ASCII)));
+        try {
+            assertThat(certs).hasSize(1);
+        } finally {
+            for (ByteBuf cert : certs) {
+                cert.release();
+            }
+        }
+        // Other labels that contain CERTIFICATE must still be recognized as certificate blocks by the patterns, but
+        // they are not accepted as only plain CERTIFICATE blocks are used. They are reported as skipped.
+        for (final String label : Arrays.asList("TRUSTED CERTIFICATE", "X509 CERTIFICATE")) {
+            assertThatThrownBy(() -> PemReader.readCertificates(new ByteArrayInputStream(("-----BEGIN " + label +
+                    "-----\r\nMIIB\r\n-----END " + label + "-----").getBytes(CharsetUtil.US_ASCII))))
+                    .isInstanceOf(CertificateException.class)
+                    .hasMessageContaining("skipped")
+                    .hasMessageContaining(label);
+        }
+        for (String label : Arrays.asList("PRIVATE KEY", "RSA PRIVATE KEY", "ENCRYPTED PRIVATE KEY")) {
+            PemReader.readPrivateKey(new ByteArrayInputStream(("-----BEGIN " + label +
+                    "-----\r\nMIIB\r\n-----END " + label + "-----").getBytes(CharsetUtil.US_ASCII))).release();
+        }
+        assertCertificatesRejectedQuickly("-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n");
     }
 }
