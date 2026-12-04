@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.compression;
 
+import com.github.luben.zstd.BufferPool;
 import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
@@ -22,8 +23,13 @@ import io.netty.buffer.Unpooled;
 import io.netty.util.internal.ObjectUtil;
 import io.netty.util.internal.UnstableApi;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Decompresses a compressed block {@link ByteBuf} using the Zstandard algorithm.
@@ -45,6 +51,7 @@ public final class ZstdDecompressor implements Decompressor {
 
     private final MutableByteBufInputStream mutableInput = new MutableByteBufInputStream();
     private final ZstdInputStreamNoFinalizer output;
+    private final ZstdBufferPool zstdBufferPool;
 
     ZstdDecompressor(Builder builder, ByteBufAllocator allocator) {
         this(builder, allocator, DEFAULT_MAX_FORWARD_BYTES);
@@ -63,8 +70,9 @@ public final class ZstdDecompressor implements Decompressor {
         this.outputBufferSize = defaultMaxForwardBytes > 0 ?
                 defaultMaxForwardBytes : ZstdDecoder.DEFAULT_OUTPUT_BUFFER_SIZE;
         ZstdInputStreamNoFinalizer output = null;
+        this.zstdBufferPool = new ZstdBufferPool(allocator);
         try {
-            output = new ZstdInputStreamNoFinalizer(mutableInput);
+            output = new ZstdInputStreamNoFinalizer(mutableInput, zstdBufferPool);
             output.setContinuous(true);
             output.setLongMax(builder.maxWindowLog);
             this.output = output;
@@ -143,6 +151,7 @@ public final class ZstdDecompressor implements Decompressor {
         }
         try {
             output.close();
+            zstdBufferPool.close();
         } catch (IOException ignored) {
             // ignore
         }
@@ -180,6 +189,35 @@ public final class ZstdDecompressor implements Decompressor {
         @Override
         public Decompressor build(ByteBufAllocator allocator) throws DecompressionException {
             return new DefensiveDecompressor(new ZstdDecompressor(this, allocator));
+        }
+    }
+
+    private static final class ZstdBufferPool implements BufferPool, Closeable {
+        final ByteBufAllocator alloc;
+        List<ByteBuf> allocated;
+
+        ZstdBufferPool(ByteBufAllocator alloc) {
+            this.alloc = alloc;
+            // the zstd normally does a single allocation
+            this.allocated = new ArrayList<>(1);
+        }
+
+        @Override
+        public void release(ByteBuffer buffer) {
+            // pass, since we release all of the buffers later
+        }
+
+        @Override
+        public ByteBuffer get(int capacity) {
+            ByteBuf byteBuf = alloc.heapBuffer(capacity);
+            allocated.add(byteBuf);
+            return byteBuf.nioBuffer(0, byteBuf.capacity());
+        }
+
+        @Override
+        public void close() {
+            allocated.forEach(ByteBuf::release);
+            allocated = Collections.emptyList();
         }
     }
 
