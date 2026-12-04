@@ -1385,6 +1385,18 @@
                 <item>
                   <ignore>true</ignore>
                   <code>java.method.visibilityIncreased</code>
+                  <new>method io.netty.handler.codec.haproxy.HAProxyMessage io.netty.handler.codec.haproxy.HAProxyMessage::decodeHeader(io.netty.buffer.ByteBuf)</new>
+                  <justification>Allow applications to decode a PROXY protocol header without a Netty pipeline.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.visibilityIncreased</code>
+                  <new>method io.netty.handler.codec.haproxy.HAProxyMessage io.netty.handler.codec.haproxy.HAProxyMessage::decodeHeader(java.lang.String)</new>
+                  <justification>Allow applications to decode a PROXY protocol header without a Netty pipeline.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.visibilityIncreased</code>
                   <new>method void io.netty.handler.codec.http3.Http3ClientConnectionHandler::initBidirectionalStream(io.netty.channel.ChannelHandlerContext, io.netty.handler.codec.quic.QuicStreamChannel)</new>
                   <justification>Allow applications to customize initialization of bidirectional streams by subclassing.</justification>
                 </item>
