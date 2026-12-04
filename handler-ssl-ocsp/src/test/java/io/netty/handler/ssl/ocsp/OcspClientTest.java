@@ -35,6 +35,9 @@ import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.Date;
 import java.util.concurrent.TimeUnit;
 
@@ -42,6 +45,7 @@ import static io.netty.handler.ssl.ocsp.OcspServerCertificateValidator.createDef
 import static io.netty.handler.ssl.ocsp.OcspTestUtil.buildCertificate;
 import static io.netty.handler.ssl.ocsp.OcspTestUtil.ocspUrlExtension;
 import static io.netty.handler.ssl.ocsp.OcspTestUtil.startOcspResponder;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -104,6 +108,115 @@ class OcspClientTest {
                 OcspClient.validateSignature(resp, issuerBundle.certificate);
             }
         });
+    }
+
+    @Test
+    void findIssuerReturnsTrustAnchorThatIssuedLeaf() throws Exception {
+        CertAndKey root = buildCertificate("CN=TrustedRootCA", true, null);
+        CertAndKey leaf = buildCertificate("CN=Leaf", false, root);
+
+        assertEquals(root.certificate, OcspClient.findIssuer(
+                new Certificate[] { leaf.certificate, root.certificate }, anchors(root)));
+        assertEquals(root.certificate, OcspClient.findIssuer(
+                new Certificate[] { leaf.certificate }, anchors(root)));
+    }
+
+    @Test
+    void findIssuerReturnsIntermediateThatIssuedLeaf() throws Exception {
+        CertAndKey root = buildCertificate("CN=TrustedRootCA", true, null);
+        CertAndKey intermediate = buildCertificate("CN=IntermediateCA", true, root);
+        CertAndKey leaf = buildCertificate("CN=Leaf", false, intermediate);
+
+        assertEquals(intermediate.certificate, OcspClient.findIssuer(
+                new Certificate[] { leaf.certificate, intermediate.certificate }, anchors(root)));
+    }
+
+    @Test
+    void findIssuerRejectsIntermediateThatWasNotSent() throws Exception {
+        CertAndKey root = buildCertificate("CN=TrustedRootCA", true, null);
+        CertAndKey intermediate = buildCertificate("CN=IntermediateCA", true, root);
+        final CertAndKey leaf = buildCertificate("CN=Leaf", false, intermediate);
+        final X509Certificate[] anchors = anchors(root);
+
+        assertThrows(CertificateException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                OcspClient.findIssuer(new Certificate[] { leaf.certificate }, anchors);
+            }
+        });
+    }
+
+    @Test
+    void findIssuerIgnoresUnrelatedCertificateAtPositionOne() throws Exception {
+        CertAndKey root = buildCertificate("CN=TrustedRootCA", true, null);
+        CertAndKey leaf = buildCertificate("CN=Leaf", false, root);
+        CertAndKey forged = buildCertificate("CN=ForgedCA", true, null);
+
+        assertEquals(root.certificate, OcspClient.findIssuer(
+                new Certificate[] { leaf.certificate, forged.certificate }, anchors(root)));
+    }
+
+    @Test
+    void findIssuerIgnoresCertificateWithSameNameButDifferentKey() throws Exception {
+        CertAndKey root = buildCertificate("CN=TrustedRootCA", true, null);
+        CertAndKey leaf = buildCertificate("CN=Leaf", false, root);
+        // Same subject as the real issuer, but not the key that signed the leaf.
+        CertAndKey impostor = buildCertificate("CN=TrustedRootCA", true, null);
+
+        assertEquals(root.certificate, OcspClient.findIssuer(
+                new Certificate[] { leaf.certificate, impostor.certificate }, anchors(root)));
+    }
+
+    @Test
+    void findIssuerRejectsIssuerThatIsNotTrusted() throws Exception {
+        CertAndKey root = buildCertificate("CN=TrustedRootCA", true, null);
+        final CertAndKey leaf = buildCertificate("CN=Leaf", false, root);
+        final X509Certificate[] anchors = anchors(buildCertificate("CN=OtherRootCA", true, null));
+        final X509Certificate rootCertificate = root.certificate;
+
+        // The chain contains the real issuer, but it is not what the trust manager trusts.
+        assertThrows(CertificateException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                OcspClient.findIssuer(new Certificate[] { leaf.certificate, rootCertificate }, anchors);
+            }
+        });
+    }
+
+    @Test
+    void findIssuerRejectsMissingTrustAnchors() throws Exception {
+        CertAndKey root = buildCertificate("CN=TrustedRootCA", true, null);
+        final CertAndKey leaf = buildCertificate("CN=Leaf", false, root);
+        final X509Certificate rootCertificate = root.certificate;
+
+        assertThrows(CertificateException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                OcspClient.findIssuer(new Certificate[] { leaf.certificate, rootCertificate },
+                        new X509Certificate[0]);
+            }
+        });
+    }
+
+    @Test
+    void findIssuerRejectsTrustAnchorAsEndEntityCertificate() throws Exception {
+        final CertAndKey root = buildCertificate("CN=TrustedRootCA", true, null);
+        final X509Certificate[] anchors = anchors(root);
+
+        assertThrows(CertificateException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                OcspClient.findIssuer(new Certificate[] { root.certificate }, anchors);
+            }
+        });
+    }
+
+    private static X509Certificate[] anchors(CertAndKey... roots) {
+        X509Certificate[] anchors = new X509Certificate[roots.length];
+        for (int i = 0; i < roots.length; i++) {
+            anchors[i] = roots[i].certificate;
+        }
+        return anchors;
     }
 
     private static BasicOCSPResp createBasicOcspResponse(CertAndKey responderBundle,

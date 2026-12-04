@@ -67,6 +67,7 @@ import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.Date;
+import java.util.Queue;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -87,6 +88,19 @@ final class OcspTestUtil {
      * @return the {@link Channel} that is bound to a random port
      */
     static Channel startOcspResponder(EventLoopGroup group, final CertAndKey issuer) throws InterruptedException {
+        return startOcspResponder(group, issuer, true, null);
+    }
+
+    /**
+     * Like {@link #startOcspResponder(EventLoopGroup, CertAndKey)}, but the responses are signed with the key of
+     * {@code signer}, which does not need to be the issuer of the requested certificate.
+     *
+     * @param includeSignerCertificate  if the certificate of {@code signer} is included in the responses
+     * @param receivedRequests          if not {@code null}, every received {@link OCSPReq} is added to it
+     */
+    static Channel startOcspResponder(EventLoopGroup group, final CertAndKey signer,
+                                      final boolean includeSignerCertificate,
+                                      final Queue<OCSPReq> receivedRequests) throws InterruptedException {
         return new ServerBootstrap()
                 .group(group)
                 .channel(NioServerSocketChannel.class)
@@ -94,7 +108,7 @@ final class OcspTestUtil {
                     @Override
                     protected void initChannel(SocketChannel ch) {
                         ch.pipeline().addLast(new HttpServerCodec(), new HttpObjectAggregator(64 * 1024),
-                                new LocalOcspResponder(issuer));
+                                new LocalOcspResponder(signer, includeSignerCertificate, receivedRequests));
                     }
                 })
                 .bind(NetUtil.LOCALHOST4, 0)
@@ -160,9 +174,13 @@ final class OcspTestUtil {
 
     private static final class LocalOcspResponder extends SimpleChannelInboundHandler<FullHttpRequest> {
         private final CertAndKey issuer;
+        private final boolean includeSignerCertificate;
+        private final Queue<OCSPReq> receivedRequests;
 
-        LocalOcspResponder(CertAndKey issuer) {
+        LocalOcspResponder(CertAndKey issuer, boolean includeSignerCertificate, Queue<OCSPReq> receivedRequests) {
             this.issuer = issuer;
+            this.includeSignerCertificate = includeSignerCertificate;
+            this.receivedRequests = receivedRequests;
         }
 
         @Override
@@ -173,6 +191,9 @@ final class OcspTestUtil {
             byte[] requestBytes = new byte[request.content().readableBytes()];
             request.content().readBytes(requestBytes);
             OCSPReq ocspReq = new OCSPReq(requestBytes);
+            if (receivedRequests != null) {
+                receivedRequests.add(ocspReq);
+            }
 
             X509CertificateHolder issuerHolder = new JcaX509CertificateHolder(issuer.certificate);
             BasicOCSPRespBuilder respBuilder = new BasicOCSPRespBuilder(new RespID(issuerHolder.getSubject()));
@@ -185,8 +206,8 @@ final class OcspTestUtil {
             }
             ContentSigner signer = new JcaContentSignerBuilder("SHA256withRSA")
                     .build(issuer.keyPair.getPrivate());
-            BasicOCSPResp basicResp = respBuilder.build(
-                    signer, new X509CertificateHolder[] { issuerHolder }, new Date());
+            BasicOCSPResp basicResp = respBuilder.build(signer,
+                    includeSignerCertificate ? new X509CertificateHolder[] { issuerHolder } : null, new Date());
             byte[] encoded = new OCSPRespBuilder().build(OCSPRespBuilder.SUCCESSFUL, basicResp).getEncoded();
 
             FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
