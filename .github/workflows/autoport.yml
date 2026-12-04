@@ -182,6 +182,7 @@ jobs:
     permissions:
       contents: read
       issues: write # to remove the needs-cherry-pick label
+      pull-requests: write # the label is removed from a pull request, which needs this instead of issues: write
     strategy:
       fail-fast: false
       matrix:
