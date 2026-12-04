@@ -16,7 +16,6 @@
 package io.netty.handler.codec.quic;
 
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -138,8 +137,8 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
                 QuicTestUtils.newQuicClientBuilder(executor, clientContextBuilder.build()));
         try {
             QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
-                    .handler(new ChannelInboundHandlerAdapter())
-                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .handler(QuicTestUtils.NOOP_HANDLER)
+                    .streamHandler(QuicTestUtils.NOOP_HANDLER)
                     .remoteAddress((InetSocketAddress) server.localAddress())
                     .connect()
                     .get();
