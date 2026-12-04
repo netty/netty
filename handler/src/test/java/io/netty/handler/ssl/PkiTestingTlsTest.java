@@ -475,8 +475,9 @@ public class PkiTestingTlsTest {
                 .serverName(new SNIHostName("localhost"))
                 .protocols("TLSv1.3")
                 .build();
+        SslContext delegatingClientContext = clientContext;
         if (resetParameters) {
-            clientContext = new DelegatingSslContext(clientContext) {
+            delegatingClientContext = new DelegatingSslContext(clientContext) {
                 @Override
                 protected void initEngine(SSLEngine engine) {
                     // For example to change the endpoint identification algorithm or SNI.
@@ -486,7 +487,16 @@ public class PkiTestingTlsTest {
         }
 
         ClientHelloCounter counter = new ClientHelloCounter();
-        SSLSession session = testTlsConnection(serverContext, clientContext, null, null, counter);
+        SSLSession session;
+        try {
+            session = testTlsConnection(serverContext, delegatingClientContext, null, null, counter);
+        } finally {
+            if (delegatingClientContext != clientContext) {
+                // DelegatingSslContext is not reference counted, so testTlsConnection can't release the client
+                // context.
+                ReferenceCountUtil.release(clientContext);
+            }
+        }
         assertNamedGroup(session, "X25519");
         assertEquals(1, counter.clientHellos, "number of ClientHello messages");
     }
