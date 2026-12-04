@@ -81,9 +81,8 @@ public class FlowControlHandler extends ChannelDuplexHandler {
     /**
      * Number of downstream {@code read()} calls, made with auto-read off, that have not yet been answered with a
      * {@code fireChannelRead}. Only a delivered message counts as an answer; it may be delivered from the queue
-     * inside the {@code read()} call itself or later from {@code channelRead()}. An upstream
-     * {@code channelReadComplete()} leaves this count alone, since the cycle it closes may have carried no message
-     * for this handler, or the downstream may have asked for its next message while handling the last one.
+     * inside the {@code read()} call itself or later from {@code channelRead()}, so an upstream
+     * {@code channelReadComplete()} never changes it.
      * <p>
      * With auto-read off, a downstream {@code channelReadComplete} is fired when the count drops to zero in the
      * outermost {@code read()} or {@code channelRead()}, or when an upstream {@code channelReadComplete} arrives,

@@ -35,7 +35,7 @@ import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.ByteToMessageDecoder;
-import io.netty.handler.codec.FixedLengthFrameDecoder;
+import io.netty.handler.codec.LineBasedFrameDecoder;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.handler.timeout.IdleStateHandler;
 import io.netty.util.CharsetUtil;
@@ -1287,33 +1287,33 @@ public class FlowControlHandlerTest {
     }
 
     @Test
-    public void testFrameSplitAcrossCyclesIsDeliveredToReadFromChannelRead() throws Exception {
-        final List<String> received = new ArrayList<String>();
+    public void testLineSplitAcrossCyclesIsDeliveredToReadFromChannelRead() throws Exception {
+        final List<String> lines = new ArrayList<String>();
         final EmbeddedChannel channel = new EmbeddedChannel(false, false,
-                new FixedLengthFrameDecoder(4),
+                new LineBasedFrameDecoder(64),
                 new FlowControlHandler(),
                 new ChannelInboundHandlerAdapter() {
                     @Override
                     public void channelRead(ChannelHandlerContext ctx, Object msg) {
-                        ByteBuf frame = (ByteBuf) msg;
-                        received.add(frame.toString(CharsetUtil.US_ASCII));
-                        frame.release();
-                        ctx.read();
+                        lines.add(((ByteBuf) msg).toString(CharsetUtil.US_ASCII));
+                        ReferenceCountUtil.release(msg);
+                        if (lines.size() == 1) {
+                            ctx.read();
+                        }
                     }
                 });
         channel.config().setAutoRead(false);
         channel.register();
 
         channel.read();
+        // No line ends in this cycle, so the decoder passes nothing to the handler.
+        channel.writeInbound(Unpooled.copiedBuffer("on", CharsetUtil.US_ASCII));
+        assertTrue(lines.isEmpty());
 
-        // Half a frame: the decoder emits nothing, so this cycle carries no message for the handler.
-        channel.writeInbound(Unpooled.copiedBuffer("ab", CharsetUtil.US_ASCII));
-        assertEquals(0, received.size());
-
-        // The other half completes the first frame; the read issued from channelRead gets the second one.
-        channel.writeInbound(Unpooled.copiedBuffer("cd", CharsetUtil.US_ASCII));
-        channel.writeInbound(Unpooled.copiedBuffer("efgh", CharsetUtil.US_ASCII));
-        assertEquals(Arrays.asList("abcd", "efgh"), received);
+        channel.writeInbound(Unpooled.copiedBuffer("e\ntw", CharsetUtil.US_ASCII));
+        assertEquals(Arrays.asList("one"), lines);
+        channel.writeInbound(Unpooled.copiedBuffer("o\n", CharsetUtil.US_ASCII));
+        assertEquals(Arrays.asList("one", "two"), lines);
 
         assertFalse(channel.finishAndReleaseAll());
     }
