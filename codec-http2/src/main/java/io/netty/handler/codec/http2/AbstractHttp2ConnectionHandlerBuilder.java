@@ -20,7 +20,9 @@ import io.netty.handler.codec.http2.Http2HeadersEncoder.SensitivityDetector;
 
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_HEADER_LIST_SIZE;
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_MAX_RESERVED_STREAMS;
+import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_WINDOW_SIZE;
 import static io.netty.handler.codec.http2.Http2PromisedRequestVerifier.ALWAYS_VERIFY;
+import static io.netty.util.internal.ObjectUtil.checkInRange;
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
 import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
 
@@ -60,6 +62,7 @@ import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
  *   <li>{@link #headerSensitivityDetector(SensitivityDetector)}</li>
  *   <li>{@link #encoderEnforceMaxConcurrentStreams(boolean)}</li>
  *   <li>{@link #encoderIgnoreMaxHeaderListSize(boolean)}</li>
+ *   <li>{@link #autoTuneFlowControlWindow(int)}</li>
  * </ul>
  *
  * <h3>Exposing necessary methods in a subclass</h3>
@@ -114,6 +117,7 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     private Integer maxEncodedRstFramesPerWindow;
     private int maxEncodedRstFramesSecondsPerWindow = 30;
     private int maxSmallContinuationFrames = Http2CodecUtil.DEFAULT_MAX_SMALL_CONTINUATION_FRAME;
+    private Integer maxAutoTunedWindowSize;
 
     /**
      * Sets the {@link Http2Settings} to use for the initial connection settings exchange.
@@ -265,6 +269,7 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
         enforceConstraint("codec", "validateRequiredPseudoHeaders", validateRequiredPseudoHeaders);
         enforceConstraint("codec", "headerSensitivityDetector", headerSensitivityDetector);
         enforceConstraint("codec", "encoderEnforceMaxConcurrentStreams", encoderEnforceMaxConcurrentStreams);
+        enforceConstraint("codec", "autoTuneFlowControlWindow", maxAutoTunedWindowSize);
 
         checkNotNull(decoder, "decoder");
         checkNotNull(encoder, "encoder");
@@ -513,6 +518,40 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     }
 
     /**
+     * Enables auto-tuning of the local flow control windows, like TCP receive buffer auto-tuning. Once per round trip,
+     * the stream windows grow to {@code 2 / windowUpdateRatio} times (four times by default) the bytes the application
+     * consumed per round trip, and the connection window to twice the stream windows, so that one stream cannot take
+     * all of it. Only bytes the application consumes count, not those consumed on its behalf when a stream closes. The
+     * connection window grows to at most {@code maxWindowSize} and each stream window to at most half of it, so a
+     * remote peer can make each connection buffer up to {@code maxWindowSize} bytes before the application consumes
+     * them. Windows never shrink, and windows that are configured larger are left as they are. Requires the default
+     * {@link DefaultHttp2LocalFlowController}, without {@code autoRefillConnectionWindow}.
+     * <p>
+     * The larger windows are announced by {@code WINDOW_UPDATE} frames that are sent anyway, so no extra frames are
+     * sent, and a new stream starts at the configured window until its first {@code WINDOW_UPDATE}. Lowering a window
+     * with {@link Http2LocalFlowController#incrementWindowSize(Http2Stream, int)}, or lowering
+     * {@code SETTINGS_INITIAL_WINDOW_SIZE} after a window grew, turns auto-tuning off.
+     * <p>
+     * The round trip time is the shortest time between sending a {@code WINDOW_UPDATE} for consumed bytes and receiving
+     * the first byte it allowed, ignoring samples of one second or more. The remote peer decides when it sends that
+     * byte, so it can make the round trip time up to one second, and idle time between requests can do the same. The
+     * windows then grow to about {@code 2 / windowUpdateRatio} times the bytes the application consumes per second, up
+     * to the maximum, without being the bottleneck. When the windows are never the bottleneck, samples measure the time
+     * to use up a window rather than the round trip, so windows configured above about twice the bandwidth-delay
+     * product can be doubled once. The shortest sample is kept, so windows do not follow a round trip time that grows
+     * later.
+     * <p>
+     * A {@code maxWindowSize} of {@code 0} disables auto-tuning, which is the default; otherwise it must be at least
+     * {@value Http2CodecUtil#DEFAULT_WINDOW_SIZE}.
+     */
+    protected B autoTuneFlowControlWindow(int maxWindowSize) {
+        enforceNonCodecConstraints("autoTuneFlowControlWindow");
+        maxAutoTunedWindowSize = maxWindowSize == 0 ? null :
+                checkInRange(maxWindowSize, DEFAULT_WINDOW_SIZE, Integer.MAX_VALUE, "maxWindowSize");
+        return self();
+    }
+
+    /**
      * Determine if settings frame should automatically be acknowledged and applied.
      * @return this.
      */
@@ -666,7 +705,26 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
         DefaultHttp2ConnectionDecoder decoder = new DefaultHttp2ConnectionDecoder(connection, encoder, reader,
             promisedRequestVerifier(), isAutoAckSettingsFrame(), isAutoAckPingFrame(), isValidateHeaders(),
             isValidateRequiredPseudoHeaders());
+        enableAutoTuning(decoder, encoder);
         return buildFromCodec(decoder, encoder);
+    }
+
+    void enableAutoTuning(Http2ConnectionDecoder decoder, Http2ConnectionEncoder encoder) {
+        if (maxAutoTunedWindowSize == null) {
+            return;
+        }
+        Http2LocalFlowController flowController = decoder.flowController();
+        try {
+            if (!(flowController instanceof DefaultHttp2LocalFlowController)) {
+                throw new IllegalArgumentException(
+                        "autoTuneFlowControlWindow requires a DefaultHttp2LocalFlowController: " + flowController);
+            }
+            ((DefaultHttp2LocalFlowController) flowController).autoTuneWindowSize(maxAutoTunedWindowSize);
+        } catch (IllegalArgumentException e) {
+            encoder.close();
+            decoder.close();
+            throw e;
+        }
     }
 
     private T buildFromCodec(Http2ConnectionDecoder decoder, Http2ConnectionEncoder encoder) {
