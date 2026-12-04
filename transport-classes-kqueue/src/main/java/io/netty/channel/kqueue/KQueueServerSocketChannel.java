@@ -19,6 +19,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.EventLoop;
 import io.netty.channel.socket.ServerSocketChannel;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 
@@ -81,6 +82,21 @@ public final class KQueueServerSocketChannel extends AbstractKQueueServerChannel
 
     @Override
     protected Channel newChildChannel(int fd, byte[] address, int offset, int len) throws Exception {
-        return new KQueueSocketChannel(this, new BsdSocket(fd), address(address, offset, len));
+        BsdSocket accepted = new BsdSocket(fd);
+        boolean success = false;
+        try {
+            Channel channel = new KQueueSocketChannel(this, accepted, address(address, offset, len));
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    accepted.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
+        }
     }
 }
