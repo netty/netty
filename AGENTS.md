@@ -20,7 +20,7 @@
 - Only bug fixes are backported from 4.2 to 4.1.
 - Changes that are not specific to one branch are also ported to 5.0.
 - Pull requests are usually merged with squash-rebase, so porting is a cherry-pick of a single commit.
-- Porting is automatic via PR labels (`needs-cherry-pick-<branch>`, see `.github/workflows/autoport-*.yml`). When a cherry-pick conflicts, the port must be done manually.
+- Porting is automatic via PR labels (`needs-cherry-pick-<branch>`, see `.github/workflows/autoport.yml`). A label present at merge time is ported right away, one added later within about ten minutes. To retry after a failure, re-add the label or run the `Auto-port` workflow manually with the PR number. When a cherry-pick conflicts, the port must be done manually.
 
 ## Security
 
