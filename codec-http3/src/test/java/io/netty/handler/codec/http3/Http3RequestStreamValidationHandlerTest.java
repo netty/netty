@@ -333,6 +333,29 @@ public class Http3RequestStreamValidationHandlerTest extends Http3FrameTypeValid
 
     @ParameterizedTest(name = "{index}: server = {0}")
     @MethodSource("data")
+    public void testTrailersDoNotChangeExpectedContentLength(boolean server) throws Exception {
+        setUp(server);
+        EmbeddedQuicStreamChannel channel = newServerStream();
+
+        Http3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
+        headersFrame.headers().setLong(HttpHeaderNames.CONTENT_LENGTH, 10);
+        headersFrame.headers().method(HttpMethod.POST.asciiName());
+        assertTrue(channel.writeInbound(headersFrame));
+        assertTrue(channel.writeInbound(new DefaultHttp3DataFrame(Unpooled.buffer().writeZero(5))));
+
+        Http3HeadersFrame trailersFrame = new DefaultHttp3HeadersFrame();
+        trailersFrame.headers().setLong(HttpHeaderNames.CONTENT_LENGTH, 5);
+        assertTrue(channel.writeInbound(trailersFrame));
+
+        channel.pipeline().fireUserEventTriggered(ChannelInputShutdownReadComplete.INSTANCE);
+        Exception e = assertThrows(Exception.class, channel::checkException);
+        assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+        assertEquals((Integer) Http3ErrorCode.H3_MESSAGE_ERROR.code, channel.outputShutdownError());
+        assertTrue(channel.finishAndReleaseAll());
+    }
+
+    @ParameterizedTest(name = "{index}: server = {0}")
+    @MethodSource("data")
     public void testHttp3HeadersFrameWithConnectionHeader(boolean server) throws Exception {
         setUp(server);
         Http3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
