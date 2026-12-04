@@ -361,21 +361,22 @@ final class PlatformDependent0 {
                                 Class.forName("java.nio.Bits", false, getSystemClassLoader());
                         int version = javaVersion();
                         if (version >= 9) {
-                            // Java9/10 use all lowercase and later versions all uppercase.
-                            String fieldName = version >= 11? "MAX_MEMORY" : "maxMemory";
-                            // On Java9 and later we try to directly access the field as we can do this without
-                            // adjust the accessible levels.
-                            try {
-                                Field maxMemoryField = bitsClass.getDeclaredField(fieldName);
-                                if (maxMemoryField.getType() == long.class) {
-                                    long offset = UNSAFE.staticFieldOffset(maxMemoryField);
-                                    Object object = UNSAFE.staticFieldBase(maxMemoryField);
-                                    maybeMaxMemory.lazySet(UNSAFE.getLong(object, offset));
+                            // Native Image substitutes this field with accessors; there is no field to read.
+                            if (!JavaVersion.IN_NATIVE_IMAGE) {
+                                // Java 9/10 use lowercase names; later versions use uppercase names.
+                                String fieldName = version >= 11 ? "MAX_MEMORY" : "maxMemory";
+                                try {
+                                    Field maxMemoryField = bitsClass.getDeclaredField(fieldName);
+                                    if (maxMemoryField.getType() == long.class) {
+                                        long offset = UNSAFE.staticFieldOffset(maxMemoryField);
+                                        Object object = UNSAFE.staticFieldBase(maxMemoryField);
+                                        maybeMaxMemory.lazySet(UNSAFE.getLong(object, offset));
+                                    }
+                                } catch (Throwable ignore) {
+                                    // ignore if can't access
                                 }
-                            } catch (Throwable ignore) {
-                                // ignore if can't access
                             }
-                            fieldName = version >= 11? "UNALIGNED" : "unaligned";
+                            String fieldName = version >= 11? "UNALIGNED" : "unaligned";
                             try {
                                 Field unalignedField = bitsClass.getDeclaredField(fieldName);
                                 if (unalignedField.getType() == boolean.class) {
