@@ -459,16 +459,15 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
                         endOfStreamPending = false;
                         listener.onDataRead(targetCtx, stream.id(), Unpooled.EMPTY_BUFFER, this.padding, true);
                     }
-
-                    if (!dataDecompressed) {
-                        // No new decompressed data was extracted from the compressed data. This means the application
-                        // could not be provided with data and thus could not return how many bytes were processed.
-                        // We will assume there is more data coming which will complete the decompression block.
-                        // To allow for more data we return all bytes to the flow control window (so the peer can
-                        // send more data).
-                        incrementDecompressedBytes(compressedBytes);
-                        return compressedBytes;
-                    }
+                }
+                if (!dataDecompressed) {
+                    // No new decompressed data was extracted from the compressed data. This means the application
+                    // could not be provided with data and thus could not return how many bytes were processed.
+                    // We will assume there is more data coming which will complete the decompression block.
+                    // To allow for more data we return all bytes to the flow control window (so the peer can
+                    // send more data).
+                    incrementDecompressedBytes(compressedBytes);
+                    return compressedBytes;
                 }
                 // We consume bytes each time we call the listener to ensure if multiple frames are decompressed
                 // that the bytes are accounted for immediately. Otherwise the user may see an inconsistent state of
