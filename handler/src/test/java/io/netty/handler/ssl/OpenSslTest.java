@@ -37,7 +37,7 @@ final class OpenSslTest {
         try {
             try {
                 SSLContext.enableOcsp(ctx, true);
-            } catch (Exception unsupported) {
+            } catch (Throwable unsupported) {
                 assertFalse(OpenSsl.isOcspSupported());
                 return;
             }

@@ -564,7 +564,9 @@ public final class OpenSsl {
             sslCtx = SSLContext.make(SSL.SSL_PROTOCOL_TLSV1_2, SSL.SSL_MODE_SERVER);
             SSLContext.enableOcsp(sslCtx, false);
             return true;
-        } catch (Exception ignore) {
+        } catch (Throwable ignore) {
+            // Also catch Errors (e.g. UnsatisfiedLinkError when the tcnative build lacks enableOcsp) so we do not
+            // fail the static initializer of OpenSsl just because OCSP is not supported.
             return false;
         } finally {
             if (sslCtx != -1) {
