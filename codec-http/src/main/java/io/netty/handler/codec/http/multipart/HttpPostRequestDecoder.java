@@ -41,6 +41,11 @@ public class HttpPostRequestDecoder implements InterfaceHttpPostRequestDecoder {
 
     static final int DEFAULT_MAX_BUFFERED_BYTES = 1024;
 
+    /**
+     * Maximum length of a multipart boundary (excluding the leading dashes), as defined by RFC 2046, section 5.1.1.
+     */
+    static final int MAX_BOUNDARY_LENGTH = 70;
+
     private final InterfaceHttpPostRequestDecoder decoder;
 
     /**
@@ -231,6 +236,7 @@ public class HttpPostRequestDecoder implements InterfaceHttpPostRequestDecoder {
                     boundary = bound.substring(1, index);
                 }
             }
+            checkBoundaryLength(boundary);
             final String charsetHeader = HttpHeaderValues.CHARSET.toString();
             if (headerContentType[crank].regionMatches(true, 0, charsetHeader, 0, charsetHeader.length())) {
                 String charset = StringUtil.substringAfter(headerContentType[crank], '=');
@@ -241,6 +247,19 @@ public class HttpPostRequestDecoder implements InterfaceHttpPostRequestDecoder {
             return new String[] {"--" + boundary};
         }
         return null;
+    }
+
+    /**
+     * Check that the given multipart boundary (excluding the leading dashes) does not exceed the maximum length
+     * permitted by RFC 2046.
+     *
+     * @throws ErrorDataDecoderException if the boundary is too long
+     */
+    static void checkBoundaryLength(String boundary) {
+        if (boundary != null && boundary.length() > MAX_BOUNDARY_LENGTH) {
+            throw new ErrorDataDecoderException("Multipart boundary exceeds the maximum length of " +
+                    MAX_BOUNDARY_LENGTH + " characters");
+        }
     }
 
     @Override
