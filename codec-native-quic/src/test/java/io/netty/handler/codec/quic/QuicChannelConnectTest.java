@@ -1302,19 +1302,24 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
 
     private static void testConnectionCloseEventReason(Executor executor, byte[] reason) throws Throwable {
         CompletableFuture<QuicChannel> serverQuicChannel = new CompletableFuture<>();
-        Channel server = QuicTestUtils.newServer(executor, new ChannelInboundHandlerAdapter() {
+        Channel server = QuicTestUtils.newServer(executor, new ChannelInboundHandler() {
+            @Override
+            public boolean isSharable() {
+                return true;
+            }
+
             @Override
             public void channelActive(ChannelHandlerContext ctx) {
                 serverQuicChannel.complete((QuicChannel) ctx.channel());
                 ctx.fireChannelActive();
             }
-        }, new ChannelInboundHandlerAdapter());
+        }, QuicTestUtils.NOOP_HANDLER);
         InetSocketAddress address = (InetSocketAddress) server.localAddress();
         Channel channel = QuicTestUtils.newClient(executor);
         CompletableFuture<QuicConnectionCloseEvent> closeEvent = new CompletableFuture<>();
         try {
             QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
-                    .handler(new ChannelInboundHandlerAdapter() {
+                    .handler(new ChannelInboundHandler() {
                         @Override
                         public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
                             if (evt instanceof QuicConnectionCloseEvent) {
@@ -1323,7 +1328,7 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
                             ctx.fireUserEventTriggered(evt);
                         }
                     })
-                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .streamHandler(QuicTestUtils.NOOP_HANDLER)
                     .remoteAddress(address)
                     .connect()
                     .get();
