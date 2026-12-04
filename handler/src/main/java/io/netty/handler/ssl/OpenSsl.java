@@ -215,49 +215,49 @@ public final class OpenSsl {
             try {
                 final long sslCtx = SSLContext.make(SSL.SSL_PROTOCOL_ALL, SSL.SSL_MODE_SERVER);
 
-                // Let's filter out any group that is not supported from the default.
-                Iterator<String> defaultGroupsIter = defaultConvertedNamedGroups.iterator();
-                while (defaultGroupsIter.hasNext()) {
-                    if (!SSLContext.setCurvesList(sslCtx, defaultGroupsIter.next())) {
-                        // Not supported, let's remove it. This could for example be the case if we use
-                        // fips and the configure group is not supported when using FIPS.
-                        // See https://github.com/netty/netty-tcnative/issues/883
-                        defaultGroupsIter.remove();
-
-                        // Clear the error as otherwise we might fail later.
-                        SSL.clearError();
-                    }
-                }
-                String[] defaultGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
-                String[] defaultGroupsSpec = defaultGroups;
-                if (!IS_BORINGSSL && !IS_AWSLC && defaultGroups.length > 1 &&
-                        "X25519MLKEM768".equals(defaultGroups[0])) {
-                    // With a plain list, OpenSSL 3.5+ only sends a key share for the first group, so a server that
-                    // doesn't support X25519MLKEM768 would need a HelloRetryRequest (an extra round trip) for every
-                    // handshake. Like OpenSSL's own default, also send a key share for the first classical group
-                    // ("*"), and put X25519MLKEM768 into its own tuple ("/") so a server prefers it even if the
-                    // client didn't send a key share for it. BoringSSL and AWS-LC don't support this syntax, but
-                    // already send a classical key share in addition to the hybrid one.
-                    StringBuilder spec = new StringBuilder("*X25519MLKEM768/*").append(defaultGroups[1]);
-                    for (int i = 2; i < defaultGroups.length; i++) {
-                        spec.append(':').append(defaultGroups[i]);
-                    }
-                    String specString = spec.toString();
-                    if (SSLContext.setCurvesList(sslCtx, specString)) {
-                        defaultGroupsSpec = new String[] { specString };
-                    } else {
-                        // Syntax not supported (for example LibreSSL).
-                        SSL.clearError();
-                    }
-                }
-                namedGroups = defaultGroups;
-                namedGroupsSpec = defaultGroupsSpec;
-
-                long certBio = 0;
-                long keyBio = 0;
-                long cert = 0;
-                long key = 0;
                 try {
+                    // Let's filter out any group that is not supported from the default.
+                    Iterator<String> defaultGroupsIter = defaultConvertedNamedGroups.iterator();
+                    while (defaultGroupsIter.hasNext()) {
+                        if (!SSLContext.setCurvesList(sslCtx, defaultGroupsIter.next())) {
+                            // Not supported, let's remove it. This could for example be the case if we use
+                            // fips and the configure group is not supported when using FIPS.
+                            // See https://github.com/netty/netty-tcnative/issues/883
+                            defaultGroupsIter.remove();
+
+                            // Clear the error as otherwise we might fail later.
+                            SSL.clearError();
+                        }
+                    }
+                    String[] defaultGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+                    String[] defaultGroupsSpec = defaultGroups;
+                    if (!IS_BORINGSSL && !IS_AWSLC && defaultGroups.length > 1 &&
+                            "X25519MLKEM768".equals(defaultGroups[0])) {
+                        // With a plain list, OpenSSL 3.5+ only sends a key share for the first group, so a server that
+                        // doesn't support X25519MLKEM768 would need a HelloRetryRequest (an extra round trip) for every
+                        // handshake. Like OpenSSL's own default, also send a key share for the first classical group
+                        // ("*"), and put X25519MLKEM768 into its own tuple ("/") so a server prefers it even if the
+                        // client didn't send a key share for it. BoringSSL and AWS-LC don't support this syntax, but
+                        // already send a classical key share in addition to the hybrid one.
+                        StringBuilder spec = new StringBuilder("*X25519MLKEM768/*").append(defaultGroups[1]);
+                        for (int i = 2; i < defaultGroups.length; i++) {
+                            spec.append(':').append(defaultGroups[i]);
+                        }
+                        String specString = spec.toString();
+                        if (SSLContext.setCurvesList(sslCtx, specString)) {
+                            defaultGroupsSpec = new String[] { specString };
+                        } else {
+                            // Syntax not supported (for example LibreSSL).
+                            SSL.clearError();
+                        }
+                    }
+                    namedGroups = defaultGroups;
+                    namedGroupsSpec = defaultGroupsSpec;
+
+                    long certBio = 0;
+                    long keyBio = 0;
+                    long cert = 0;
+                    long key = 0;
                     // As we delegate to the KeyManager / TrustManager of the JDK we need to ensure it can actually
                     // handle TLSv13 as otherwise we may see runtime exceptions
                     if (SslProvider.isTlsv13Supported(SslProvider.JDK)) {
