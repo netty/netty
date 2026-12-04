@@ -182,26 +182,26 @@ public final class OpenSsl {
             try {
                 final long sslCtx = SSLContext.make(SSL.SSL_PROTOCOL_ALL, SSL.SSL_MODE_SERVER);
 
-                // Let's filter out any group that is not supported from the default.
-                Iterator<String> defaultGroupsIter = defaultConvertedNamedGroups.iterator();
-                while (defaultGroupsIter.hasNext()) {
-                    if (!SSLContext.setCurvesList(sslCtx, defaultGroupsIter.next())) {
-                        // Not supported, let's remove it. This could for example be the case if we use
-                        // fips and the configure group is not supported when using FIPS.
-                        // See https://github.com/netty/netty-tcnative/issues/883
-                        defaultGroupsIter.remove();
-
-                        // Clear the error as otherwise we might fail later.
-                        SSL.clearError();
-                    }
-                }
-                namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
-
-                long certBio = 0;
-                long keyBio = 0;
-                long cert = 0;
-                long key = 0;
                 try {
+                    // Let's filter out any group that is not supported from the default.
+                    Iterator<String> defaultGroupsIter = defaultConvertedNamedGroups.iterator();
+                    while (defaultGroupsIter.hasNext()) {
+                        if (!SSLContext.setCurvesList(sslCtx, defaultGroupsIter.next())) {
+                            // Not supported, let's remove it. This could for example be the case if we use
+                            // fips and the configure group is not supported when using FIPS.
+                            // See https://github.com/netty/netty-tcnative/issues/883
+                            defaultGroupsIter.remove();
+
+                            // Clear the error as otherwise we might fail later.
+                            SSL.clearError();
+                        }
+                    }
+                    namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+
+                    long certBio = 0;
+                    long keyBio = 0;
+                    long cert = 0;
+                    long key = 0;
                     // As we delegate to the KeyManager / TrustManager of the JDK we need to ensure it can actually
                     // handle TLSv13 as otherwise we may see runtime exceptions
                     if (SslProvider.isTlsv13Supported(SslProvider.JDK)) {
