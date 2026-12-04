@@ -72,6 +72,11 @@ final class JdkDelegatingPrivateKeyMethod implements SSLPrivateKeyMethod {
         // EdDSA signatures
         algorithmMap.put(OpenSslAsyncPrivateKeyMethod.SSL_SIGN_ED25519, "EdDSA");
 
+        // ML-DSA signatures
+        algorithmMap.put(OpenSslAsyncPrivateKeyMethod.SSL_SIGN_ML_DSA_44, "ML-DSA-44");
+        algorithmMap.put(OpenSslAsyncPrivateKeyMethod.SSL_SIGN_ML_DSA_65, "ML-DSA-65");
+        algorithmMap.put(OpenSslAsyncPrivateKeyMethod.SSL_SIGN_ML_DSA_87, "ML-DSA-87");
+
         SSL_TO_JDK_SIGNATURE_ALGORITHM = IntCollections.unmodifiableMap(algorithmMap);
     }
 
