@@ -556,22 +556,20 @@ public final class OpenSsl {
     }
 
     private static boolean doesSupportOcsp() {
-        boolean supportsOcsp = false;
-        if (isBoringSSL() || isAWSLC()) {
-            long sslCtx = -1;
-            try {
-                sslCtx = SSLContext.make(SSL.SSL_PROTOCOL_TLSV1_2, SSL.SSL_MODE_SERVER);
-                SSLContext.enableOcsp(sslCtx, false);
-                supportsOcsp = true;
-            } catch (Exception ignore) {
-                // ignore
-            } finally {
-                if (sslCtx != -1) {
-                    SSLContext.free(sslCtx);
-                }
+        long sslCtx = -1;
+        try {
+            sslCtx = SSLContext.make(SSL.SSL_PROTOCOL_TLSV1_2, SSL.SSL_MODE_SERVER);
+            SSLContext.enableOcsp(sslCtx, false);
+            return true;
+        } catch (Throwable ignore) {
+            // Also catch Errors (e.g. UnsatisfiedLinkError when the tcnative build lacks enableOcsp) so we do not
+            // fail the static initializer of OpenSsl just because OCSP is not supported.
+            return false;
+        } finally {
+            if (sslCtx != -1) {
+                SSLContext.free(sslCtx);
             }
         }
-        return supportsOcsp;
     }
     private static boolean doesSupportProtocol(int protocol, int opt) {
         if (opt == 0) {
