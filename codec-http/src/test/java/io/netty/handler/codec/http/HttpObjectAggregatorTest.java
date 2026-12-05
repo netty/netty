@@ -588,7 +588,7 @@ public class HttpObjectAggregatorTest {
     }
 
     @Test
-    public void testCopyAndRetainedDuplicateReleaseContentWhenAggregatedRequestLineIsInvalid() {
+    public void testCopyAndRetainedDuplicateReleaseContentWhenAggregatedRequestLineIsInvalid() throws Exception {
         UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
         EmbeddedChannel channel = new EmbeddedChannel(new HttpObjectAggregator(1024));
         channel.config().setAllocator(allocator);
