@@ -2581,7 +2581,7 @@ public class OpenSslEngineTest extends SSLEngineTest {
             if (!SslProtocols.TLS_v1_3.equals(client.getSession().getProtocol())) {
                 assertInstanceOf(SSLHandshakeException.class, e);
             }
-            assertThat(e.getMessage()).contains("EXCESSIVE_MESSAGE_SIZE");
+            assertThat(e.getMessage().replace('_', ' ')).containsIgnoringCase("excessive message size");
         } finally {
             cleanupClientSslEngine(client);
             cleanupServerSslEngine(server);
@@ -2593,11 +2593,12 @@ public class OpenSslEngineTest extends SSLEngineTest {
     public void testMaxCertificateListAcceptingLargeLimitAccept(final SSLEngineTestParam param) throws Exception {
         assumeTrue(isOptionSupported(sslClientProvider(), MAX_CERTIFICATE_LIST_BYTES));
         assumeTrue(isOptionSupported(sslServerProvider(), MAX_CERTIFICATE_LIST_BYTES));
-        X509Bundle ssc = createLargeCertificate(100 * 1024);
+        int certificateSize = largeCertificateExtensionSize();
+        X509Bundle ssc = createLargeCertificate(certificateSize);
         File privateKey = ssc.toTempPrivateKeyPem();
         File certificate = ssc.toTempCertChainPem();
-        clientSslCtx = clientContextWithCertSizeLimit(param, certificate, privateKey, 116 * 1024);
-        serverSslCtx = serverContextWithCertSizeLimit(param, certificate, privateKey, 116 * 1024);
+        clientSslCtx = clientContextWithCertSizeLimit(param, certificate, privateKey, certificateSize + 16 * 1024);
+        serverSslCtx = serverContextWithCertSizeLimit(param, certificate, privateKey, certificateSize + 16 * 1024);
 
         final SSLEngine client = wrapEngine(clientSslCtx.newEngine(UnpooledByteBufAllocator.DEFAULT));
         final SSLEngine server = wrapEngine(serverSslCtx.newEngine(UnpooledByteBufAllocator.DEFAULT));
@@ -2615,11 +2616,12 @@ public class OpenSslEngineTest extends SSLEngineTest {
     public void testMaxCertificateListAcceptingLargeLimitReject(final SSLEngineTestParam param) throws Exception {
         assumeTrue(isOptionSupported(sslClientProvider(), MAX_CERTIFICATE_LIST_BYTES));
         assumeTrue(isOptionSupported(sslServerProvider(), MAX_CERTIFICATE_LIST_BYTES));
-        X509Bundle ssc = createLargeCertificate(100 * 1024);
+        int certificateSize = largeCertificateExtensionSize();
+        X509Bundle ssc = createLargeCertificate(certificateSize);
         File privateKey = ssc.toTempPrivateKeyPem();
         File certificate = ssc.toTempCertChainPem();
-        clientSslCtx = clientContextWithCertSizeLimit(param, certificate, privateKey, 100 * 1024);
-        serverSslCtx = serverContextWithCertSizeLimit(param, certificate, privateKey, 100 * 1024);
+        clientSslCtx = clientContextWithCertSizeLimit(param, certificate, privateKey, certificateSize);
+        serverSslCtx = serverContextWithCertSizeLimit(param, certificate, privateKey, certificateSize);
 
         final SSLEngine client = wrapEngine(clientSslCtx.newEngine(UnpooledByteBufAllocator.DEFAULT));
         final SSLEngine server = wrapEngine(serverSslCtx.newEngine(UnpooledByteBufAllocator.DEFAULT));
@@ -2637,7 +2639,7 @@ public class OpenSslEngineTest extends SSLEngineTest {
             if (!SslProtocols.TLS_v1_3.equals(client.getSession().getProtocol())) {
                 assertInstanceOf(SSLHandshakeException.class, e);
             }
-            assertThat(e.getMessage()).contains("EXCESSIVE_MESSAGE_SIZE");
+            assertThat(e.getMessage().replace('_', ' ')).containsIgnoringCase("excessive message size");
         } finally {
             cleanupClientSslEngine(client);
             cleanupServerSslEngine(server);
@@ -2650,11 +2652,12 @@ public class OpenSslEngineTest extends SSLEngineTest {
             throws Exception {
         assumeTrue(isOptionSupported(sslClientProvider(), MAX_CERTIFICATE_LIST_BYTES));
         assumeTrue(isOptionSupported(sslServerProvider(), MAX_CERTIFICATE_LIST_BYTES));
-        X509Bundle ssc = createLargeCertificate(100 * 1024);
+        int certificateSize = largeCertificateExtensionSize();
+        X509Bundle ssc = createLargeCertificate(certificateSize);
         File privateKey = ssc.toTempPrivateKeyPem();
         File certificate = ssc.toTempCertChainPem();
-        clientSslCtx = clientContextWithCertSizeLimit(param, certificate, privateKey, 116 * 1024);
-        serverSslCtx = serverContextWithCertSizeLimit(param, certificate, privateKey, 116 * 1024);
+        clientSslCtx = clientContextWithCertSizeLimit(param, certificate, privateKey, certificateSize + 16 * 1024);
+        serverSslCtx = serverContextWithCertSizeLimit(param, certificate, privateKey, certificateSize + 16 * 1024);
 
         for (int i = 0; i < 3; i++) {
             final SSLEngine client = wrapEngine(clientSslCtx.newEngine(
@@ -2695,6 +2698,11 @@ public class OpenSslEngineTest extends SSLEngineTest {
                 .option(MAX_CERTIFICATE_LIST_BYTES, maxCertList)
                 .clientAuth(ClientAuth.REQUIRE)
                 .build());
+    }
+
+    private static int largeCertificateExtensionSize() {
+        // OpenSSL includes the peer certificate in session tickets, whose encoding must fit in 0xFF00 bytes.
+        return OpenSsl.isBoringSSL() || OpenSsl.isAWSLC() ? 100 * 1024 : 32 * 1024;
     }
 
     private static X509Bundle createLargeCertificate(int extensionSize) throws Exception {
