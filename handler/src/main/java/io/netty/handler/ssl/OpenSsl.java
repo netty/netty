@@ -74,6 +74,11 @@ public final class OpenSsl {
     static final String[] EXTRA_SUPPORTED_TLS_1_3_CIPHERS;
     static final String EXTRA_SUPPORTED_TLS_1_3_CIPHERS_STRING;
     static final String[] NAMED_GROUPS;
+    /**
+     * The value to pass to {@code SSLContext.setCurvesList} to apply {@link #NAMED_GROUPS}. This is the same as
+     * {@link #NAMED_GROUPS}, except that the default groups may use the OpenSSL 3.5+ key share syntax.
+     */
+    static final String[] NAMED_GROUPS_SPEC;
 
     static final boolean JAVAX_CERTIFICATE_CREATION_SUPPORTED;
 
@@ -156,13 +161,24 @@ public final class OpenSsl {
             boolean useKeyManagerFactory = false;
             boolean tlsv13Supported = false;
             String[] namedGroups = DEFAULT_NAMED_GROUPS;
-            Set<String> defaultConvertedNamedGroups = new LinkedHashSet<String>(namedGroups.length);
+            String[] namedGroupsSpec = namedGroups;
+
+            String versionString = versionString();
+            IS_BORINGSSL = "BoringSSL".equals(versionString);
+            IS_AWSLC = versionString != null && versionString.startsWith("AWS-LC");
+
+            Set<String> defaultConvertedNamedGroups = new LinkedHashSet<String>(namedGroups.length + 1);
+            // BoringSSL, AWS-LC and OpenSSL 3.5+ support the hybrid-post-quantum X25519MLKEM768 key exchange.
+            // When we enable this at the first preference *in addition to* all the other existing groups,
+            // then it will be used by default when the peer supports it, without compromising compatibility
+            // for peers that don't support it. If the native library doesn't support it (for example OpenSSL
+            // before 3.5), it is filtered out below.
+            // The ClientHello is about 1.2KB larger with this group's key share.
+            defaultConvertedNamedGroups.add("X25519MLKEM768");
             for (int i = 0; i < namedGroups.length; i++) {
                 defaultConvertedNamedGroups.add(GroupsConverter.toOpenSsl(namedGroups[i]));
             }
 
-            IS_BORINGSSL = "BoringSSL".equals(versionString());
-            IS_AWSLC = versionString().startsWith("AWS-LC");
             if (IS_BORINGSSL) {
                 EXTRA_SUPPORTED_TLS_1_3_CIPHERS = new String [] { "TLS_AES_128_GCM_SHA256",
                         "TLS_AES_256_GCM_SHA384" ,
@@ -196,7 +212,30 @@ public final class OpenSsl {
                             SSL.clearError();
                         }
                     }
-                    namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+                    String[] defaultGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+                    String[] defaultGroupsSpec = defaultGroups;
+                    if (!IS_BORINGSSL && !IS_AWSLC && defaultGroups.length > 1 &&
+                            "X25519MLKEM768".equals(defaultGroups[0])) {
+                        // With a plain list, OpenSSL 3.5+ only sends a key share for the first group, so a server that
+                        // doesn't support X25519MLKEM768 would need a HelloRetryRequest (an extra round trip) for every
+                        // handshake. Like OpenSSL's own default, also send a key share for the first classical group
+                        // ("*"), and put X25519MLKEM768 into its own tuple ("/") so a server prefers it even if the
+                        // client didn't send a key share for it. BoringSSL and AWS-LC don't support this syntax, but
+                        // already send a classical key share in addition to the hybrid one.
+                        StringBuilder spec = new StringBuilder("*X25519MLKEM768/*").append(defaultGroups[1]);
+                        for (int i = 2; i < defaultGroups.length; i++) {
+                            spec.append(':').append(defaultGroups[i]);
+                        }
+                        String specString = spec.toString();
+                        if (SSLContext.setCurvesList(sslCtx, specString)) {
+                            defaultGroupsSpec = new String[] { specString };
+                        } else {
+                            // Syntax not supported (for example LibreSSL).
+                            SSL.clearError();
+                        }
+                    }
+                    namedGroups = defaultGroups;
+                    namedGroupsSpec = defaultGroupsSpec;
 
                     long certBio = 0;
                     long keyBio = 0;
@@ -333,10 +372,10 @@ public final class OpenSsl {
                         }
 
                         if (supportedNamedGroups.isEmpty()) {
-                            namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+                            // Keep the (filtered) default groups.
                             logger.info("All configured namedGroups are not supported: {}. Use default: {}.",
                                     Arrays.toString(unsupportedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS)),
-                                    Arrays.toString(DEFAULT_NAMED_GROUPS));
+                                    Arrays.toString(namedGroups));
                         } else {
                             String[] groupArray = supportedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
                             if (unsupportedNamedGroups.isEmpty()) {
@@ -348,9 +387,8 @@ public final class OpenSsl {
                                         Arrays.toString(unsupportedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS)));
                             }
                             namedGroups = supportedConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+                            namedGroupsSpec = namedGroups;
                         }
-                    } else {
-                        namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
                     }
                 } finally {
                     SSLContext.free(sslCtx);
@@ -359,6 +397,7 @@ public final class OpenSsl {
                 logger.warn("Failed to get the list of available OpenSSL cipher suites.", e);
             }
             NAMED_GROUPS = namedGroups;
+            NAMED_GROUPS_SPEC = namedGroupsSpec;
             AVAILABLE_OPENSSL_CIPHER_SUITES = Collections.unmodifiableSet(availableOpenSslCipherSuites);
             final Set<String> availableJavaCipherSuites = new LinkedHashSet<String>(
                     AVAILABLE_OPENSSL_CIPHER_SUITES.size() * 2);
@@ -459,6 +498,7 @@ public final class OpenSsl {
             EXTRA_SUPPORTED_TLS_1_3_CIPHERS = EmptyArrays.EMPTY_STRINGS;
             EXTRA_SUPPORTED_TLS_1_3_CIPHERS_STRING = StringUtil.EMPTY_STRING;
             NAMED_GROUPS = DEFAULT_NAMED_GROUPS;
+            NAMED_GROUPS_SPEC = DEFAULT_NAMED_GROUPS;
             JAVAX_CERTIFICATE_CREATION_SUPPORTED = false;
         }
     }
