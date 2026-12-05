@@ -154,7 +154,31 @@ public class SocketConnectTest extends AbstractSocketTest {
         });
     }
 
+    @Test
+    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    public void testWriteWithFastOpenBeforeConnectLargerThanSendBuffer(TestInfo testInfo) throws Throwable {
+        // Use initial data that is a lot bigger than the send buffer, so the kernel might only be able to copy
+        // part of it to the send buffer while the connect is still in progress.
+        StringBuilder sb = new StringBuilder(256 * 1024);
+        for (int i = 0; sb.length() < 256 * 1024; i++) {
+            sb.append('[').append(i).append(']');
+        }
+        final String initialData = sb.toString();
+        run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
+            @Override
+            public void run(ServerBootstrap serverBootstrap, Bootstrap bootstrap) throws Throwable {
+                bootstrap.option(ChannelOption.SO_SNDBUF, 8192);
+                testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap, initialData);
+            }
+        });
+    }
+
     public void testWriteWithFastOpenBeforeConnect(ServerBootstrap sb, Bootstrap cb) throws Throwable {
+        testWriteWithFastOpenBeforeConnect(sb, cb, "[fastopen]");
+    }
+
+    private void testWriteWithFastOpenBeforeConnect(ServerBootstrap sb, Bootstrap cb, String initialData)
+            throws Throwable {
         enableTcpFastOpen(sb, cb);
         sb.childOption(ChannelOption.AUTO_READ, true);
         cb.option(ChannelOption.AUTO_READ, true);
@@ -167,23 +191,23 @@ public class SocketConnectTest extends AbstractSocketTest {
         });
 
         Channel sc = sb.bind().sync().channel();
-        connectAndVerifyDataTransfer(cb, sc);
-        connectAndVerifyDataTransfer(cb, sc);
+        connectAndVerifyDataTransfer(cb, sc, initialData);
+        connectAndVerifyDataTransfer(cb, sc, initialData);
     }
 
-    private static void connectAndVerifyDataTransfer(Bootstrap cb, Channel sc)
+    private static void connectAndVerifyDataTransfer(Bootstrap cb, Channel sc, String initialData)
             throws InterruptedException {
         BufferingClientHandler handler = new BufferingClientHandler();
         cb.handler(handler);
         ChannelFuture register = cb.register();
         Channel channel = register.sync().channel();
-        ChannelFuture write = channel.write(writeAscii(DEFAULT, "[fastopen]"));
+        ChannelFuture write = channel.write(writeAscii(DEFAULT, initialData));
         SocketAddress remoteAddress = sc.localAddress();
         ChannelFuture connectFuture = channel.connect(remoteAddress);
         Channel cc = connectFuture.sync().channel();
         cc.writeAndFlush(writeAscii(DEFAULT, "[normal data]")).sync();
         write.sync();
-        String expectedString = "[fastopen][normal data]";
+        String expectedString = initialData + "[normal data]";
         String result = handler.collectBuffer(expectedString.getBytes(US_ASCII).length);
         cc.disconnect().sync();
         assertEquals(expectedString, result);
