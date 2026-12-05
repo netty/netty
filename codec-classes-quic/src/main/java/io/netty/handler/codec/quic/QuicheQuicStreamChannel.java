@@ -900,12 +900,9 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
                 }
                 return 1;
             } finally {
-                // As we called quiche_conn_stream_send(...) we need to ensure we will call quiche_conn_send(...) either
-                // now or we will do so once we see the channelReadComplete event.
-                //
-                // See https://docs.rs/quiche/0.6.0/quiche/struct.Connection.html#method.send
+                // Arrange for the connection to call quiche_conn_send(...) after a successful stream write.
                 if (sendSomething) {
-                    parent.connectionSendAndFlush();
+                    parent.connectionSendAfterStreamWrite();
                 }
             }
         }
