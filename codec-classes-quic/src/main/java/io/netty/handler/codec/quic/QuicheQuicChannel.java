@@ -81,7 +81,7 @@ import java.util.function.Function;
 final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(QuicheQuicChannel.class);
     private static final String QLOG_FILE_EXTENSION = ".qlog";
-    private static final boolean BATCH_STREAM_SENDS =
+    static final boolean BATCH_STREAM_SENDS =
             SystemPropertyUtil.getBoolean("io.netty.quic.batchStreamSends", false);
     // If the next packet should be sent within this time we send it right away. Waiting for such short times is not
     // worth a timer, and is also below what we can expect the timers of all transports to support.
@@ -152,7 +152,7 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
     private Consumer<QuicheQuicChannel> freeTask;
     private Executor sslTaskExecutor;
-    private final Runnable sendPendingStreamDataTask = this::sendPendingStreamData;
+    private final Runnable sendPendingStreamDataTask = BATCH_STREAM_SENDS ? this::sendPendingStreamData : null;
     private boolean streamSendPending;
     private boolean inFireChannelReadCompleteQueue;
     private boolean fireChannelReadCompletePending;
@@ -1043,9 +1043,20 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
     }
 
     private void sendPendingStreamData() {
+        if (!streamSendPending) {
+            return;
+        }
         streamSendPending = false;
         if (isActive()) {
             connectionSendAndFlush();
+        }
+    }
+
+    void sendPendingStreamDataBeforeClose() {
+        if (streamSendPending && isActive()) {
+            streamSendPending = false;
+            // The UDP codec will flush all connections before it forwards close.
+            connectionSend(connection);
         }
     }
 
