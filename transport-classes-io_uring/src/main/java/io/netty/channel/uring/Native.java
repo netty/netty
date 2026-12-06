@@ -417,6 +417,13 @@ final class Native {
         int cqringFd = (int) values[8];
         int cqringCapacity = (int) values[9];
         int cqeLength = (setupFlags & IORING_SETUP_CQE32) == 0 ? CQE_SIZE : CQE32_SIZE;
+        if (cqArrayAddress - cqringAddress + (long) cqringEntries * cqeLength > cqringSize) {
+            // The mapped completion queue ring does not cover all CQEs, this should never happen.
+            // Fail fast instead of accessing memory outside of the mapping later on.
+            ioUringExit(values[15], (int) values[13], values[17], (int) values[16],
+                    cqringAddress, cqringSize, cqringFd, cqringFd);
+            throw new IllegalStateException("completion queue ring too small: " + cqringSize);
+        }
         boolean extraCqeDataNeeded = (setupFlags & (IORING_SETUP_CQE32 | IORING_SETUP_CQE_MIXED)) != 0;
         CompletionQueue completionQueue = new CompletionQueue(
                 Buffer.wrapMemoryAddressWithNativeOrder(cqkhead, Integer.BYTES),

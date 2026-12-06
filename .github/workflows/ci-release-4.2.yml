@@ -23,7 +23,7 @@ on:
 permissions: read-all
 
 env:
-  MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.http.retryhandler.count=5 -Dmaven.wagon.httpconnectionManager.ttlSeconds=240
+  MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.connectionMaxTtl=240
 
 # Cancel running jobs when a new push happens to the same branch as otherwise it will
 # tie up too many resources without providing much value.
@@ -355,11 +355,11 @@ jobs:
           java-version: 11
 
       # Pinned to 1.96.1
-      - name: Install stable rust toolchain
+      - name: Install rust toolchain 1.100.0
         uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
           targets: x86_64-pc-windows-msvc
-          toolchain: 'stable'
+          toolchain: '1.100.0'
 
       # Pinned to v3.0.0
       - name: Add msbuild to PATH

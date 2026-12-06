@@ -22,6 +22,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -43,7 +44,7 @@ public class SubmissionQueueTest {
 
     @Test
     public void sqeFullTest() {
-        RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
+        RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
         try {
             SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
@@ -71,7 +72,7 @@ public class SubmissionQueueTest {
 
     @Test
     public void useAfterClose() {
-        RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
+        RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
         ringBuffer.close();
 
@@ -103,7 +104,8 @@ public class SubmissionQueueTest {
     @DisabledIf("setUpCQSizeUnavailable")
     public void testSetUpCqSize() {
         int cqSize = 8;
-        RingBuffer ringBuffer = Native.createRingBuffer(2, cqSize, Native.IORING_SETUP_CQSIZE);
+        RingBuffer ringBuffer = Native.createRingBuffer(
+                2, cqSize, Native.IORING_SETUP_CQSIZE | Native.IORING_SETUP_R_DISABLED);
         try {
             assertNotNull(ringBuffer);
             ringBuffer.enable();
@@ -130,7 +132,8 @@ public class SubmissionQueueTest {
     @DisabledIf("setUpCQSizeUnavailable")
     public void testCqOverflow() {
         int cqSize = 2;
-        RingBuffer ringBuffer = Native.createRingBuffer(2, cqSize, Native.IORING_SETUP_CQSIZE);
+        RingBuffer ringBuffer = Native.createRingBuffer(
+                2, cqSize, Native.IORING_SETUP_CQSIZE | Native.IORING_SETUP_R_DISABLED);
         try {
             assertNotNull(ringBuffer);
             ringBuffer.enable();
@@ -206,7 +209,7 @@ public class SubmissionQueueTest {
     public void testCqe(CqeSize cqeSize) {
         assumeTrue(Native.ioUringSetupSupportsFlags(cqeSize.setupFlag()));
 
-        RingBuffer ringBuffer = Native.createRingBuffer(8, cqeSize.setupFlag());
+        RingBuffer ringBuffer = Native.createRingBuffer(8, cqeSize.setupFlag() | Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
         try {
             SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
@@ -256,7 +259,7 @@ public class SubmissionQueueTest {
     public void testMixedCqe() {
         assumeTrue(Native.ioUringSetupSupportsFlags(CqeSize.MIXED.setupFlag()));
 
-        RingBuffer ringBuffer = Native.createRingBuffer(8, CqeSize.MIXED.setupFlag());
+        RingBuffer ringBuffer = Native.createRingBuffer(8, CqeSize.MIXED.setupFlag() | Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
         try {
             SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
@@ -297,6 +300,77 @@ public class SubmissionQueueTest {
                 assertEquals(7, (int) (packed >>> 32));
                 assertFalse(completionQueue.hasCompletions());
             }
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    @Test
+    public void testCqe32ExtraData() {
+        int entries = 2;
+        ByteBuffer cqes = ByteBuffer.allocateDirect(entries * Native.CQE32_SIZE).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < entries; i++) {
+            int offset = i * Native.CQE32_SIZE;
+            cqes.putLong(offset, i);
+            cqes.putLong(offset + Native.CQE_SIZE, i + 10);
+            cqes.putLong(offset + Native.CQE_SIZE + Long.BYTES, i + 20);
+        }
+        ByteBuffer head = ByteBuffer.allocateDirect(Integer.BYTES);
+        ByteBuffer tail = ByteBuffer.allocateDirect(Integer.BYTES).order(ByteOrder.nativeOrder());
+        tail.putInt(0, entries);
+        CompletionQueue queue = new CompletionQueue(head, tail, entries - 1, entries, null,
+                cqes, cqes.capacity(), 0, -1, entries, Native.CQE32_SIZE, true);
+
+        long packed = queue.process((res, flags, udata, extraCqeData) -> {
+            extraCqeData.order(ByteOrder.nativeOrder());
+            assertThat(extraCqeData.getLong(0)).isEqualTo(udata + 10);
+            assertThat(extraCqeData.getLong(Long.BYTES)).isEqualTo(udata + 20);
+            return true;
+        });
+        assertThat((int) (packed >>> 32)).isEqualTo(entries);
+    }
+
+    @Test
+    public void testCqe32CompletionQueueRingFullyMapped() {
+        // Use IORING_SETUP_NO_SQARRAY as otherwise the submission queue array is placed after the CQEs and
+        // so the mapping would always be large enough when IORING_FEAT_SINGLE_MMAP is supported.
+        int setupFlags = Native.IORING_SETUP_CQE32 | Native.IORING_SETUP_NO_SQARRAY;
+        assumeTrue(Native.ioUringSetupSupportsFlags(setupFlags));
+
+        // Use a ring that is big enough so the CQEs span multiple pages.
+        RingBuffer ringBuffer = Native.createRingBuffer(256, setupFlags | Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            // Fill every slot of the completion queue so we also access the CQEs at the end of the ring.
+            int expected = 0;
+            while (expected < completionQueue.ringEntries) {
+                int added = 0;
+                while (submissionQueue.remaining() > 0 && expected + added < completionQueue.ringEntries) {
+                    assertThat(submissionQueue.addNop((byte) 0, 1)).isNotZero();
+                    added++;
+                }
+                assertEquals(added, submissionQueue.submitAndGet());
+                expected += added;
+            }
+            assertEquals(completionQueue.ringEntries, completionQueue.count());
+
+            int[] processed = new int[1];
+            completionQueue.process((res, flags, udata, extraCqeData) -> {
+                assertEquals(0, res);
+                assertEquals(1, udata);
+                assertNotNull(extraCqeData);
+                assertEquals(16, extraCqeData.limit());
+                // Access the extra data of the CQE, this would crash if the ring was not mapped completely.
+                extraCqeData.getLong(0);
+                extraCqeData.getLong(8);
+                processed[0]++;
+                return true;
+            });
+            assertEquals(completionQueue.ringEntries, processed[0]);
+            assertFalse(completionQueue.hasCompletions());
         } finally {
             ringBuffer.close();
         }

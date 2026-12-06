@@ -91,6 +91,11 @@ public final class OpenSsl {
     static final String[] EXTRA_SUPPORTED_TLS_1_3_CIPHERS;
     static final String EXTRA_SUPPORTED_TLS_1_3_CIPHERS_STRING;
     static final String[] NAMED_GROUPS;
+    /**
+     * The value to pass to {@code SSLContext.setCurvesList} to apply {@link #NAMED_GROUPS}. This is the same as
+     * {@link #NAMED_GROUPS}, except that the default groups may use the OpenSSL 3.5+ key share syntax.
+     */
+    static final String[] NAMED_GROUPS_SPEC;
 
     static final boolean JAVAX_CERTIFICATE_CREATION_SUPPORTED;
 
@@ -173,19 +178,20 @@ public final class OpenSsl {
             boolean useKeyManagerFactory = false;
             boolean tlsv13Supported = false;
             String[] namedGroups = DEFAULT_NAMED_GROUPS;
+            String[] namedGroupsSpec = namedGroups;
 
             String versionString = versionString();
             IS_BORINGSSL = "BoringSSL".equals(versionString);
             IS_AWSLC = versionString != null && versionString.startsWith("AWS-LC");
 
-            Set<String> defaultConvertedNamedGroups = new LinkedHashSet<>(namedGroups.length);
-            if (IS_BORINGSSL || IS_AWSLC) {
-                // BoringSSL and AWS-LC both support the hybrid-post-quantum X25519MLKEM768 key exchange.
-                // When we enable this at the first preference *in addition to* all the other existing groups,
-                // then it will be used by default when the peer supports it, without compromising compatibility
-                // for peers that don't support it.
-                defaultConvertedNamedGroups.add("X25519MLKEM768");
-            }
+            Set<String> defaultConvertedNamedGroups = new LinkedHashSet<>(namedGroups.length + 1);
+            // BoringSSL, AWS-LC and OpenSSL 3.5+ support the hybrid-post-quantum X25519MLKEM768 key exchange.
+            // When we enable this at the first preference *in addition to* all the other existing groups,
+            // then it will be used by default when the peer supports it, without compromising compatibility
+            // for peers that don't support it. If the native library doesn't support it (for example OpenSSL
+            // before 3.5), it is filtered out below.
+            // The ClientHello is about 1.2KB larger with this group's key share.
+            defaultConvertedNamedGroups.add("X25519MLKEM768");
             for (String group : namedGroups) {
                 defaultConvertedNamedGroups.add(GroupsConverter.toOpenSsl(group));
             }
@@ -209,26 +215,49 @@ public final class OpenSsl {
             try {
                 final long sslCtx = SSLContext.make(SSL.SSL_PROTOCOL_ALL, SSL.SSL_MODE_SERVER);
 
-                // Let's filter out any group that is not supported from the default.
-                Iterator<String> defaultGroupsIter = defaultConvertedNamedGroups.iterator();
-                while (defaultGroupsIter.hasNext()) {
-                    if (!SSLContext.setCurvesList(sslCtx, defaultGroupsIter.next())) {
-                        // Not supported, let's remove it. This could for example be the case if we use
-                        // fips and the configure group is not supported when using FIPS.
-                        // See https://github.com/netty/netty-tcnative/issues/883
-                        defaultGroupsIter.remove();
-
-                        // Clear the error as otherwise we might fail later.
-                        SSL.clearError();
-                    }
-                }
-                namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
-
-                long certBio = 0;
-                long keyBio = 0;
-                long cert = 0;
-                long key = 0;
                 try {
+                    // Let's filter out any group that is not supported from the default.
+                    Iterator<String> defaultGroupsIter = defaultConvertedNamedGroups.iterator();
+                    while (defaultGroupsIter.hasNext()) {
+                        if (!SSLContext.setCurvesList(sslCtx, defaultGroupsIter.next())) {
+                            // Not supported, let's remove it. This could for example be the case if we use
+                            // fips and the configure group is not supported when using FIPS.
+                            // See https://github.com/netty/netty-tcnative/issues/883
+                            defaultGroupsIter.remove();
+
+                            // Clear the error as otherwise we might fail later.
+                            SSL.clearError();
+                        }
+                    }
+                    String[] defaultGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+                    String[] defaultGroupsSpec = defaultGroups;
+                    if (!IS_BORINGSSL && !IS_AWSLC && defaultGroups.length > 1 &&
+                            "X25519MLKEM768".equals(defaultGroups[0])) {
+                        // With a plain list, OpenSSL 3.5+ only sends a key share for the first group, so a server that
+                        // doesn't support X25519MLKEM768 would need a HelloRetryRequest (an extra round trip) for every
+                        // handshake. Like OpenSSL's own default, also send a key share for the first classical group
+                        // ("*"), and put X25519MLKEM768 into its own tuple ("/") so a server prefers it even if the
+                        // client didn't send a key share for it. BoringSSL and AWS-LC don't support this syntax, but
+                        // already send a classical key share in addition to the hybrid one.
+                        StringBuilder spec = new StringBuilder("*X25519MLKEM768/*").append(defaultGroups[1]);
+                        for (int i = 2; i < defaultGroups.length; i++) {
+                            spec.append(':').append(defaultGroups[i]);
+                        }
+                        String specString = spec.toString();
+                        if (SSLContext.setCurvesList(sslCtx, specString)) {
+                            defaultGroupsSpec = new String[] { specString };
+                        } else {
+                            // Syntax not supported (for example LibreSSL).
+                            SSL.clearError();
+                        }
+                    }
+                    namedGroups = defaultGroups;
+                    namedGroupsSpec = defaultGroupsSpec;
+
+                    long certBio = 0;
+                    long keyBio = 0;
+                    long cert = 0;
+                    long key = 0;
                     // As we delegate to the KeyManager / TrustManager of the JDK we need to ensure it can actually
                     // handle TLSv13 as otherwise we may see runtime exceptions
                     if (SslProvider.isTlsv13Supported(SslProvider.JDK)) {
@@ -376,10 +405,10 @@ public final class OpenSsl {
                         }
 
                         if (supportedNamedGroups.isEmpty()) {
-                            namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+                            // Keep the (filtered) default groups.
                             logger.info("All configured namedGroups are not supported: {}. Use default: {}.",
                                     Arrays.toString(unsupportedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS)),
-                                    Arrays.toString(DEFAULT_NAMED_GROUPS));
+                                    Arrays.toString(namedGroups));
                         } else {
                             String[] groupArray = supportedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
                             if (unsupportedNamedGroups.isEmpty()) {
@@ -391,9 +420,8 @@ public final class OpenSsl {
                                         Arrays.toString(unsupportedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS)));
                             }
                             namedGroups = supportedConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
+                            namedGroupsSpec = namedGroups;
                         }
-                    } else {
-                        namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
                     }
                 } finally {
                     SSLContext.free(sslCtx);
@@ -402,6 +430,7 @@ public final class OpenSsl {
                 logger.warn("Failed to get the list of available OpenSSL cipher suites.", e);
             }
             NAMED_GROUPS = namedGroups;
+            NAMED_GROUPS_SPEC = namedGroupsSpec;
             AVAILABLE_OPENSSL_CIPHER_SUITES = Collections.unmodifiableSet(availableOpenSslCipherSuites);
             final Set<String> availableJavaCipherSuites = new LinkedHashSet<>(
                     AVAILABLE_OPENSSL_CIPHER_SUITES.size() * 2);
@@ -502,6 +531,7 @@ public final class OpenSsl {
             EXTRA_SUPPORTED_TLS_1_3_CIPHERS = EmptyArrays.EMPTY_STRINGS;
             EXTRA_SUPPORTED_TLS_1_3_CIPHERS_STRING = StringUtil.EMPTY_STRING;
             NAMED_GROUPS = DEFAULT_NAMED_GROUPS;
+            NAMED_GROUPS_SPEC = DEFAULT_NAMED_GROUPS;
             JAVAX_CERTIFICATE_CREATION_SUPPORTED = false;
         }
     }
@@ -559,22 +589,20 @@ public final class OpenSsl {
     }
 
     private static boolean doesSupportOcsp() {
-        boolean supportsOcsp = false;
-        if (isBoringSSL() || isAWSLC()) {
-            long sslCtx = -1;
-            try {
-                sslCtx = SSLContext.make(SSL.SSL_PROTOCOL_TLSV1_2, SSL.SSL_MODE_SERVER);
-                SSLContext.enableOcsp(sslCtx, false);
-                supportsOcsp = true;
-            } catch (Exception ignore) {
-                // ignore
-            } finally {
-                if (sslCtx != -1) {
-                    SSLContext.free(sslCtx);
-                }
+        long sslCtx = -1;
+        try {
+            sslCtx = SSLContext.make(SSL.SSL_PROTOCOL_TLSV1_2, SSL.SSL_MODE_SERVER);
+            SSLContext.enableOcsp(sslCtx, false);
+            return true;
+        } catch (Throwable ignore) {
+            // Also catch Errors (e.g. UnsatisfiedLinkError when the tcnative build lacks enableOcsp) so we do not
+            // fail the static initializer of OpenSsl just because OCSP is not supported.
+            return false;
+        } finally {
+            if (sslCtx != -1) {
+                SSLContext.free(sslCtx);
             }
         }
-        return supportsOcsp;
     }
     private static boolean doesSupportProtocol(int protocol, int opt) {
         if (opt == 0) {

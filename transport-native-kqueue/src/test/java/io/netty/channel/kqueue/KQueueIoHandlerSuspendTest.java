@@ -13,15 +13,24 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package io.netty.channel.nio;
+package io.netty.channel.kqueue;
 
-import io.netty.channel.AbstractIoHandlerEventCountTest;
 import io.netty.channel.IoHandlerFactory;
+import io.netty.channel.SelectStrategyFactory;
+import io.netty.testsuite.transport.AbstractIoHandlerSuspendTest;
+import org.junit.jupiter.api.BeforeAll;
 
-public class NioIoHandlerEventCountTest extends AbstractIoHandlerEventCountTest {
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+public class KQueueIoHandlerSuspendTest extends AbstractIoHandlerSuspendTest {
+
+    @BeforeAll
+    public static void loadJNI() {
+        assumeTrue(KQueue.isAvailable());
+    }
 
     @Override
-    protected IoHandlerFactory newIoHandlerFactory() {
-        return NioIoHandler.newFactory();
+    protected IoHandlerFactory newIoHandlerFactory(SelectStrategyFactory selectStrategyFactory) {
+        return KQueueIoHandler.newFactory(0, selectStrategyFactory);
     }
 }

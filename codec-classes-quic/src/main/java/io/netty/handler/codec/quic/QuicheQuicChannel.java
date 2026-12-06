@@ -33,6 +33,7 @@ import io.netty.channel.DefaultChannelPipeline;
 import io.netty.channel.EventLoop;
 import io.netty.channel.RecvByteBufAllocator;
 import io.netty.channel.socket.DatagramPacket;
+import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SniCompletionEvent;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.util.AttributeKey;
@@ -49,6 +50,7 @@ import org.jetbrains.annotations.Nullable;
 
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import java.io.File;
 import java.net.ConnectException;
 import java.net.InetSocketAddress;
@@ -77,6 +79,12 @@ import java.util.function.Function;
 final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(QuicheQuicChannel.class);
     private static final String QLOG_FILE_EXTENSION = ".qlog";
+    // If the next packet should be sent within this time we send it right away. Waiting for such short times is not
+    // worth a timer, and is also below what we can expect the timers of all transports to support.
+    private static final long PACING_GRANULARITY_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
+    // A send time that is this far in the future can only be the result of a clock mismatch, so we ignore it
+    // instead of stalling the connection.
+    private static final long MAX_PACING_DELAY_NANOS = TimeUnit.SECONDS.toNanos(1);
 
     enum StreamRecvResult {
         /**
@@ -133,6 +141,7 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
     private final Map.Entry<ChannelOption<?>, Object>[] streamOptionsArray;
     private final Map.Entry<AttributeKey<?>, Object>[] streamAttrsArray;
     private final TimeoutHandler timeoutHandler;
+    private final PacingHandler pacingHandler;
     private final QuicConnectionIdGenerator connectionIdAddressGenerator;
     private final QuicResetTokenGenerator resetTokenGenerator;
     private final Set<ByteBuffer> sourceConnectionIds = new HashSet<>();
@@ -151,6 +160,7 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
     private QuicConnectionCloseEvent connectionCloseEvent;
     private QuicConnectionStats statsAtClose;
     private boolean supportsDatagram;
+    private boolean pacing;
     private boolean recvDatagramPending;
     private boolean datagramReadable;
     private boolean recvStreamPending;
@@ -182,8 +192,16 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             AtomicLongFieldUpdater.newUpdater(QuicheQuicChannel.class, "bidiStreamsLeft");
     private volatile long bidiStreamsLeft;
 
+    // Whether the cached stream credits were refreshed from quiche at least once. Only updated
+    // and accessed from the event loop thread, so it needs no synchronization. Before the
+    // first refresh the caches are 0 even though the peer may have announced credits, so the
+    // fail-fast check in connectStream(...) must not fire yet; a rejected implicit open in
+    // that window is instead handled by rolling back the allocated stream id.
+    private boolean streamCreditsInitialized;
+
     private QuicheQuicChannel(Channel parent, boolean server, @Nullable ByteBuffer key, InetSocketAddress local,
-                              InetSocketAddress remote, boolean supportsDatagram, ChannelHandler streamHandler,
+                              InetSocketAddress remote, boolean supportsDatagram, boolean pacing,
+                              ChannelHandler streamHandler,
                               Map.Entry<ChannelOption<?>, Object>[] streamOptionsArray,
                               Map.Entry<AttributeKey<?>, Object>[] streamAttrsArray,
                               @Nullable Consumer<QuicheQuicChannel> freeTask,
@@ -202,6 +220,7 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         }
 
         this.supportsDatagram = supportsDatagram;
+        this.pacing = pacing;
         this.local = local;
         this.remote = remote;
 
@@ -209,6 +228,7 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         this.streamOptionsArray = streamOptionsArray;
         this.streamAttrsArray = streamAttrsArray;
         timeoutHandler = new TimeoutHandler();
+        pacingHandler = new PacingHandler();
         this.sslTaskExecutor = sslTaskExecutor == null ? ImmediateExecutor.INSTANCE : sslTaskExecutor;
     }
 
@@ -216,19 +236,19 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                                        ChannelHandler streamHandler,
                                        Map.Entry<ChannelOption<?>, Object>[] streamOptionsArray,
                                        Map.Entry<AttributeKey<?>, Object>[] streamAttrsArray) {
-        return new QuicheQuicChannel(parent, false, null, local, remote, false, streamHandler,
+        return new QuicheQuicChannel(parent, false, null, local, remote, false, false, streamHandler,
                 streamOptionsArray, streamAttrsArray, null, null, null, null);
     }
 
     static QuicheQuicChannel forServer(Channel parent, ByteBuffer key, InetSocketAddress local,
                                        InetSocketAddress remote,
-                                       boolean supportsDatagram, ChannelHandler streamHandler,
+                                       boolean supportsDatagram, boolean pacing, ChannelHandler streamHandler,
                                        Map.Entry<ChannelOption<?>, Object>[] streamOptionsArray,
                                        Map.Entry<AttributeKey<?>, Object>[] streamAttrsArray,
                                        Consumer<QuicheQuicChannel> freeTask, Executor sslTaskExecutor,
                                        QuicConnectionIdGenerator connectionIdAddressGenerator,
                                        QuicResetTokenGenerator resetTokenGenerator) {
-        return new QuicheQuicChannel(parent, true, key, local, remote, supportsDatagram,
+        return new QuicheQuicChannel(parent, true, key, local, remote, supportsDatagram, pacing,
                 streamHandler, streamOptionsArray, streamAttrsArray, freeTask,
                 sslTaskExecutor, connectionIdAddressGenerator, resetTokenGenerator);
     }
@@ -272,12 +292,44 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         switch (connection.engine().getHandshakeStatus()) {
             case NOT_HANDSHAKING:
             case FINISHED:
+                SSLHandshakeException rejection = rejectIfClientCertificateRequiredButMissing(connection.engine());
+                if (rejection != null) {
+                    handshakeCompletionNotified = true;
+                    pipeline().fireUserEventTriggered(new SslHandshakeCompletionEvent(rejection));
+                    // Terminate the connection with the "certificate_required" TLS alert (RFC 8446, Section 6.2)
+                    // mapped to a QUIC CRYPTO_ERROR (RFC 9000, Section 4.8): 0x100 + alert code.
+                    close(false, 0x100 + 116, Unpooled.EMPTY_BUFFER, newPromise());
+                    return;
+                }
                 handshakeCompletionNotified = true;
                 pipeline().fireUserEventTriggered(SslHandshakeCompletionEvent.SUCCESS);
                 break;
             default:
                 break;
         }
+    }
+
+    /**
+     * Defense in depth for https://github.com/netty/netty/security/advisories/GHSA-6xv6-9mgg-mfvc : a client
+     * certificate is not re-requested when a session is resumed (e.g. via a session ticket), so a session which
+     * was established without a client certificate under a more lenient {@link ClientAuth} configuration must
+     * never be allowed to satisfy {@link ClientAuth#REQUIRE} here, even if the underlying native library would
+     * otherwise consider the (abbreviated) handshake successful.
+     */
+    @Nullable
+    private static SSLHandshakeException rejectIfClientCertificateRequiredButMissing(QuicheQuicSslEngine engine) {
+        if (engine.getUseClientMode() || engine.ctx.clientAuth != ClientAuth.REQUIRE) {
+            return null;
+        }
+        try {
+            if (engine.getSession().getPeerCertificates().length > 0) {
+                return null;
+            }
+        } catch (SSLPeerUnverifiedException e) {
+            // Fall through, no client certificate was presented.
+        }
+        return new SSLHandshakeException(
+                "client did not present a certificate, but is required to under ClientAuth.REQUIRE");
     }
 
     @Override
@@ -330,7 +382,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
     void connectNow(Function<QuicChannel, ? extends QuicSslEngine> engineProvider, Executor sslTaskExecutor,
                     Consumer<QuicheQuicChannel> freeTask, long configAddr, int localConnIdLength,
-                    boolean supportsDatagram, ByteBuffer fromSockaddrMemory, ByteBuffer toSockaddrMemory)
+                    boolean supportsDatagram, boolean pacing, ByteBuffer fromSockaddrMemory,
+                    ByteBuffer toSockaddrMemory)
             throws Exception {
         assert this.connection == null;
         assert this.traceId == null;
@@ -407,6 +460,7 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                 }
             }
             this.supportsDatagram = supportsDatagram;
+            this.pacing = pacing;
             sourceConnectionIds.add(localConnectId);
         } finally {
             localIdBuffer.release();
@@ -598,6 +652,11 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         }
         state = ChannelState.CLOSED;
 
+        // We are closing, so we should not hold back anything anymore. This ensures what is left and the
+        // CONNECTION_CLOSE frame is sent right away.
+        pacing = false;
+        pacingHandler.cancel();
+
         QuicheQuicConnection conn = this.connection;
         if (conn == null || conn.isFreed()) {
             if (closeData != null) {
@@ -737,6 +796,12 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     } else if (res == Quiche.QUICHE_ERR_INVALID_STATE) {
                         throw new UnsupportedOperationException("Remote peer does not support Datagram extension");
                     } else if (res == Quiche.QUICHE_ERR_DONE) {
+                        if (pacingHandler.isScheduled()) {
+                            // The internal queue is full, but we are not allowed to send the next packet yet and
+                            // so can't make space again. Keep the remaining datagrams in the outbound buffer, we
+                            // will try again once the pacing timer fires.
+                            break;
+                        }
                         if (retry) {
                             // We already retried and it didn't work. Let's drop the datagrams on the floor.
                             for (;;) {
@@ -857,6 +922,12 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
     void streamClosed(long streamId) {
         streams.remove(streamId);
+    }
+
+    // Package-private for testing.
+    boolean hasStream(long streamId) {
+        assert eventLoop().inEventLoop();
+        return streams.containsKey(streamId);
     }
 
     boolean isStreamLocalCreated(long streamId) {
@@ -1269,31 +1340,19 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     // We are done, release the buffer and send what we did build up so far.
                     out.release();
 
-                    switch (size) {
-                        case 0:
-                            // Nothing more to write.
-                            break;
-                        case 1:
-                            // We can write a normal datagram packet.
-                            parent().write(new DatagramPacket(bufferList.get(0), sendToAddress));
-                            sendResult = SendResult.SOME;
-                            break;
-                        default:
-                            int segmentSize = segmentSize(bufferList);
-                            ByteBuf compositeBuffer = Unpooled.wrappedBuffer(bufferList.toArray(new ByteBuf[0]));
-                            // We had more than one buffer, create a segmented packet.
-                            parent().write(segmentedDatagramPacketAllocator.newPacket(
-                                    compositeBuffer, segmentSize, sendToAddress));
-                            sendResult = SendResult.SOME;
-                            break;
+                    if (size > 0) {
+                        writeSegments(bufferList, sendToAddress, segmentedDatagramPacketAllocator);
+                        sendResult = SendResult.SOME;
                     }
-                    bufferList.clear();
                     if (close) {
                         sendResult = SendResult.CLOSE;
                     }
                     return sendResult;
                 }
                 out.writerIndex(writerIndex + written);
+                // Check this before we might stop below, as otherwise the continueSendingListener would not respect
+                // the send time of the next packet.
+                boolean paced = schedulePacingIfNeeded(sendInfo);
 
                 int segmentSize = -1;
                 if (conn.isSendInfoChanged()) {
@@ -1352,10 +1411,36 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                 out.touch(bufferList);
                 // store for later, so we can make use of segments.
                 bufferList.add(out);
+
+                if (paced) {
+                    // The next packet should not be sent yet, so write what we have now and continue once the
+                    // pacing timer fires. All buffers in the list have the same destination, which is the remote
+                    // address of the packet we just added.
+                    writeSegments(bufferList, remote, segmentedDatagramPacketAllocator);
+                    return SendResult.SOME;
+                }
             }
         } finally {
             // NOOP
         }
+    }
+
+    /**
+     * Write all buffers in the list as one packet, using segments if there is more than one buffer, and clear the list.
+     */
+    private void writeSegments(List<ByteBuf> bufferList, InetSocketAddress sendToAddress,
+                               SegmentedDatagramPacketAllocator segmentedDatagramPacketAllocator) {
+        assert !bufferList.isEmpty();
+        if (bufferList.size() == 1) {
+            // We can write a normal datagram packet.
+            parent().write(new DatagramPacket(bufferList.get(0), sendToAddress));
+        } else {
+            int segmentSize = segmentSize(bufferList);
+            ByteBuf compositeBuffer = Unpooled.wrappedBuffer(bufferList.toArray(new ByteBuf[0]));
+            // We had more than one buffer, create a segmented packet.
+            parent().write(segmentedDatagramPacketAllocator.newPacket(compositeBuffer, segmentSize, sendToAddress));
+        }
+        bufferList.clear();
     }
 
     private static int segmentSize(List<ByteBuf> bufferList) {
@@ -1408,8 +1493,10 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             out.writerIndex(writerIndex + written);
             boolean stop = writePacket(new DatagramPacket(out, remote), maxDatagramSize, len);
             sendResult = SendResult.SOME;
-            if (stop) {
-                // Nothing left in the window, continue later
+            // Always check if we need to pace, even if we stop anyway, as otherwise the continueSendingListener
+            // would not respect the send time of the next packet.
+            if (schedulePacingIfNeeded(sendInfo) || stop) {
+                // Nothing left in the window or the next packet should not be sent yet, continue later
                 break;
             }
         }
@@ -1431,6 +1518,51 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
     private static boolean isSendWindowUsed(int maxDatagramSize, int len) {
         return len < maxDatagramSize;
+    }
+
+    /**
+     * Schedules the pacing timer if pacing is enabled and the next packet should not be sent yet, based on the send
+     * time that quiche returned in the given {@code quiche_send_info}.
+     *
+     * quiche computes the send time after the packet was accounted for by the congestion controller, so it is the
+     * earliest time at which the next packet should be sent. This means we can always write the packet that we just
+     * got, and only need to wait before calling {@code quiche_conn_send(...)} again.
+     *
+     * @return {@code true} if the pacing timer was scheduled and so no further packets should be sent for now.
+     */
+    private boolean schedulePacingIfNeeded(ByteBuffer sendInfo) {
+        if (!pacing) {
+            return false;
+        }
+        long atNanos = QuicheSendInfo.getAtNanos(sendInfo);
+        if (atNanos == 0) {
+            // quiche does not provide send times on this platform.
+            return false;
+        }
+        long delayNanos = pacingDelayNanos(atNanos, Quiche.send_time_now_nanos());
+        if (delayNanos == 0) {
+            return false;
+        }
+        pacingHandler.schedule(delayNanos);
+        return true;
+    }
+
+    /**
+     * Returns how long to wait, in nanoseconds, before the next packet should be sent, or {@code 0} if it can be
+     * sent right away.
+     *
+     * @param atNanos   the send time that quiche returned, or {@code 0} if there is none.
+     * @param nowNanos  the current time of the clock that quiche uses for send times, or {@code 0} if unknown.
+     */
+    static long pacingDelayNanos(long atNanos, long nowNanos) {
+        if (atNanos == 0 || nowNanos == 0) {
+            return 0;
+        }
+        long delayNanos = atNanos - nowNanos;
+        if (delayNanos <= PACING_GRANULARITY_NANOS || delayNanos > MAX_PACING_DELAY_NANOS) {
+            return 0;
+        }
+        return delayNanos;
     }
 
     private static int calculateSendBufferLength(long connAddr, int maxDatagramSize) {
@@ -1464,7 +1596,10 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             SendResult sendResult;
             SegmentedDatagramPacketAllocator segmentedDatagramPacketAllocator =
                     config.getSegmentedDatagramPacketAllocator();
-            if (segmentedDatagramPacketAllocator.maxNumSegments() > 0) {
+            if (pacingHandler.isScheduled()) {
+                // We were told to not send the next packet yet. Sending will continue once the pacing timer fires.
+                sendResult = SendResult.NONE;
+            } else if (segmentedDatagramPacketAllocator.maxNumSegments() > 0) {
                 sendResult = connectionSendSegments(conn, segmentedDatagramPacketAllocator);
             } else {
                 sendResult = connectionSendSimple(conn);
@@ -1512,6 +1647,13 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
     private final class QuicChannelUnsafe extends AbstractChannel.AbstractUnsafe {
 
+        /**
+         * Try to write what is still left in the outbound buffer, if anything.
+         */
+        void writePending() {
+            flush0();
+        }
+
         @Override
         protected void close(ChannelPromise promise, Throwable cause, ClosedChannelException closeCause) {
             final InetSocketAddress sendToAddress = remote;
@@ -1540,6 +1682,18 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             if (!promise.setUncancellable()) {
                 return;
             }
+            // Fail fast without consuming a stream id when all credits are used. Otherwise a
+            // failed createStream(...) permanently consumes the id: quiche rejects the implicit
+            // open by stream id position and never returns it, so once ids are allocated past
+            // the peer's limit every future createStream(...) fails with STREAM_LIMIT_ERROR,
+            // even after MAX_STREAMS restored the limit, while peerAllowedStreams(...) keeps
+            // reporting capacity. Only trusted once the caches were refreshed from quiche;
+            // before that they are 0 even though the peer may have announced credits, so we
+            // fall through to quiche and let the rollback below handle a rejection.
+            if (streamCreditsInitialized && peerAllowedStreams(type) <= 0) {
+                promise.setFailure(Quiche.convertToException(Quiche.QUICHE_ERR_STREAM_LIMIT));
+                return;
+            }
             long streamId = idGenerator.nextStreamId(type == QuicStreamType.BIDIRECTIONAL);
 
             try {
@@ -1548,6 +1702,13 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     throw Quiche.convertToException(res);
                 }
             } catch (Exception e) {
+                // quiche rejected the implicit open before creating any state for the stream,
+                // so the id can safely be given back and must be, to not permanently consume
+                // it (only done for STREAM_LIMIT as other errors might have left state behind).
+                if (e instanceof QuicException &&
+                        ((QuicException) e).error() == QuicTransportError.STREAM_LIMIT_ERROR) {
+                    idGenerator.rollbackStreamId(streamId, type == QuicStreamType.BIDIRECTIONAL);
+                }
                 promise.setFailure(e);
                 return;
             }
@@ -1750,12 +1911,22 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     Quiche.quiche_conn_is_in_early_data(connAddr)) {
                 long uniLeftOld = uniStreamsLeft;
                 long bidiLeftOld = bidiStreamsLeft;
-                // Only fetch new stream info when we used all our credits
-                if (uniLeftOld == 0 || bidiLeftOld == 0) {
+                // Only fetch new stream info when we used all our credits. Also cover negative
+                // values: MAX_STREAMS can raise the peer's limit while the cached credits are
+                // still non-zero (this refresh only triggers once a direction hit 0), so the
+                // cache may lag behind quiche's real credits. createStream(...) then keeps
+                // succeeding on quiche's real credits while the cached count is decremented
+                // past zero, after which a == 0 check would never match again and the cached
+                // credits would be frozen below zero forever. The fail-fast check in
+                // connectStream(...) makes crossing zero impossible, so covering negatives
+                // here is a safety net that also recovers an already-negative cached value
+                // on the next received packet.
+                if (uniLeftOld <= 0 || bidiLeftOld <= 0) {
                     long uniLeft = Quiche.quiche_conn_peer_streams_left_uni(connAddr);
                     long bidiLeft = Quiche.quiche_conn_peer_streams_left_bidi(connAddr);
                     uniStreamsLeft = uniLeft;
                     bidiStreamsLeft = bidiLeft;
+                    streamCreditsInitialized = true;
                     if (uniLeftOld != uniLeft || bidiLeftOld != bidiLeft) {
                         pipeline().fireUserEventTriggered(QuicStreamLimitChangedEvent.INSTANCE);
                     }
@@ -2110,6 +2281,46 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             if (timeoutFuture != null) {
                 timeoutFuture.cancel(false);
                 timeoutFuture = null;
+            }
+        }
+    }
+
+    /**
+     * Continues sending once the send time of the next packet, as computed by the congestion controller, is reached.
+     * While it is scheduled no packets are sent, see {@link #connectionSend(QuicheQuicConnection)}.
+     */
+    private final class PacingHandler implements Runnable {
+        private ScheduledFuture<?> pacingFuture;
+
+        @Override
+        public void run() {
+            pacingFuture = null;
+            if (freeIfClosed()) {
+                return;
+            }
+            if (connectionSend(connection) != SendResult.NONE) {
+                flushParent();
+            }
+            // Datagrams that did not fit into the internal queue while we had to wait are still in the outbound
+            // buffer, so try to write them again now that there is space.
+            ((QuicChannelUnsafe) unsafe()).writePending();
+            freeIfClosed();
+        }
+
+        boolean isScheduled() {
+            return pacingFuture != null;
+        }
+
+        void schedule(long delayNanos) {
+            // connectionSend(...) does not send anything while we are scheduled, so we can't be scheduled already.
+            assert pacingFuture == null;
+            pacingFuture = eventLoop().schedule(this, delayNanos, TimeUnit.NANOSECONDS);
+        }
+
+        void cancel() {
+            if (pacingFuture != null) {
+                pacingFuture.cancel(false);
+                pacingFuture = null;
             }
         }
     }
