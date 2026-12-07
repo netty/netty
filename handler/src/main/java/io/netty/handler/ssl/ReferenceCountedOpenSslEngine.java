@@ -294,19 +294,8 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
                             peerSupportedSignatureAlgorithms = EMPTY_STRINGS;
                         } else {
                             String[] algs = SSL.getSigAlgs(ssl);
-                            if (algs == null) {
-                                peerSupportedSignatureAlgorithms = EMPTY_STRINGS;
-                            } else {
-                                Set<String> algorithmList = new LinkedHashSet<>(algs.length);
-                                for (String alg: algs) {
-                                    String converted = SignatureAlgorithmConverter.toJavaName(alg);
-
-                                    if (converted != null) {
-                                        algorithmList.add(converted);
-                                    }
-                                }
-                                peerSupportedSignatureAlgorithms = algorithmList.toArray(EMPTY_STRINGS);
-                            }
+                            peerSupportedSignatureAlgorithms = algs == null ?
+                                    EMPTY_STRINGS : SignatureAlgorithmConverter.toJavaNames(algs);
                         }
                     }
                     return peerSupportedSignatureAlgorithms.clone();
@@ -483,7 +472,11 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
         return new SecretKeySpec(SSL.getMasterKey(ssl), "AES");
     }
 
-    synchronized boolean isSessionReused() {
+    /**
+     * Returns whether the completed handshake reused a TLS session.
+     * Returns false if this engine has been shut down.
+     */
+    public synchronized boolean isSessionReused() {
         if (destroyed) {
             return false;
         }
@@ -2341,7 +2334,10 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
             }
 
             String[] groups = OpenSslParametersUtil.getNamesGroups(sslParameters);
-            if (groups != null) {
+            // Skip the groups if they are unchanged, for example when the SSLParameters were obtained from
+            // getSSLParameters() to change something else. Setting them again would drop the key share
+            // configuration of the default groups (see OpenSsl.NAMED_GROUPS_SPEC).
+            if (groups != null && !Arrays.equals(groups, this.groups)) {
                 Set<String> groupsSet = new LinkedHashSet<String>(groups.length);
                 for (String group : groups) {
                     if (group == null || group.isEmpty()) {

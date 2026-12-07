@@ -623,6 +623,16 @@ public class HttpPostStandardRequestDecoder implements InterfaceHttpPostRequestD
      */
     @Override
     public void destroy() {
+        // A value that was still being received, or that failed to decode, is owned by the decoder and is not part of
+        // bodyListHttpData. Take it away from the factory, which may track it for cleanup, so that it is released
+        // exactly once, here.
+        Attribute partial = currentAttribute;
+        if (partial != null) {
+            currentAttribute = null;
+            factory.removeHttpDataFromClean(request, partial);
+            partial.release();
+        }
+
         // Release all data items, including those not yet pulled, only file based items
         cleanFiles();
         // Clean Memory based data

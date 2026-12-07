@@ -17,7 +17,10 @@ package io.netty.handler.ssl;
 
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
@@ -31,6 +34,7 @@ import io.netty.pkitesting.X509Bundle;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.internal.EmptyArrays;
+import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -60,7 +64,9 @@ import javax.net.ssl.SSLSession;
 import javax.net.ssl.X509ExtendedKeyManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class PkiTestingTlsTest {
 
@@ -338,6 +344,10 @@ public class PkiTestingTlsTest {
         return OpenSsl.isBoringSSL() && OpenSsl.isTlsv13Supported();
     }
 
+    static boolean isX25519MLKEM768Available() {
+        return OpenSslTest.supportsX25519MLKEM768() && OpenSsl.isTlsv13Supported();
+    }
+
     /**
      * A TLS connection using the X25519MLKEM768 hybrid classical-and-quantum-safe key exchange.
      * This protects the ephemeral TLS session key from harvest-now-decrypt-later attacks.
@@ -345,10 +355,12 @@ public class PkiTestingTlsTest {
      * The ephemeral session key is used for the symmetric encryption algorithm.
      * To make that quantum safe, we just need to double the bit-width, from AES-128 to AES-256.
      */
-    @EnabledIf("isBoringSSLAvailable")
+    @EnabledIf("isX25519MLKEM768Available")
     @ParameterizedTest
     @ValueSource(booleans = { true, false })
     void connectWithX25519MLKEM768(boolean configureViaParameter) throws Exception {
+        // SSLParameters.setNamedGroups only exists since Java 20.
+        assumeTrue(!configureViaParameter || PlatformDependent.javaVersion() >= 20);
         X509Bundle cert = new CertificateBuilder()
                 .algorithm(CertificateBuilder.Algorithm.ecp256)
                 .setIsCertificateAuthority(true)
@@ -377,7 +389,9 @@ public class PkiTestingTlsTest {
         final SslContext clientContext = clientBuilder
                 .build();
 
-        testTlsConnection(serverContext, clientContext, configureViaParameter ? groups.clone() : null);
+        SSLSession session = testTlsConnection(
+                serverContext, clientContext, configureViaParameter ? groups.clone() : null);
+        assertNamedGroup(session, "X25519MLKEM768");
     }
 
     /**
@@ -388,7 +402,7 @@ public class PkiTestingTlsTest {
      * This allows us to gradually introduce quantum safety into complex systems, without forcing all clients and
      * servers to upgrade at the same time.
      */
-    @EnabledIf("isBoringSSLAvailable")
+    @EnabledIf("isX25519MLKEM768Available")
     @ParameterizedTest
     @MethodSource("interoperabilityParams")
     void x25519MLKEM768Interoperability(boolean enabledOnClient, String[] protocols) throws Exception {
@@ -430,12 +444,137 @@ public class PkiTestingTlsTest {
             serverBuilder.option(OpenSslContextOption.GROUPS, interoperableGroups);
         }
 
-        testTlsConnection(serverBuilder.build(), clientBuilder.build(), null);
+        // The classical peer restricts the groups, so the first common one is used.
+        assertNamedGroup(testTlsConnection(serverBuilder.build(), clientBuilder.build(), null), "X25519");
     }
 
-    private void testTlsConnection(SslContext serverContext, SslContext clientContext, String[] groups)
+    /**
+     * A client with the default groups must not need a HelloRetryRequest (an extra round trip) to connect to a
+     * server that doesn't support X25519MLKEM768, so it has to send a classical key share as well. This must still be
+     * the case when the {@link SSLParameters} of the engine are read and set again to change something else.
+     */
+    @EnabledIf("isX25519MLKEM768Available")
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void defaultClientSendsClassicalKeyShare(boolean resetParameters) throws Exception {
+        assumeTrue(OpenSslTest.usesDefaultNamedGroups());
+        X509Bundle cert = new CertificateBuilder()
+                .algorithm(CertificateBuilder.Algorithm.ecp256)
+                .setIsCertificateAuthority(true)
+                .subject("CN=localhost")
+                .buildSelfSigned();
+
+        SslContext serverContext = SslContextBuilder.forServer(cert.toKeyManagerFactory())
+                .sslProvider(SslProvider.OPENSSL)
+                .protocols("TLSv1.3")
+                .option(OpenSslContextOption.GROUPS, new String[] { "x25519", "secp256r1" })
+                .build();
+        SslContext clientContext = SslContextBuilder.forClient()
+                .trustManager(cert.toTrustManagerFactory())
+                .sslProvider(SslProvider.OPENSSL)
+                .serverName(new SNIHostName("localhost"))
+                .protocols("TLSv1.3")
+                .build();
+        SslContext delegatingClientContext = clientContext;
+        if (resetParameters) {
+            delegatingClientContext = new DelegatingSslContext(clientContext) {
+                @Override
+                protected void initEngine(SSLEngine engine) {
+                    // For example to change the endpoint identification algorithm or SNI.
+                    engine.setSSLParameters(engine.getSSLParameters());
+                }
+            };
+        }
+
+        ClientHelloCounter counter = new ClientHelloCounter();
+        SSLSession session;
+        try {
+            session = testTlsConnection(serverContext, delegatingClientContext, null, null, counter);
+        } finally {
+            if (delegatingClientContext != clientContext) {
+                // DelegatingSslContext is not reference counted, so testTlsConnection can't release the client
+                // context.
+                ReferenceCountUtil.release(clientContext);
+            }
+        }
+        assertNamedGroup(session, "X25519");
+        assertEquals(1, counter.clientHellos, "number of ClientHello messages");
+    }
+
+    private static void assertNamedGroup(SSLSession session, String expected) {
+        assertThat(session).isInstanceOf(OpenSslSession.class);
+        assertThat(((OpenSslSession) session).getNamedGroup()).isEqualTo(expected);
+    }
+
+    /**
+     * Counts the TLS handshake records that start with a ClientHello.
+     */
+    private static final class ClientHelloCounter extends ChannelInboundHandlerAdapter {
+        private final ByteBuf cumulation = Unpooled.buffer();
+        int clientHellos;
+
+        @Override
+        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+            ByteBuf buf = (ByteBuf) msg;
+            cumulation.writeBytes(buf, buf.readerIndex(), buf.readableBytes());
+            while (cumulation.readableBytes() >= 6) {
+                int length = cumulation.getUnsignedShort(cumulation.readerIndex() + 3);
+                if (cumulation.readableBytes() < 5 + length) {
+                    break;
+                }
+                // Content type handshake (22), handshake type client_hello (1).
+                if (cumulation.getUnsignedByte(cumulation.readerIndex()) == 22 &&
+                        cumulation.getUnsignedByte(cumulation.readerIndex() + 5) == 1) {
+                    clientHellos++;
+                }
+                cumulation.skipBytes(5 + length);
+            }
+            cumulation.discardReadBytes();
+            ctx.fireChannelRead(msg);
+        }
+
+        @Override
+        public void handlerRemoved(ChannelHandlerContext ctx) {
+            cumulation.release();
+        }
+    }
+
+    /**
+     * With the default configuration, the hybrid X25519MLKEM768 key exchange is negotiated wherever the native library
+     * supports it.
+     */
+    @EnabledIf("isX25519MLKEM768Available")
+    @Test
+    void x25519MLKEM768NegotiatedByDefault() throws Exception {
+        assumeTrue(OpenSslTest.usesDefaultNamedGroups());
+        X509Bundle cert = new CertificateBuilder()
+                .algorithm(CertificateBuilder.Algorithm.ecp256)
+                .setIsCertificateAuthority(true)
+                .subject("CN=localhost")
+                .buildSelfSigned();
+
+        SslContext serverContext = SslContextBuilder.forServer(cert.toKeyManagerFactory())
+                .sslProvider(SslProvider.OPENSSL)
+                .protocols("TLSv1.3")
+                .build();
+        SslContext clientContext = SslContextBuilder.forClient()
+                .trustManager(cert.toTrustManagerFactory())
+                .sslProvider(SslProvider.OPENSSL)
+                .serverName(new SNIHostName("localhost"))
+                .protocols("TLSv1.3")
+                .build();
+
+        assertNamedGroup(testTlsConnection(serverContext, clientContext, null, null), "X25519MLKEM768");
+    }
+
+    private SSLSession testTlsConnection(SslContext serverContext, SslContext clientContext, String[] groups)
             throws Exception {
-        testTlsConnection(serverContext, clientContext, groups, null);
+        return testTlsConnection(serverContext, clientContext, groups, null);
+    }
+
+    private SSLSession testTlsConnection(SslContext serverContext, SslContext clientContext, String[] groups,
+                                         String[] clientSignatureSchemes) throws Exception {
+        return testTlsConnection(serverContext, clientContext, groups, clientSignatureSchemes, null);
     }
 
     /**
@@ -443,7 +582,8 @@ public class PkiTestingTlsTest {
      * @return the client's session.
      */
     private SSLSession testTlsConnection(SslContext serverContext, SslContext clientContext, String[] groups,
-                                         String[] clientSignatureSchemes) throws Exception {
+                                         String[] clientSignatureSchemes, ChannelHandler serverRawHandler)
+            throws Exception {
         MultiThreadIoEventLoopGroup group = new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory());
         LocalAddress serverAddress = new LocalAddress(getClass());
 
@@ -460,6 +600,9 @@ public class PkiTestingTlsTest {
                                 SSLParameters parameters = handler.engine().getSSLParameters();
                                 OpenSslParametersUtil.setNamesGroups(parameters, groups);
                                 handler.engine().setSSLParameters(parameters);
+                            }
+                            if (serverRawHandler != null) {
+                                ch.pipeline().addLast(serverRawHandler);
                             }
                             ch.pipeline().addLast(handler);
                         }
