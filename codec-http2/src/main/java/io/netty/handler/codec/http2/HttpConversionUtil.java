@@ -890,6 +890,7 @@ public final class HttpConversionUtil {
                 AsciiString translatedName = translations.get(name);
                 if (translatedName != null) {
                     if (translatedName.contentEqualsIgnoreCase(HttpHeaderNames.HOST)) {
+                        validateHostHasNoUserInfo(name, value);
                         hostHeaderFound = true;
                     }
                     output.add(translatedName, AsciiString.of(value));
@@ -913,6 +914,7 @@ public final class HttpConversionUtil {
                         }
                         cookies.append(value);
                     } else if (contentEqualsIgnoreCase(HttpHeaderNames.HOST, name)) {
+                        validateHostHasNoUserInfo(name, value);
                         // https://www.rfc-editor.org/rfc/rfc9113#section-8.3.1 requires that intermediaries
                         // translating to HTTP/1.x treat a literal 'host' header that conflicts with ':authority'
                         // as malformed, and RFC 9110 section 7.2 requires 'Host' be sent as a single field-value.
@@ -933,6 +935,22 @@ public final class HttpConversionUtil {
             }
             if (cookies != null) {
                 output.add(COOKIE, cookies.toString());
+            }
+        }
+
+        /**
+         * Both {@code :authority} and a literal {@code host} header become the HTTP/1.x {@code Host} header, whose
+         * value is {@code uri-host [ ":" port ]} and has no userinfo component for any scheme
+         * (<a href="https://www.rfc-editor.org/rfc/rfc9110#section-7.2">RFC 9110, 7.2</a>);
+         * <a href="https://www.rfc-editor.org/rfc/rfc9113#section-8.3.1">RFC 9113, 8.3.1</a> also forbids userinfo
+         * in {@code :authority}. Reject rather than forwarding a value such as
+         * {@code trusted.example@attacker.example} that downstream components may interpret differently.
+         * This is intentionally independent of {@code :scheme}, which is chosen by the peer.
+         */
+        private void validateHostHasNoUserInfo(CharSequence name, CharSequence value) throws Http2Exception {
+            if (indexOf(value, '@', 0) != -1) {
+                throw streamError(streamId, PROTOCOL_ERROR,
+                        "HTTP/2 '%s' header must not contain the userinfo subcomponent", name);
             }
         }
     }
