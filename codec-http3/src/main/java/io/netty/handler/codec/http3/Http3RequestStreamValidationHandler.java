@@ -25,6 +25,7 @@ import java.util.function.BooleanSupplier;
 import static io.netty.handler.codec.http.HttpMethod.HEAD;
 import static io.netty.handler.codec.http3.Http3FrameValidationUtils.frameTypeUnexpected;
 import static io.netty.handler.codec.http3.Http3RequestStreamValidationUtils.INVALID_FRAME_READ;
+import static io.netty.handler.codec.http3.Http3RequestStreamValidationUtils.headerUnexpected;
 import static io.netty.handler.codec.http3.Http3RequestStreamValidationUtils.sendStreamAbandonedIfRequired;
 import static io.netty.handler.codec.http3.Http3RequestStreamValidationUtils.validateClientWrite;
 import static io.netty.handler.codec.http3.Http3RequestStreamValidationUtils.validateDataFrameRead;
@@ -98,6 +99,10 @@ final class Http3RequestStreamValidationHandler extends Http3FrameTypeDuplexVali
 
         if (frame instanceof Http3HeadersFrame) {
             Http3HeadersFrame headersFrame = (Http3HeadersFrame) frame;
+            if (server && headersFrame.headers().status() != null) {
+                headerUnexpected(ctx, headersFrame, "response headers received on a request stream");
+                return;
+            }
             long maybeContentLength = validateHeaderFrameRead(headersFrame, ctx, decodeState);
             if (maybeContentLength >= 0) {
                 expectedLength = maybeContentLength;
