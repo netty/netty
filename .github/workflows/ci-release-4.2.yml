@@ -525,7 +525,10 @@ jobs:
 
       - name: Upload bundle to maven central
         working-directory: ./prepare-release-workspace/
-        run: bash ./.github/scripts/bundle_upload.sh ~/central-bundle.zip ${{ secrets.MAVEN_CENTRAL_USERNAME }} ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: bash ./.github/scripts/bundle_upload.sh ~/central-bundle.zip
 
       - name: Rollback release on failure
         working-directory: ./prepare-release-workspace/
