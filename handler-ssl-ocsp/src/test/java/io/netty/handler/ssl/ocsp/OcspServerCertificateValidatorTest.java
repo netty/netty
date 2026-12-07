@@ -52,6 +52,11 @@ import io.netty.pkitesting.X509Bundle;
 import io.netty.resolver.dns.DnsNameResolver;
 import io.netty.util.NetUtil;
 import io.netty.util.ReferenceCountUtil;
+import org.bouncycastle.asn1.DEROctetString;
+import org.bouncycastle.asn1.ocsp.OCSPObjectIdentifiers;
+import org.bouncycastle.asn1.ocsp.OCSPResponse;
+import org.bouncycastle.asn1.ocsp.OCSPResponseStatus;
+import org.bouncycastle.asn1.ocsp.ResponseBytes;
 import org.bouncycastle.asn1.x509.AccessDescription;
 import org.bouncycastle.asn1.x509.AuthorityInformationAccess;
 import org.bouncycastle.asn1.x509.GeneralName;
@@ -63,6 +68,7 @@ import org.bouncycastle.cert.ocsp.CertificateID;
 import org.bouncycastle.cert.ocsp.CertificateStatus;
 import org.bouncycastle.cert.ocsp.OCSPException;
 import org.bouncycastle.cert.ocsp.OCSPReq;
+import org.bouncycastle.cert.ocsp.OCSPResp;
 import org.bouncycastle.cert.ocsp.OCSPRespBuilder;
 import org.bouncycastle.cert.ocsp.RespID;
 import org.bouncycastle.cert.ocsp.RevokedStatus;
@@ -88,15 +94,20 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static io.netty.handler.ssl.ocsp.OcspServerCertificateValidator.createDefaultResolver;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OcspServerCertificateValidatorTest extends AbstractOcspTest {
+
+    // Same as the default of OcspServerCertificateValidator.
+    private static final long DEFAULT_QUERY_TIMEOUT_MILLIS = 10000;
 
     private static final String OID_AUTHORITY_INFORMATION_ACCESS = "1.3.6.1.5.5.7.1.1";
 
@@ -282,6 +293,27 @@ class OcspServerCertificateValidatorTest extends AbstractOcspTest {
     }
 
     /**
+     * An OCSP response with a well-formed outer {@code OCSPResp} envelope but a corrupt inner
+     * {@code BasicOCSPResponse} must fail the query right away instead of leaving the connection waiting for a
+     * verdict that is never delivered.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void corruptBasicResponseFailsQueryAndClosesChannel() throws Exception {
+        ResponseSpec responseSpec = ResponseSpec.corruptBasicResponse();
+        validateCertificate(responseSpec, outcome -> {
+            assertEquals(1, outcome.ocspRequests, "OCSP responder must be queried");
+            assertTrue(outcome.verdictReceived,
+                "The validator never reported the outcome of a corrupt OCSP response");
+            assertCorruptBasicResponseFailure(outcome.failure);
+            assertNull(outcome.status);
+            assertTrue(outcome.channelClosedFuture.awaitUninterruptibly(10, TimeUnit.SECONDS),
+                "Channel must be closed for a corrupt OCSP response");
+            assertEquals(0, outcome.bytesReceived);
+        });
+    }
+
+    /**
      * Like {@link #responseSignedByForgedIssuerSentByPeerIsRejected()}, but the response also includes the forged
      * issuer certificate, which is marked for OCSP signing. If the forged issuer were used as the issuer, it would be
      * seen as the issuing CA itself, and otherwise it must not be accepted as a delegated responder either, as the
@@ -304,6 +336,67 @@ class OcspServerCertificateValidatorTest extends AbstractOcspTest {
     }
 
     /**
+     * Same as {@link #corruptBasicResponseFailsQueryAndClosesChannel()} but the application decides what to do,
+     * so the channel stays open and it still has to be told about the failure and receive the bytes of the peer.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void corruptBasicResponseIsReportedWhenNotClosing() throws Exception {
+        validateCertificate(ResponseSpec.corruptBasicResponse(), false, outcome -> {
+            assertEquals(1, outcome.ocspRequests, "OCSP responder must be queried");
+            assertTrue(outcome.verdictReceived,
+                "The validator never reported the outcome of a corrupt OCSP response");
+            assertCorruptBasicResponseFailure(outcome.failure);
+            assertFalse(outcome.channelClosedFuture.isDone(), "Channel must not be closed");
+            assertEquals(SERVER_PAYLOAD_LENGTH, outcome.bytesReceived);
+        });
+    }
+
+    /**
+     * The failure must be the one of decoding the corrupt {@code BasicOCSPResponse}. Just checking for an
+     * {@link OCSPException} is not enough, as the failure of a query that timed out is one too and that would hide
+     * a regression of the fix until the timeout kicks in.
+     */
+    private static void assertCorruptBasicResponseFailure(Throwable failure) {
+        assertInstanceOf(OCSPException.class, failure);
+        assertThat(failure)
+                .hasMessageContaining("problem decoding object")
+                .hasMessageNotContaining("did not complete within");
+    }
+
+    /**
+     * A responder that accepts the request but never answers must not hold the connection back forever: the query
+     * is failed once the configured timeout elapsed.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void unansweredQueryIsFailedAfterQueryTimeout() throws Exception {
+        // Do not assert that the responder saw the request: the deadline starts with the handshake, so a long enough
+        // stall of the JVM makes the query time out before the request was sent, which is fine for this test.
+        validateCertificate(ResponseSpec.neverRespond(), true, 500, outcome -> {
+            assertTrue(outcome.verdictReceived, "The validator never reported the timed out OCSP query");
+            assertInstanceOf(OCSPException.class, outcome.failure);
+            assertThat(outcome.failure).hasMessageContaining("did not complete within 500ms");
+            assertNull(outcome.status);
+            assertTrue(outcome.channelClosedFuture.awaitUninterruptibly(10, TimeUnit.SECONDS),
+                "Channel must be closed when the OCSP query timed out");
+            assertEquals(0, outcome.bytesReceived);
+        });
+    }
+
+    @Test
+    void queryTimeoutMustBePositive() {
+        IoTransport ioTransport = createDefaultTransport();
+        DnsNameResolver resolver = createDefaultResolver(ioTransport);
+        try {
+            assertThrows(IllegalArgumentException.class, () -> new OcspServerCertificateValidator(
+                    true, false, ioTransport, resolver, 0));
+        } finally {
+            resolver.close();
+        }
+    }
+
+    /**
      * Performs a TLS handshake against a local server whose certificate status is served by a local OCSP
      * responder, using {@link OcspServerCertificateValidator} with {@code closeAndThrowIfNotValid} enabled,
      * and collects what the application was told.
@@ -316,6 +409,11 @@ class OcspServerCertificateValidatorTest extends AbstractOcspTest {
     }
 
     private void validateCertificate(ResponseSpec spec, boolean closeAndThrowIfNotValid,
+                                     Consumer<ValidationOutcome> assertions) throws Exception {
+        validateCertificate(spec, closeAndThrowIfNotValid, DEFAULT_QUERY_TIMEOUT_MILLIS, assertions);
+    }
+
+    private void validateCertificate(ResponseSpec spec, boolean closeAndThrowIfNotValid, long queryTimeoutMillis,
                                      Consumer<ValidationOutcome> assertions) throws Exception {
         final X509Bundle issuer = new CertificateBuilder()
                 .algorithm(CertificateBuilder.Algorithm.ecp256)
@@ -351,6 +449,9 @@ class OcspServerCertificateValidatorTest extends AbstractOcspTest {
                                 protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest msg)
                                         throws Exception {
                                     ocspRequests.incrementAndGet();
+                                    if (spec.neverRespond) {
+                                        return;
+                                    }
                                     OCSPReq request = new OCSPReq(ByteBufUtil.getBytes(msg.content()));
                                     CertificateID certificateId = request.getRequestList()[0].getCertID();
                                     FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
@@ -446,7 +547,8 @@ class OcspServerCertificateValidatorTest extends AbstractOcspTest {
                             ChannelPipeline pipeline = ch.pipeline();
                             pipeline.addLast(clientSslCtx.newHandler(ch.alloc(), "localhost", tlsPort));
                             pipeline.addLast(new OcspServerCertificateValidator(
-                                    closeAndThrowIfNotValid, false, ioTransport, dnsNameResolver, trustManager));
+                                    closeAndThrowIfNotValid, false, ioTransport, dnsNameResolver,
+                                    trustManager, queryTimeoutMillis));
                             pipeline.addLast(new ChannelInboundHandlerAdapter() {
                                 @Override
                                 public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
@@ -525,6 +627,14 @@ class OcspServerCertificateValidatorTest extends AbstractOcspTest {
      */
     private static byte[] ocspResponse(CertificateID certificateId, X509Bundle signer,
                                        ResponseSpec spec) throws Exception {
+        if (spec.corruptBasicResponse) {
+            // The outer OCSPResponse is valid and announces a BasicOCSPResponse, but the bytes of the latter are
+            // garbage. OCSPResp.getResponseObject() fails with an OCSPException for this.
+            ResponseBytes responseBytes = new ResponseBytes(OCSPObjectIdentifiers.id_pkix_ocsp_basic,
+                    new DEROctetString(new byte[] { 0x01, 0x02, 0x03, 0x04 }));
+            return new OCSPResp(new OCSPResponse(
+                    new OCSPResponseStatus(OCSPResponseStatus.SUCCESSFUL), responseBytes)).getEncoded();
+        }
         JcaX509CertificateHolder signerHolder = new JcaX509CertificateHolder(signer.getCertificate());
 
         long now = System.currentTimeMillis();
@@ -554,6 +664,23 @@ class OcspServerCertificateValidatorTest extends AbstractOcspTest {
         private final Long nextUpdateOffsetMillis;
         private boolean forgedIssuerOnWire;
         private boolean signerCertificateIncluded;
+        private final boolean corruptBasicResponse;
+        private final boolean neverRespond;
+
+        /**
+         * A {@link ResponseSpec} for a responder that accepts the request but never answers.
+         */
+        static ResponseSpec neverRespond() {
+            return new ResponseSpec(false, 0, null, false, true);
+        }
+
+        /**
+         * A {@link ResponseSpec} that serves a {@code SUCCESSFUL} response which carries a corrupt
+         * {@code BasicOCSPResponse}.
+         */
+        static ResponseSpec corruptBasicResponse() {
+            return new ResponseSpec(false, 0, null, true, false);
+        }
 
         /**
          * @param revoked                if {@code true} the certificate is reported as {@code REVOKED},
@@ -563,9 +690,16 @@ class OcspServerCertificateValidatorTest extends AbstractOcspTest {
          *                               the past, and {@code null} omits the OPTIONAL field entirely
          */
         ResponseSpec(boolean revoked, long thisUpdateAgeMillis, Long nextUpdateOffsetMillis) {
+            this(revoked, thisUpdateAgeMillis, nextUpdateOffsetMillis, false, false);
+        }
+
+        private ResponseSpec(boolean revoked, long thisUpdateAgeMillis, Long nextUpdateOffsetMillis,
+                             boolean corruptBasicResponse, boolean neverRespond) {
             this.revoked = revoked;
             this.thisUpdateAgeMillis = thisUpdateAgeMillis;
             this.nextUpdateOffsetMillis = nextUpdateOffsetMillis;
+            this.corruptBasicResponse = corruptBasicResponse;
+            this.neverRespond = neverRespond;
         }
 
         /**

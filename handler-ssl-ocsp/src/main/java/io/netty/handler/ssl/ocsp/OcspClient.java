@@ -18,6 +18,7 @@ package io.netty.handler.ssl.ocsp;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
@@ -81,6 +82,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.netty.handler.codec.http.HttpMethod.POST;
 import static io.netty.handler.codec.http.HttpVersion.HTTP_1_1;
@@ -121,6 +123,10 @@ final class OcspClient {
         eventLoop.execute(new Runnable() {
             @Override
             public void run() {
+                if (responsePromise.isDone()) {
+                    // The caller gave up already (for example because it timed out), so there is nothing to do.
+                    return;
+                }
                 try {
                     DigestCalculatorProvider digestCalculatorProvider = new JcaDigestCalculatorProviderBuilder()
                             .build();
@@ -167,27 +173,39 @@ final class OcspClient {
                             Unpooled.wrappedBuffer(builder.build().getEncoded()),
                             uri.getHost(), port, path, ioTransport, dnsNameResolver);
 
+                    // Once the outcome is known, no matter if it was decided by the response or by the caller giving
+                    // up, stop the remaining work: cancel the DNS resolution and close the connection to the
+                    // responder. Otherwise this would keep running (and may even send the request) after the fact.
+                    responsePromise.addListener(f -> ocspResponsePromise.cancel(false));
+
                     // Validate OCSP response
                     ocspResponsePromise.addListener((GenericFutureListener<Future<OCSPResp>>) future -> {
-                        // If Future was successful then we have received OCSP response
-                        // We will now validate it.
-                        if (future.isSuccess()) {
-                            final Object responseObject;
-                            try {
-                                responseObject = future.getNow().getResponseObject();
-                            } catch (OCSPException e) {
-                                responsePromise.setFailure(future.cause());
-                                return;
-                            }
-                            if (responseObject instanceof BasicOCSPResp) {
-                                validateResponse(x509Certificate, digestCalculatorProvider, responsePromise,
-                                        (BasicOCSPResp) responseObject, derNonce, issuer, validateResponseNonce);
+                        // Whatever happens in here, responsePromise must be completed. A failure that is thrown out
+                        // of a listener is only logged, which would leave responsePromise pending forever.
+                        try {
+                            // If Future was successful then we have received OCSP response
+                            // We will now validate it.
+                            if (future.isSuccess()) {
+                                final Object responseObject;
+                                try {
+                                    responseObject = future.getNow().getResponseObject();
+                                } catch (OCSPException e) {
+                                    // The future was successful so future.cause() is null, fail with the parse error.
+                                    responsePromise.tryFailure(e);
+                                    return;
+                                }
+                                if (responseObject instanceof BasicOCSPResp) {
+                                    validateResponse(x509Certificate, digestCalculatorProvider, responsePromise,
+                                            (BasicOCSPResp) responseObject, derNonce, issuer, validateResponseNonce);
+                                } else {
+                                    responsePromise.tryFailure(new OCSPException("Unsupported OCSP response type: "
+                                            + (responseObject == null ? null : responseObject.getClass())));
+                                }
                             } else {
-                                responsePromise.tryFailure(new OCSPException("Unsupported OCSP response type: "
-                                        + (responseObject == null ? null : responseObject.getClass())));
+                                responsePromise.tryFailure(future.cause());
                             }
-                        } else {
-                            responsePromise.tryFailure(future.cause());
+                        } catch (Throwable cause) {
+                            responsePromise.tryFailure(cause);
                         }
                     });
                 } catch (Exception ex) {
@@ -212,6 +230,7 @@ final class OcspClient {
                                            final String host, final int port, final String path,
                                            final IoTransport ioTransport, final DnsNameResolver dnsNameResolver) {
         final Promise<OCSPResp> responsePromise = eventLoop.newPromise();
+        final AtomicReference<Channel> channelRef = new AtomicReference<Channel>();
 
         try {
             final Bootstrap bootstrap = new Bootstrap()
@@ -220,18 +239,43 @@ final class OcspClient {
                     .channelFactory(ioTransport.socketChannel())
                     .attr(OcspServerCertificateValidator.OCSP_PIPELINE_ATTRIBUTE, Boolean.TRUE)
                     .handler(new Initializer(responsePromise, 10 * 1000));
-            dnsNameResolver.resolve(host).addListener((FutureListener<InetAddress>) future -> {
+            final Future<InetAddress> resolveFuture = dnsNameResolver.resolve(host);
+
+            // Whatever completes the promise (response, failure or cancellation), release what is still in use.
+            responsePromise.addListener(f -> {
+                resolveFuture.cancel(false);
+                Channel channel = channelRef.get();
+                if (channel != null) {
+                    channel.close();
+                }
+            });
+
+            resolveFuture.addListener((FutureListener<InetAddress>) future -> {
 
                 // If Future was successful then we have successfully resolved OCSP server address.
                 // If not, mark 'responsePromise' as failure.
                 if (future.isSuccess()) {
+                    if (responsePromise.isDone()) {
+                        // Nobody is interested in the result anymore, so don't even connect.
+                        ocspRequest.release();
+                        return;
+                    }
                     // Get the resolved InetAddress
                     InetAddress hostAddress = future.getNow();
                     final ChannelFuture channelFuture = bootstrap.connect(hostAddress, port);
+                    channelRef.set(channelFuture.channel());
+                    if (responsePromise.isDone()) {
+                        // Completed in the meantime, and the listener above might have missed the channel.
+                        channelFuture.channel().close();
+                    }
                     channelFuture.addListener(f -> {
                         // If Future was successful then connection to OCSP responder was successful.
                         // We will send a OCSP request now
                         if (f.isSuccess()) {
+                            if (responsePromise.isDone()) {
+                                ocspRequest.release();
+                                return;
+                            }
                             FullHttpRequest request = new DefaultFullHttpRequest(HTTP_1_1, POST, path,
                                     ocspRequest);
                             request.headers().add(HttpHeaderNames.HOST, host);
