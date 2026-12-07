@@ -98,6 +98,8 @@ final class Native {
     static final int NOTE_DISCONNECTED = noteDisconnected();
 
     static final int NOTE_RDHUP = NOTE_READCLOSED | NOTE_CONNRESET | NOTE_DISCONNECTED;
+    // The events that tell us the connection was reset or is gone. This is 0 on platforms without EVFILT_SOCK.
+    static final int NOTE_RESET_MASK = NOTE_CONNRESET | NOTE_DISCONNECTED;
 
     // Commonly used combinations of EV defines
     static final short EV_ADD_ENABLE = (short) (EV_ADD | EV_ENABLE);
