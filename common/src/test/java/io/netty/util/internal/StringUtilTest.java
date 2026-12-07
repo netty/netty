@@ -65,6 +65,13 @@ public class StringUtilTest {
     }
 
     @Test
+    public void testDecodeHexNibbleRejectsNonByteCharacters() {
+        assertEquals(-1, decodeHexNibble('\u0130'));
+        assertEquals(-1, decodeHexNibble('\uff21'));
+        assertEquals(-1, decodeHexNibble(Character.MAX_VALUE));
+    }
+
+    @Test
     public void testToHexStringPadded() {
         assertEquals("00", toHexStringPadded(new byte[]{0}));
         assertEquals("01", toHexStringPadded(new byte[]{1}));
