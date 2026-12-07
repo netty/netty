@@ -133,7 +133,7 @@ final class Http3RequestStreamValidationUtils {
         }
     }
 
-    private static void headerUnexpected(ChannelHandlerContext ctx, Http3RequestStreamFrame frame, String msg) {
+    static void headerUnexpected(ChannelHandlerContext ctx, Http3RequestStreamFrame frame, String msg) {
         // We should close the stream.
         // See https://quicwg.org/base-drafts/draft-ietf-quic-http.html#section-4.1.1
         ReferenceCountUtil.release(frame);
