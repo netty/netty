@@ -196,8 +196,8 @@ public final class HttpConversionUtil {
      */
     static FullHttpResponse toFullHttpResponse(long streamId, Http3Headers http3Headers, ByteBufAllocator alloc,
                                                       boolean validateHttpHeaders) throws Http3Exception {
-        ByteBuf content = alloc.buffer();
         HttpResponseStatus status = parseStatus(streamId, http3Headers.status());
+        ByteBuf content = alloc.buffer();
         // HTTP/3 does not define a way to carry the version or reason phrase that is included in an
         // HTTP/1.1 status line.
         FullHttpResponse msg = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, content,
@@ -241,13 +241,20 @@ public final class HttpConversionUtil {
      */
     static FullHttpRequest toFullHttpRequest(long streamId, Http3Headers http3Headers, ByteBufAllocator alloc,
                                                     boolean validateHttpHeaders) throws Http3Exception {
-        ByteBuf content = alloc.buffer();
         // HTTP/3 does not define a way to carry the version identifier that is included in the HTTP/1.1 request line.
         final CharSequence method = checkNotNull(http3Headers.method(),
                 "method header cannot be null in conversion to HTTP/1.x");
         final CharSequence path = extractPath(method, http3Headers);
-        FullHttpRequest msg = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.valueOf(method
-                        .toString()), path.toString(), content, validateHttpHeaders);
+        ByteBuf content = alloc.buffer();
+        FullHttpRequest msg;
+        try {
+            msg = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.valueOf(method.toString()),
+                    path.toString(), content, validateHttpHeaders);
+        } catch (Throwable t) {
+            content.release();
+            throw t;
+        }
+
         try {
             addHttp3ToHttpHeaders(streamId, http3Headers, msg, false);
         } catch (Http3Exception e) {
