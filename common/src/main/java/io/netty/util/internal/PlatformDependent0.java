@@ -362,6 +362,9 @@ final class PlatformDependent0 {
                         int version = javaVersion();
                         if (version >= 9) {
                             // Native Image substitutes this field with accessors; there is no field to read.
+                            // PlatformDependent.estimateMaxDirectMemory() uses RuntimeJvmArgs to look up
+                            // -XX:MaxDirectMemorySize and falls back to Runtime.maxMemory()
+                            // if no usable limit is found.
                             if (!JavaVersion.IN_NATIVE_IMAGE) {
                                 // Java 9/10 use lowercase names; later versions use uppercase names.
                                 String fieldName = version >= 11 ? "MAX_MEMORY" : "maxMemory";
