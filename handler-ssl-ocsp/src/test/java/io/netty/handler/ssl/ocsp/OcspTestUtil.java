@@ -37,6 +37,9 @@ import io.netty.handler.codec.http.HttpVersion;
 import io.netty.util.NetUtil;
 import org.bouncycastle.asn1.DEROctetString;
 import org.bouncycastle.asn1.ocsp.OCSPObjectIdentifiers;
+import org.bouncycastle.asn1.ocsp.OCSPResponse;
+import org.bouncycastle.asn1.ocsp.OCSPResponseStatus;
+import org.bouncycastle.asn1.ocsp.ResponseBytes;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.AccessDescription;
 import org.bouncycastle.asn1.x509.AuthorityInformationAccess;
@@ -52,6 +55,7 @@ import org.bouncycastle.cert.ocsp.BasicOCSPResp;
 import org.bouncycastle.cert.ocsp.BasicOCSPRespBuilder;
 import org.bouncycastle.cert.ocsp.CertificateStatus;
 import org.bouncycastle.cert.ocsp.OCSPReq;
+import org.bouncycastle.cert.ocsp.OCSPResp;
 import org.bouncycastle.cert.ocsp.OCSPRespBuilder;
 import org.bouncycastle.cert.ocsp.Req;
 import org.bouncycastle.cert.ocsp.RespID;
@@ -92,6 +96,21 @@ final class OcspTestUtil {
     }
 
     /**
+     * How the local OCSP responder answers.
+     */
+    enum ResponderMode {
+        /** A signed {@code good} response. */
+        NORMAL,
+        /**
+         * A {@code SUCCESSFUL} response with a well-formed outer {@code OCSPResponse} whose inner
+         * {@code BasicOCSPResponse} is garbage.
+         */
+        CORRUPT_BASIC_RESPONSE,
+        /** Accepts the request but never answers it. */
+        NEVER_RESPOND
+    }
+
+    /**
      * Like {@link #startOcspResponder(EventLoopGroup, CertAndKey)}, but the responses are signed with the key of
      * {@code signer}, which does not need to be the issuer of the requested certificate.
      *
@@ -101,6 +120,17 @@ final class OcspTestUtil {
     static Channel startOcspResponder(EventLoopGroup group, final CertAndKey signer,
                                       final boolean includeSignerCertificate,
                                       final Queue<OCSPReq> receivedRequests) throws InterruptedException {
+        return startOcspResponder(group, signer, includeSignerCertificate, receivedRequests, ResponderMode.NORMAL);
+    }
+
+    /**
+     * Like {@link #startOcspResponder(EventLoopGroup, CertAndKey, boolean, Queue)}, but with a configurable
+     * {@link ResponderMode}.
+     */
+    static Channel startOcspResponder(EventLoopGroup group, final CertAndKey signer,
+                                      final boolean includeSignerCertificate,
+                                      final Queue<OCSPReq> receivedRequests,
+                                      final ResponderMode mode) throws InterruptedException {
         return new ServerBootstrap()
                 .group(group)
                 .channel(NioServerSocketChannel.class)
@@ -108,7 +138,7 @@ final class OcspTestUtil {
                     @Override
                     protected void initChannel(SocketChannel ch) {
                         ch.pipeline().addLast(new HttpServerCodec(), new HttpObjectAggregator(64 * 1024),
-                                new LocalOcspResponder(signer, includeSignerCertificate, receivedRequests));
+                                new LocalOcspResponder(signer, includeSignerCertificate, receivedRequests, mode));
                     }
                 })
                 .bind(NetUtil.LOCALHOST4, 0)
@@ -176,11 +206,14 @@ final class OcspTestUtil {
         private final CertAndKey issuer;
         private final boolean includeSignerCertificate;
         private final Queue<OCSPReq> receivedRequests;
+        private final ResponderMode mode;
 
-        LocalOcspResponder(CertAndKey issuer, boolean includeSignerCertificate, Queue<OCSPReq> receivedRequests) {
+        LocalOcspResponder(CertAndKey issuer, boolean includeSignerCertificate, Queue<OCSPReq> receivedRequests,
+                           ResponderMode mode) {
             this.issuer = issuer;
             this.includeSignerCertificate = includeSignerCertificate;
             this.receivedRequests = receivedRequests;
+            this.mode = mode;
         }
 
         @Override
@@ -193,6 +226,23 @@ final class OcspTestUtil {
             OCSPReq ocspReq = new OCSPReq(requestBytes);
             if (receivedRequests != null) {
                 receivedRequests.add(ocspReq);
+            }
+            if (mode == ResponderMode.NEVER_RESPOND) {
+                return;
+            }
+            if (mode == ResponderMode.CORRUPT_BASIC_RESPONSE) {
+                // The outer OCSPResponse is valid and announces a BasicOCSPResponse, but the bytes of the latter
+                // are garbage. OCSPResp.getResponseObject() fails with an OCSPException for this.
+                ResponseBytes responseBytes = new ResponseBytes(OCSPObjectIdentifiers.id_pkix_ocsp_basic,
+                        new DEROctetString(new byte[] { 0x01, 0x02, 0x03, 0x04 }));
+                byte[] corrupt = new OCSPResp(new OCSPResponse(
+                        new OCSPResponseStatus(OCSPResponseStatus.SUCCESSFUL), responseBytes)).getEncoded();
+                FullHttpResponse corruptResponse = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
+                        HttpResponseStatus.OK, Unpooled.wrappedBuffer(corrupt));
+                corruptResponse.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/ocsp-response");
+                corruptResponse.headers().set(HttpHeaderNames.CONTENT_LENGTH, corrupt.length);
+                ctx.writeAndFlush(corruptResponse).addListener(ChannelFutureListener.CLOSE);
+                return;
             }
 
             X509CertificateHolder issuerHolder = new JcaX509CertificateHolder(issuer.certificate);

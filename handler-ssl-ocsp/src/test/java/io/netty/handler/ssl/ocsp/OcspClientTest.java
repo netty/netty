@@ -15,11 +15,21 @@
  */
 package io.netty.handler.ssl.ocsp;
 
+import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.socket.SocketChannel;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.codec.http.FullHttpRequest;
+import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.ssl.ocsp.OcspTestUtil.CertAndKey;
 import io.netty.resolver.dns.DnsNameResolver;
+import io.netty.util.NetUtil;
 import io.netty.util.concurrent.Promise;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
@@ -39,6 +49,7 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Date;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static io.netty.handler.ssl.ocsp.OcspServerCertificateValidator.createDefaultResolver;
@@ -48,6 +59,7 @@ import static io.netty.handler.ssl.ocsp.OcspTestUtil.startOcspResponder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OcspClientTest {
 
@@ -72,6 +84,71 @@ class OcspClientTest {
 
                     // 'null' means certificate is valid
                     assertNull(basicOCSPResp.getResponses()[0].getCertStatus());
+                } finally {
+                    resolver.close();
+                }
+            } finally {
+                server.close().sync();
+            }
+        } finally {
+            serverGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+    }
+
+    /**
+     * Once the promise handed to the query is completed (for example because the caller timed out), the connection
+     * to the responder must be closed instead of being kept around until the HTTP exchange times out on its own.
+     */
+    @Test
+    void completingThePromiseClosesTheConnectionToTheResponder() throws Exception {
+        CertAndKey caRoot = buildCertificate("CN=TrustedRootCA", true, null);
+
+        final CountDownLatch requestReceived = new CountDownLatch(1);
+        final CountDownLatch connectionClosed = new CountDownLatch(1);
+        EventLoopGroup serverGroup = new NioEventLoopGroup(1);
+        try {
+            // A responder that accepts the request but never answers it.
+            Channel server = new ServerBootstrap()
+                    .group(serverGroup)
+                    .channel(NioServerSocketChannel.class)
+                    .childHandler(new ChannelInitializer<SocketChannel>() {
+                        @Override
+                        protected void initChannel(SocketChannel ch) {
+                            ch.pipeline().addLast(new HttpServerCodec(), new HttpObjectAggregator(64 * 1024),
+                                    new SimpleChannelInboundHandler<FullHttpRequest>() {
+                                        @Override
+                                        protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest msg) {
+                                            requestReceived.countDown();
+                                        }
+
+                                        @Override
+                                        public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+                                            connectionClosed.countDown();
+                                            super.channelInactive(ctx);
+                                        }
+                                    });
+                        }
+                    })
+                    .bind(NetUtil.LOCALHOST4, 0)
+                    .sync().channel();
+            try {
+                CertAndKey serverCert = buildCertificate("CN=TargetServer", false, caRoot,
+                        ocspUrlExtension(server));
+
+                DnsNameResolver resolver = createDefaultResolver(IoTransport.DEFAULT);
+                try {
+                    Promise<BasicOCSPResp> promise = IoTransport.DEFAULT.eventLoop().newPromise();
+                    OcspClient.query(serverCert.certificate, caRoot.certificate, true,
+                            IoTransport.DEFAULT, resolver, promise);
+                    assertTrue(requestReceived.await(10, TimeUnit.SECONDS), "The responder was not queried");
+
+                    // Give up, like OcspServerCertificateValidator does when the query takes too long.
+                    assertTrue(promise.tryFailure(new OCSPException("gave up")));
+
+                    // The HTTP exchange has its own timeout of 10 seconds, so the connection being closed well
+                    // before that is the effect of the promise completing.
+                    assertTrue(connectionClosed.await(5, TimeUnit.SECONDS),
+                            "The connection to the responder must be closed when the promise is completed");
                 } finally {
                     resolver.close();
                 }
