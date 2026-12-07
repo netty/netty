@@ -464,7 +464,12 @@ public class MqttCodecTest {
                 MqttProperties.NO_PROPERTIES,
                 MqttProperties.NO_PROPERTIES);
 
-        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+        assertThrows(EncoderException.class, new Executable() {
+            @Override
+            public void execute() {
+                MqttEncoder.doEncode(ctx, message);
+            }
+        });
     }
 
     @Test
@@ -475,7 +480,12 @@ public class MqttCodecTest {
                 .payload(Unpooled.EMPTY_BUFFER)
                 .build();
 
-        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+        assertThrows(EncoderException.class, new Executable() {
+            @Override
+            public void execute() {
+                MqttEncoder.doEncode(ctx, message);
+            }
+        });
     }
 
     @Test
@@ -489,7 +499,12 @@ public class MqttCodecTest {
                 .addSubscription(MqttQoS.AT_LEAST_ONCE, topicFilter)
                 .build();
 
-        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+        assertThrows(EncoderException.class, new Executable() {
+            @Override
+            public void execute() {
+                MqttEncoder.doEncode(ctx, message);
+            }
+        });
     }
 
     @Test
@@ -517,7 +532,12 @@ public class MqttCodecTest {
                 .addTopicFilter(longString(65536))
                 .build();
 
-        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+        assertThrows(EncoderException.class, new Executable() {
+            @Override
+            public void execute() {
+                MqttEncoder.doEncode(ctx, message);
+            }
+        });
     }
 
     @Test
@@ -531,7 +551,12 @@ public class MqttCodecTest {
                 .properties(props)
                 .build();
 
-        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+        assertThrows(EncoderException.class, new Executable() {
+            @Override
+            public void execute() {
+                MqttEncoder.doEncode(ctx, message);
+            }
+        });
     }
 
     @Test
