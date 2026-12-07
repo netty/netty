@@ -816,7 +816,7 @@ public final class HttpConversionUtil {
             }
         }
 
-        void translateHeaders(Iterable<Entry<CharSequence, CharSequence>> inputHeaders) throws Http3Exception {
+        void translateHeaders(Http3Headers inputHeaders) throws Http3Exception {
             // lazily created as needed
             StringBuilder cookies = null;
             boolean hostHeaderFound = false;
@@ -828,6 +828,7 @@ public final class HttpConversionUtil {
                 AsciiString translatedName = translations.get(name);
                 if (translatedName != null) {
                     if (translatedName.contentEqualsIgnoreCase(HttpHeaderNames.HOST)) {
+                        validateHostHasNoUserInfo(name, value);
                         hostHeaderFound = true;
                         authorityFound = true;
                     }
@@ -853,6 +854,7 @@ public final class HttpConversionUtil {
                         }
                         cookies.append(value);
                     } else if (contentEqualsIgnoreCase(HttpHeaderNames.HOST, name)) {
+                        validateHostHasNoUserInfo(name, value);
                         // https://www.rfc-editor.org/rfc/rfc9114#section-4.3.1
                         // the request MUST contain either an :authority pseudo-header field or a Host header field.
                         // If both fields are present, they MUST contain the same value.
@@ -876,6 +878,24 @@ public final class HttpConversionUtil {
             }
             if (cookies != null) {
                 output.add(COOKIE, cookies.toString());
+            }
+        }
+
+        /**
+         * Both {@code :authority} and a literal {@code host} header become the HTTP/1.x {@code Host} header, whose
+         * value is {@code uri-host [ ":" port ]} and has no userinfo component for any scheme
+         * (<a href="https://www.rfc-editor.org/rfc/rfc9110#section-7.2">RFC 9110, 7.2</a>).
+         * <a href="https://www.rfc-editor.org/rfc/rfc9114#section-4.3.1">RFC 9114, 4.3.1</a> itself only forbids
+         * userinfo in {@code :authority} for {@code http} and {@code https} URIs; it is the {@code Host} grammar
+         * that extends the restriction to every scheme, including {@code CONNECT} requests, once translated to
+         * HTTP/1.x. Reject rather than forwarding a value such as
+         * {@code trusted.example@attacker.example} that downstream components may interpret differently.
+         * This is intentionally independent of {@code :scheme}, which is chosen by the peer.
+         */
+        private void validateHostHasNoUserInfo(CharSequence name, CharSequence value) throws Http3Exception {
+            if (indexOf(value, '@', 0) != -1) {
+                throw streamError(streamId, Http3ErrorCode.H3_MESSAGE_ERROR,
+                        "HTTP/3 '" + name + "' header must not contain the userinfo subcomponent", null);
             }
         }
     }
