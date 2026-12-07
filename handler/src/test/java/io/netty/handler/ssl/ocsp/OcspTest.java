@@ -40,14 +40,29 @@ import io.netty.handler.ssl.SslProvider;
 import io.netty.handler.ssl.util.CachedSelfSignedCertificate;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.handler.ssl.util.SelfSignedCertificate;
-import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cert.X509v3CertificateBuilder;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.operator.ContentSigner;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 
+import java.math.BigInteger;
 import java.net.SocketAddress;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import java.util.Date;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -353,8 +368,10 @@ public class OcspTest {
     private static void handshake(SslProvider sslProvider, CountDownLatch latch, ChannelHandler serverHandler,
             byte[] response, ChannelHandler clientHandler, OcspClientCallback callback) throws Exception {
 
-        SelfSignedCertificate ssc = CachedSelfSignedCertificate.getCachedCertificate();
-        SslContext serverSslContext = SslContextBuilder.forServer(ssc.certificate(), ssc.privateKey())
+        // OpenSSL 3.6+ only sends a stapled response for a certificate that is not self-signed.
+        X509Certificate[] chain = new X509Certificate[2];
+        PrivateKey key = newCaIssuedCertificate(chain);
+        SslContext serverSslContext = SslContextBuilder.forServer(key, chain)
                 .sslProvider(sslProvider)
                 .enableOcsp(true)
                 .build();
@@ -457,15 +474,50 @@ public class OcspTest {
         };
     }
 
-    private static byte[] newOcspResponse() {
-        // Assume we got the OCSP staple from somewhere. Using a bogus byte[]
-        // in the test because getting a true staple from the CA is quite involved.
-        // It requires HttpCodec and Bouncycastle and the test may be very unreliable
-        // because the OCSP responder servers are basically being DDoS'd by the
-        // Internet.
+    /**
+     * Creates a certificate for {@code localhost} that is issued by a freshly created CA, so it is not self-signed.
+     *
+     * @param chain an array of length two that is filled with the issued certificate and the CA certificate.
+     * @return the private key of the issued certificate.
+     */
+    private static PrivateKey newCaIssuedCertificate(X509Certificate[] chain) throws Exception {
+        KeyPairGenerator keyGen = KeyPairGenerator.getInstance("RSA");
+        keyGen.initialize(2048);
+        KeyPair caKeyPair = keyGen.generateKeyPair();
+        KeyPair keyPair = keyGen.generateKeyPair();
 
-        return "I am a bogus OCSP staple. OpenSSL does not care about the format of the byte[]!"
-                .getBytes(CharsetUtil.US_ASCII);
+        SecureRandom random = new SecureRandom();
+        Date notBefore = new Date(System.currentTimeMillis() - 24L * 60 * 60 * 1000);
+        Date notAfter = new Date(System.currentTimeMillis() + 24L * 60 * 60 * 1000);
+        X500Name caName = new X500Name("CN=OcspTestRoot");
+        X500Name name = new X500Name("CN=localhost");
+        ContentSigner signer = new JcaContentSignerBuilder("SHA256WithRSAEncryption").build(caKeyPair.getPrivate());
+        JcaX509CertificateConverter converter = new JcaX509CertificateConverter();
+
+        X509v3CertificateBuilder caBuilder = new JcaX509v3CertificateBuilder(
+                caName, new BigInteger(64, random), notBefore, notAfter, caName, caKeyPair.getPublic());
+        caBuilder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+        X509CertificateHolder caHolder = caBuilder.build(signer);
+
+        X509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
+                caName, new BigInteger(64, random), notBefore, notAfter, name, keyPair.getPublic());
+        X509CertificateHolder holder = builder.build(signer);
+
+        chain[0] = converter.getCertificate(holder);
+        chain[1] = converter.getCertificate(caHolder);
+        chain[0].verify(caKeyPair.getPublic());
+        return keyPair.getPrivate();
+    }
+
+    private static byte[] newOcspResponse() {
+        // Assume we got the OCSP staple from somewhere. Getting a true staple from the CA is quite involved.
+        // It requires HttpCodec and Bouncycastle and the test may be very unreliable because the OCSP responder
+        // servers are basically being DDoS'd by the Internet.
+        //
+        // OpenSSL 3.6+ parses the staple and silently drops it if it is not a DER encoded OCSPResponse, so we can
+        // not use arbitrary bytes here. Use the smallest valid one: an OCSPResponse with responseStatus
+        // "successful" (0) and no responseBytes. OpenSSL re-encodes it unchanged for the client.
+        return new byte[] { 0x30, 0x03, 0x0a, 0x01, 0x00 };
     }
 
     private interface OcspClientCallback {
