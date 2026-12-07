@@ -61,8 +61,6 @@ import static io.netty.util.internal.ObjectUtil.checkNotNull;
 abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChannel {
 
     private static final ChannelMetadata METADATA = new ChannelMetadata(false);
-    // The events that tell us the connection was reset or is gone. This is 0 on platforms without EVFILT_SOCK.
-    private static final int NOTE_RESET_MASK = Native.NOTE_CONNRESET | Native.NOTE_DISCONNECTED;
     /**
      * The future of the current connection attempt.  If not null, subsequent
      * connection attempts will fail.
@@ -231,7 +229,7 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
      * nothing else that would notice the reset, which would leave the channel (and its file descriptor) open forever.
      */
     private void watchForReset0() {
-        submit(KQueueIoOps.newOps(Native.EVFILT_SOCK, Native.EV_ADD, NOTE_RESET_MASK));
+        submit(KQueueIoOps.newOps(Native.EVFILT_SOCK, Native.EV_ADD, Native.NOTE_RESET_MASK));
     }
 
     private void submit(KQueueIoOps ops) {
@@ -465,7 +463,7 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
                 // Check READ before EOF to ensure all data is read before shutting down the input.
                 KQueueRecvByteAllocatorHandle allocHandle = recvBufAllocHandle();
                 readReady(allocHandle);
-            } else if (filter == Native.EVFILT_SOCK && (fflags & (Native.NOTE_RDHUP | NOTE_RESET_MASK)) != 0) {
+            } else if (filter == Native.EVFILT_SOCK && (fflags & (Native.NOTE_RDHUP | Native.NOTE_RESET_MASK)) != 0) {
                 readEOF(fflags);
                 return;
             }
@@ -561,7 +559,7 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
         }
 
         private void readEOF(int fflags) {
-            if (inputClosedSeenErrorOnRead && (fflags & NOTE_RESET_MASK) != 0) {
+            if (inputClosedSeenErrorOnRead && (fflags & Native.NOTE_RESET_MASK) != 0) {
                 // The input was already shut down (half-closed) and the connection was reset or disconnected
                 // afterwards. readReady(...) will bail out early in this state, so nothing else would ever notice and
                 // we would leak the Channel. Close it, which also removes the remaining filters.
@@ -589,7 +587,7 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
                 shutdownInput(true);
             }
 
-            if ((fflags & NOTE_RESET_MASK) != 0 && isOpen()) {
+            if ((fflags & Native.NOTE_RESET_MASK) != 0 && isOpen()) {
                 // The connection was reset or disconnected together with (or right after) the FIN, before we
                 // started to watch for it. The notification was delivered with this event and will not be sent again,
                 // so watching for it now would leak the Channel. Close it.
@@ -597,7 +595,8 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
                 return;
             }
 
-            if (NOTE_RESET_MASK != 0 && isOpen() && inputClosedSeenErrorOnRead && isAllowHalfClosure(config())) {
+            if (Native.NOTE_RESET_MASK != 0 && isOpen() && inputClosedSeenErrorOnRead &&
+                    isAllowHalfClosure(config())) {
                 // We are half-closed. Prevent continuously getting woken up for the remote peer closing its write
                 // side, but keep watching for a reset as otherwise we would never notice it.
                 watchForReset0();
