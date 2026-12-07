@@ -17,6 +17,8 @@ package io.netty.handler.ssl.ocsp;
 
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -29,7 +31,9 @@ import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
+import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.handler.ssl.ocsp.OcspTestUtil.CertAndKey;
+import io.netty.handler.ssl.ocsp.OcspTestUtil.ResponderMode;
 import io.netty.resolver.dns.DnsNameResolver;
 import io.netty.util.NetUtil;
 import io.netty.util.ReferenceCountUtil;
@@ -43,6 +47,7 @@ import org.bouncycastle.cert.ocsp.OCSPReq;
 import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
 
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.TrustManagerFactory;
@@ -59,18 +64,26 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.netty.handler.ssl.ocsp.OcspServerCertificateValidator.createDefaultResolver;
 import static io.netty.handler.ssl.ocsp.OcspTestUtil.buildCertificate;
 import static io.netty.handler.ssl.ocsp.OcspTestUtil.ocspUrlExtension;
 import static io.netty.handler.ssl.ocsp.OcspTestUtil.startOcspResponder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OcspServerCertificateValidatorTest {
+
+    // Same as the default of OcspServerCertificateValidator.
+    private static final long DEFAULT_QUERY_TIMEOUT_MILLIS = 10000;
 
     @Test
     void defaultResolverUsesSecondFactorDefences() {
@@ -90,7 +103,7 @@ class OcspServerCertificateValidatorTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void connectUsingHttpAndValidateCertificateUsingOcspTest() throws Exception {
-        Outcome outcome = validateCertificate(false, false, true);
+        Outcome outcome = validateCertificate(new Scenario());
 
         assertNull(outcome.failure.get());
         assertEquals(OcspResponse.Status.VALID, outcome.status.get());
@@ -109,7 +122,7 @@ class OcspServerCertificateValidatorTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void issuerIsNotFoundWithDefaultTrustManagerFailsClosed() throws Exception {
-        Outcome outcome = validateCertificate(false, false, false);
+        Outcome outcome = validateCertificate(new Scenario().defaultTrustManager());
 
         assertNotEquals(OcspResponse.Status.VALID, outcome.status.get());
         assertInstanceOf(CertificateException.class, outcome.failure.get());
@@ -127,7 +140,7 @@ class OcspServerCertificateValidatorTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void responseSignedByForgedIssuerSentByPeerIsRejected() throws Exception {
-        Outcome outcome = validateCertificate(true, false, true);
+        Outcome outcome = validateCertificate(new Scenario().forgedIssuerOnWire());
 
         assertNotEquals(OcspResponse.Status.VALID, outcome.status.get());
         assertEquals(1, outcome.ocspRequests.size(), "OCSP responder must be queried with the real issuer");
@@ -147,7 +160,7 @@ class OcspServerCertificateValidatorTest {
     @Test
     @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void responseSignedByForgedIssuerIncludedInResponseIsRejected() throws Exception {
-        Outcome outcome = validateCertificate(true, true, true);
+        Outcome outcome = validateCertificate(new Scenario().forgedIssuerOnWire().includeSignerCertificate());
 
         assertNotEquals(OcspResponse.Status.VALID, outcome.status.get());
         assertEquals(1, outcome.ocspRequests.size(), "OCSP responder must be queried with the real issuer");
@@ -158,27 +171,162 @@ class OcspServerCertificateValidatorTest {
         assertTrue(outcome.channelClosed, "Channel was not closed for a forged OCSP response");
     }
 
+    /**
+     * An OCSP response with a well-formed outer {@code OCSPResp} envelope but a corrupt inner
+     * {@code BasicOCSPResponse} must fail the query right away instead of leaving the connection waiting for a
+     * verdict that is never delivered.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void corruptBasicResponseFailsQueryAndClosesChannel() throws Exception {
+        Outcome outcome = validateCertificate(new Scenario().responderMode(ResponderMode.CORRUPT_BASIC_RESPONSE));
+
+        assertEquals(1, outcome.ocspRequests.size(), "OCSP responder must be queried");
+        assertCorruptBasicResponseFailure(outcome.failure.get());
+        assertNull(outcome.status.get());
+        assertTrue(outcome.channelClosed, "Channel must be closed for a corrupt OCSP response");
+        assertEquals(0, outcome.bytesReceived.get());
+    }
+
+    /**
+     * Same as {@link #corruptBasicResponseFailsQueryAndClosesChannel()} but the application decides what to do,
+     * so the channel stays open and it still has to be told about the failure and receive the bytes of the peer.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void corruptBasicResponseIsReportedWhenNotClosing() throws Exception {
+        Outcome outcome = validateCertificate(new Scenario().responderMode(ResponderMode.CORRUPT_BASIC_RESPONSE)
+                .closeAndThrowIfNotValid(false));
+
+        assertEquals(1, outcome.ocspRequests.size(), "OCSP responder must be queried");
+        assertCorruptBasicResponseFailure(outcome.failure.get());
+        assertNull(outcome.status.get());
+        assertFalse(outcome.channelClosed, "Channel must not be closed");
+        assertEquals(SERVER_PAYLOAD_LENGTH, outcome.bytesReceived.get());
+    }
+
+    /**
+     * The failure must be the one of decoding the corrupt {@code BasicOCSPResponse}. Just checking for an
+     * {@link OCSPException} is not enough, as the failure of a query that timed out is one too and that would hide
+     * a regression of the fix until the timeout kicks in.
+     */
+    private static void assertCorruptBasicResponseFailure(Throwable failure) {
+        assertInstanceOf(OCSPException.class, failure);
+        String message = failure.getMessage();
+        assertNotNull(message);
+        assertTrue(message.contains("problem decoding object"), message);
+        assertFalse(message.contains("did not complete within"), message);
+    }
+
+    /**
+     * A responder that accepts the request but never answers must not hold the connection back forever: the query
+     * is failed once the configured timeout elapsed.
+     */
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void unansweredQueryIsFailedAfterQueryTimeout() throws Exception {
+        // Do not assert that the responder saw the request: the deadline starts with the handshake, so a long enough
+        // stall of the JVM makes the query time out before the request was sent, which is fine for this test.
+        Outcome outcome = validateCertificate(new Scenario().responderMode(ResponderMode.NEVER_RESPOND)
+                .queryTimeoutMillis(500));
+
+        assertInstanceOf(OCSPException.class, outcome.failure.get());
+        assertTrue(outcome.failure.get().getMessage().contains("did not complete within 500ms"),
+                outcome.failure.get().getMessage());
+        assertNull(outcome.status.get());
+        assertTrue(outcome.channelClosed, "Channel must be closed when the OCSP query timed out");
+        assertEquals(0, outcome.bytesReceived.get());
+    }
+
+    @Test
+    void queryTimeoutMustBePositive() {
+        final IoTransport ioTransport = IoTransport.DEFAULT;
+        final DnsNameResolver resolver = createDefaultResolver(ioTransport);
+        try {
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() {
+                    new OcspServerCertificateValidator(true, false, ioTransport, resolver, 0);
+                }
+            });
+        } finally {
+            resolver.close();
+        }
+    }
+
+    private static final int SERVER_PAYLOAD_LENGTH = 16;
+
     private static final class Outcome {
         CertAndKey issuer;
         final AtomicReference<OcspResponse.Status> status = new AtomicReference<OcspResponse.Status>();
         final AtomicReference<Throwable> failure = new AtomicReference<Throwable>();
         final Queue<OCSPReq> ocspRequests = new ConcurrentLinkedQueue<OCSPReq>();
+        final AtomicInteger bytesReceived = new AtomicInteger();
+        final CountDownLatch payloadReceived = new CountDownLatch(1);
         volatile boolean channelClosed;
     }
 
     /**
-     * Performs a TLS handshake against a local server whose certificate status is served by a local OCSP responder,
-     * using {@link OcspServerCertificateValidator} with {@code closeAndThrowIfNotValid} enabled.
-     *
-     * @param forgedIssuerOnWire         the server sends a self-signed certificate, that did not issue its
-     *                                   certificate, in place of the real issuer, and the OCSP responses are signed
-     *                                   with the key of that certificate, like an attacker would.
-     * @param includeSignerCertificate   the OCSP responses include the certificate of the signer
-     * @param passTrustManager           pass the {@link X509TrustManager} that trusts the real issuer to the
-     *                                   validator instead of using the default trust manager of the JVM
+     * Describes how {@link #validateCertificate(Scenario)} sets up the server, the OCSP responder and the
+     * {@link OcspServerCertificateValidator}.
      */
-    private static Outcome validateCertificate(boolean forgedIssuerOnWire, boolean includeSignerCertificate,
-                                               boolean passTrustManager) throws Exception {
+    private static final class Scenario {
+        private boolean forgedIssuerOnWire;
+        private boolean includeSignerCertificate = true;
+        private boolean passTrustManager = true;
+        private boolean closeAndThrowIfNotValid = true;
+        private long queryTimeoutMillis = DEFAULT_QUERY_TIMEOUT_MILLIS;
+        private ResponderMode responderMode = ResponderMode.NORMAL;
+
+        /**
+         * The server sends a self-signed certificate, that did not issue its certificate, in place of the real
+         * issuer, and the OCSP responses are signed with the key of that certificate, like an attacker would.
+         * The responses do not include the certificate of the signer unless {@link #includeSignerCertificate()}.
+         */
+        Scenario forgedIssuerOnWire() {
+            forgedIssuerOnWire = true;
+            includeSignerCertificate = false;
+            return this;
+        }
+
+        /**
+         * The OCSP responses include the certificate of the signer.
+         */
+        Scenario includeSignerCertificate() {
+            includeSignerCertificate = true;
+            return this;
+        }
+
+        /**
+         * Use the default trust manager of the JVM in the validator, which does not trust the private CA of the test,
+         * instead of passing the {@link X509TrustManager} that trusts it.
+         */
+        Scenario defaultTrustManager() {
+            passTrustManager = false;
+            return this;
+        }
+
+        Scenario closeAndThrowIfNotValid(boolean closeAndThrowIfNotValid) {
+            this.closeAndThrowIfNotValid = closeAndThrowIfNotValid;
+            return this;
+        }
+
+        Scenario queryTimeoutMillis(long queryTimeoutMillis) {
+            this.queryTimeoutMillis = queryTimeoutMillis;
+            return this;
+        }
+
+        Scenario responderMode(ResponderMode responderMode) {
+            this.responderMode = responderMode;
+            return this;
+        }
+    }
+
+    /**
+     * Performs a TLS handshake against a local server whose certificate status is served by a local OCSP responder,
+     * using {@link OcspServerCertificateValidator} as described by the given {@link Scenario}.
+     */
+    private static Outcome validateCertificate(final Scenario scenario) throws Exception {
         final Outcome outcome = new Outcome();
         final CountDownLatch latch = new CountDownLatch(1);
         EventLoopGroup eventLoopGroup = new NioEventLoopGroup();
@@ -187,6 +335,7 @@ class OcspServerCertificateValidatorTest {
         Channel ocspResponder = null;
         Channel tlsServer = null;
         Channel client = null;
+        DnsNameResolver resolver = null;
 
         try {
             CertAndKey caRoot = buildCertificate("CN=TrustedRootCA", true, null);
@@ -198,7 +347,7 @@ class OcspServerCertificateValidatorTest {
             // a different subject it builds its own path to the real issuer, so the handshake succeeds and OCSP is
             // reached.
             CertAndKey forgedIssuer = null;
-            if (forgedIssuerOnWire) {
+            if (scenario.forgedIssuerOnWire) {
                 forgedIssuer = buildCertificate("CN=ForgedOcspIssuerCA", true, null,
                         new Extension(Extension.extendedKeyUsage, false,
                                 new DEROctetString(new ExtendedKeyUsage(KeyPurposeId.id_kp_OCSPSigning))));
@@ -207,7 +356,7 @@ class OcspServerCertificateValidatorTest {
             // Start a local OCSP responder so the test never leaves the loopback interface. In forged mode the
             // responses are signed with the key of the forged issuer.
             ocspResponder = startOcspResponder(eventLoopGroup, forgedIssuer != null ? forgedIssuer : caRoot,
-                    includeSignerCertificate, outcome.ocspRequests);
+                    scenario.includeSignerCertificate, outcome.ocspRequests, scenario.responderMode);
             CertAndKey serverCert = buildCertificate("CN=localhost", false, caRoot, ocspUrlExtension(ocspResponder));
 
             if (forgedIssuer != null) {
@@ -225,6 +374,19 @@ class OcspServerCertificateValidatorTest {
                         @Override
                         protected void initChannel(SocketChannel ch) {
                             ch.pipeline().addLast(serverSslCtx.newHandler(ch.alloc()));
+                            // Send something once the handshake is done, so we can tell if the validator holds back
+                            // (and drops) the bytes of the peer, or forwards them.
+                            ch.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                                @Override
+                                public void userEventTriggered(ChannelHandlerContext ctx, Object evt)
+                                        throws Exception {
+                                    if (evt instanceof SslHandshakeCompletionEvent &&
+                                            ((SslHandshakeCompletionEvent) evt).isSuccess()) {
+                                        ctx.writeAndFlush(Unpooled.wrappedBuffer(new byte[SERVER_PAYLOAD_LENGTH]));
+                                    }
+                                    super.userEventTriggered(ctx, evt);
+                                }
+                            });
                         }
                     })
                     .bind(NetUtil.LOCALHOST4, 0)
@@ -244,7 +406,18 @@ class OcspServerCertificateValidatorTest {
                     .trustManager(trustManagerFactory)
                     .build();
             final SslContext clientSslCtx = clientSslContext;
-            final boolean passTrustManagerToValidator = passTrustManager;
+
+            final OcspServerCertificateValidator validator;
+            if (scenario.closeAndThrowIfNotValid && scenario.queryTimeoutMillis == DEFAULT_QUERY_TIMEOUT_MILLIS) {
+                validator = scenario.passTrustManager ?
+                        new OcspServerCertificateValidator(false, IoTransport.DEFAULT, trustManager) :
+                        new OcspServerCertificateValidator(false);
+            } else {
+                resolver = createDefaultResolver(IoTransport.DEFAULT);
+                validator = new OcspServerCertificateValidator(scenario.closeAndThrowIfNotValid, false,
+                        IoTransport.DEFAULT, resolver, scenario.passTrustManager ? trustManager : null,
+                        scenario.queryTimeoutMillis);
+            }
 
             client = new Bootstrap()
                     .group(eventLoopGroup)
@@ -254,10 +427,17 @@ class OcspServerCertificateValidatorTest {
                         @Override
                         protected void initChannel(SocketChannel ch) {
                             ch.pipeline().addLast(clientSslCtx.newHandler(ch.alloc(), "localhost", tlsPort));
-                            ch.pipeline().addLast(passTrustManagerToValidator ?
-                                    new OcspServerCertificateValidator(false, IoTransport.DEFAULT, trustManager) :
-                                    new OcspServerCertificateValidator(false));
+                            ch.pipeline().addLast(validator);
                             ch.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                                @Override
+                                public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                                    if (msg instanceof ByteBuf) {
+                                        outcome.bytesReceived.addAndGet(((ByteBuf) msg).readableBytes());
+                                        outcome.payloadReceived.countDown();
+                                    }
+                                    ReferenceCountUtil.release(msg);
+                                }
+
                                 @Override
                                 public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
                                     if (evt instanceof OcspValidationEvent) {
@@ -282,13 +462,15 @@ class OcspServerCertificateValidatorTest {
             // Wait for maximum of 1 minute for Ocsp validation to happen
             assertTrue(latch.await(1, TimeUnit.MINUTES));
 
-            // A VALID response leaves the channel open, close it ourselves in that case.
-            if (outcome.status.get() == OcspResponse.Status.VALID) {
-                client.close();
+            if (scenario.closeAndThrowIfNotValid && outcome.status.get() != OcspResponse.Status.VALID) {
+                // The validator closes the channel.
+                assertTrue(client.closeFuture().await(10, TimeUnit.SECONDS), "Channel was not closed");
+                outcome.channelClosed = true;
+            } else {
+                // The validator leaves the channel open and forwards the bytes of the peer once it is done.
+                outcome.payloadReceived.await(10, TimeUnit.SECONDS);
+                outcome.channelClosed = client.closeFuture().isDone();
             }
-            // Wait for Channel to be closed
-            assertTrue(client.closeFuture().await(10, TimeUnit.SECONDS), "Channel was not closed");
-            outcome.channelClosed = true;
             return outcome;
         } finally {
             if (client != null) {
@@ -299,6 +481,9 @@ class OcspServerCertificateValidatorTest {
             }
             if (ocspResponder != null) {
                 ocspResponder.close().syncUninterruptibly();
+            }
+            if (resolver != null) {
+                resolver.close();
             }
             ReferenceCountUtil.release(clientSslContext);
             ReferenceCountUtil.release(serverSslContext);
