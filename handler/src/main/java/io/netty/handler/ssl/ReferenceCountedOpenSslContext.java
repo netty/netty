@@ -243,6 +243,7 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
         Integer maxCertificateList = null;
         Integer tmpDhKeyLength = null;
         String[] groups = OpenSsl.NAMED_GROUPS;
+        String[] groupsSpec = OpenSsl.NAMED_GROUPS_SPEC;
         if (ctxOptions != null) {
             for (Map.Entry<SslContextOption<?>, Object> ctxOpt : ctxOptions) {
                 SslContextOption<?> option = ctxOpt.getKey();
@@ -268,6 +269,7 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
                         groupsSet.add(GroupsConverter.toOpenSsl(group));
                     }
                     groups = groupsSet.toArray(EmptyArrays.EMPTY_STRINGS);
+                    groupsSpec = groups;
                 } else {
                     logger.debug("Skipping unsupported " + SslContextOption.class.getSimpleName()
                             + ": " + ctxOpt.getKey());
@@ -460,7 +462,7 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
             }
 
             // Set the curves / groups if anything is configured.
-            if (groups.length > 0 && !SSLContext.setCurvesList(ctx, groups)) {
+            if (groups.length > 0 && !SSLContext.setCurvesList(ctx, groupsSpec)) {
                 String msg = "failed to set curves / groups suite: " + Arrays.toString(groups);
                 int err = SSL.getLastErrorNumber();
                 if (err != 0) {

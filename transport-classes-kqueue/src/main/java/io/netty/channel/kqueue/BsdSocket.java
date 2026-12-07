@@ -181,15 +181,18 @@ final class BsdSocket extends Socket {
             iovDataLength = (int) size;
         }
 
+        int[] bytesWritten = iovDataLength == 0 ? null : new int[1];
         int result = connectx(intValue(),
                 UNSPECIFIED_SOURCE_INTERFACE, sourceIPv6, sourceAddress, sourceScopeId, sourcePort,
                 destinationIPv6, destinationAddress, destinationScopeId, destinationPort,
-                flags, iovAddress, iovCount, iovDataLength);
+                flags, iovAddress, iovCount, iovDataLength, bytesWritten);
         if (result == ERRNO_EINPROGRESS_NEGATIVE) {
             // This is normal for non-blocking sockets.
             // We'll know the connection has been established when the socket is selectable for writing.
-            // Tell the channel the data was written, so the outbound buffer can update its position.
-            return -iovDataLength;
+            // Tell the channel how much of the data was copied to the socket send buffer, so the outbound buffer
+            // can update its position. This might be less than iovDataLength if the send buffer could not hold
+            // all the data, the rest is written once the connection is established.
+            return bytesWritten == null ? 0 : -bytesWritten[0];
         }
         if (result < 0) {
             return ioResult("connectx", result);
@@ -225,6 +228,9 @@ final class BsdSocket extends Socket {
                                         long offset, long length) throws IOException;
 
     /**
+     * @param bytesWritten if not {@code null}, the first element is set to the number of bytes that were copied to
+     *                     the kernel-side socket buffer if the connect is in progress (negative {@code EINPROGRESS}
+     *                     is returned).
      * @return If successful, zero or positive number of bytes transferred, otherwise negative errno.
      */
     private static native int connectx(
@@ -235,7 +241,7 @@ final class BsdSocket extends Socket {
             boolean destinationIPv6, byte[] destinationAddress, int destinationScopeId, int destinationPort,
             // sae_associd_t associd is reserved
             int flags,
-            long iovAddress, int iovCount, int iovDataLength
+            long iovAddress, int iovCount, int iovDataLength, int[] bytesWritten
             // sae_connid_t *connid is reserved
     );
 
