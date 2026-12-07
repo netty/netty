@@ -56,6 +56,40 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class HttpConversionUtilTest {
 
     @Test
+    public void toFullHttpRequestReleasesContentWhenMethodIsMissing() {
+        UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.status("100");
+
+        assertThrows(NullPointerException.class, () ->
+                HttpConversionUtil.toFullHttpRequest(1, headers, allocator, true));
+        assertEquals(0, allocator.metric().usedHeapMemory());
+    }
+
+    @Test
+    public void toFullHttpRequestReleasesContentWhenRequestLineIsInvalid() {
+        UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.path("/bad path");
+
+        assertThrows(IllegalArgumentException.class, () ->
+                HttpConversionUtil.toFullHttpRequest(1, headers, allocator, true));
+        assertEquals(0, allocator.metric().usedHeapMemory());
+    }
+
+    @Test
+    public void toFullHttpResponseReleasesContentWhenStatusIsInvalid() {
+        UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.status("101");
+
+        assertThrows(Http3Exception.class, () ->
+                HttpConversionUtil.toFullHttpResponse(1, headers, allocator, true));
+        assertEquals(0, allocator.metric().usedHeapMemory());
+    }
+
+    @Test
     public void connectNoPath() throws Exception {
         String authority = "netty.io:80";
         Http3Headers headers = new DefaultHttp3Headers();
