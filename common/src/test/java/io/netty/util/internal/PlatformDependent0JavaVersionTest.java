@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES;
 @ResourceLock(SYSTEM_PROPERTIES)
 class PlatformDependent0JavaVersionTest {
     @ParameterizedTest
-    @CsvSource({ "24, 24", "not-a-version, 6", ", 6" })
+    @CsvSource({ "1.8, 8", "24, 24", "not-a-version, 6", ", 6" })
     void capturesNativeImageVersionDuringInitialization(String buildVersion, int expectedVersion) throws Exception {
         String imageCode = "org.graalvm.nativeimage.imagecode";
         String specVersion = "java.specification.version";

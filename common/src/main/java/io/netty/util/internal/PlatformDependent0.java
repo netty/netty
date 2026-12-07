@@ -1266,7 +1266,9 @@ final class PlatformDependent0 {
             // Native Image initializes this holder at build time, independently of PlatformDependent0.
             String version = System.getProperty("java.specification.version", "6");
             try {
-                return Math.max(6, Integer.parseInt(version));
+                // Java 8 uses "1.8" rather than "8" for the specification version.
+                String major = version.startsWith("1.") ? version.substring(2) : version;
+                return Math.max(6, Integer.parseInt(major));
             } catch (NumberFormatException e) {
                 return 6;
             }
