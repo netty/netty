@@ -1248,7 +1248,7 @@ final class PlatformDependent0 {
     }
 
     private static final class JavaVersion {
-        static final boolean IN_NATIVE_IMAGE = System.getProperty("org.graalvm.nativeimage.imagecode") != null;
+        static final boolean IN_NATIVE_IMAGE = getProperty("org.graalvm.nativeimage.imagecode") != null;
         static final int JAVA_VERSION = javaVersion0();
 
         private JavaVersion() {
@@ -1264,13 +1264,34 @@ final class PlatformDependent0 {
             }
 
             // Native Image initializes this holder at build time, independently of PlatformDependent0.
-            String version = System.getProperty("java.specification.version", "6");
+            String version = getProperty("java.specification.version");
+            if (version == null) {
+                return 6;
+            }
             try {
                 // Java 8 uses "1.8" rather than "8" for the specification version.
                 String major = version.startsWith("1.") ? version.substring(2) : version;
                 return Math.max(6, Integer.parseInt(major));
             } catch (NumberFormatException e) {
                 return 6;
+            }
+        }
+
+        private static String getProperty(final String key) {
+            // A Native Image executable has no Security Manager, but an older builder JVM can have one.
+            // Keep both reads independent of SystemPropertyUtil so its logger isn't initialized at build time.
+            try {
+                if (System.getSecurityManager() == null) {
+                    return System.getProperty(key);
+                }
+                return AccessController.doPrivileged(new PrivilegedAction<String>() {
+                    @Override
+                    public String run() {
+                        return System.getProperty(key);
+                    }
+                });
+            } catch (SecurityException ignored) {
+                return null;
             }
         }
     }
