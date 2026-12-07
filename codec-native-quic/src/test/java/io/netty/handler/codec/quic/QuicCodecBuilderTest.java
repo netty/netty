@@ -32,13 +32,18 @@ class QuicCodecBuilderTest {
         TestQuicCodecBuilder original = new TestQuicCodecBuilder();
         init(original);
         TestQuicCodecBuilder copy = new TestQuicCodecBuilder(original);
-        assertThat(copy).usingRecursiveComparison().isEqualTo(original);
+        assertThat(copy).usingRecursiveComparison()
+                .ignoringFields("sharedConfig", "sharedConfigSettings")
+                .isEqualTo(original);
     }
 
     private static void init(TestQuicCodecBuilder builder) throws IllegalAccessException {
         Field[] fields = builder.getClass().getSuperclass().getDeclaredFields();
         for (Field field : fields) {
-            modifyField(builder, field);
+            // not settings, but the cache of the config shared by the codecs built with the same settings
+            if (!field.getName().startsWith("sharedConfig")) {
+                modifyField(builder, field);
+            }
         }
     }
 
