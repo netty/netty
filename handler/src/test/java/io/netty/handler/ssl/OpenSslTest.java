@@ -32,6 +32,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 final class OpenSslTest {
 
     @Test
+    void renegotiationRequiresAvailableOpenSsl() {
+        assertThat(OpenSsl.isRenegotiationSupported()).isEqualTo(
+                OpenSsl.isAvailable() && !OpenSsl.isBoringSSL() && !OpenSsl.isAWSLC());
+    }
+
+    @Test
     void ocspSupportMatchesNativeLibrary() throws Exception {
         if (!OpenSsl.isAvailable()) {
             assertFalse(OpenSsl.isOcspSupported());
