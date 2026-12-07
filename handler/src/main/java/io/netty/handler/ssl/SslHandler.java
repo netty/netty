@@ -191,12 +191,48 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
      */
     private static final int STATE_FIRE_CHANNEL_READ = 1 << 8;
     private static final int STATE_UNWRAP_REENTRY = 1 << 9;
+    /**
+     * Set when more than {@link #controlOutputLimit(ChannelHandlerContext)} bytes of control output were pending when
+     * we checked, see {@link #isControlOutputExceeded(ChannelHandlerContext)}.
+     */
+    private static final int STATE_CONTROL_OUTPUT_SUSPECT = 1 << 10;
+    /**
+     * Set when we completed a read since {@link #STATE_CONTROL_OUTPUT_SUSPECT} was set, which means the transport had a
+     * chance to write what we flushed.
+     */
+    private static final int STATE_CONTROL_OUTPUT_SUSPECT_READ_COMPLETED = 1 << 11;
+    /**
+     * Set when we gave up as the peer does not consume the control output we wrote. We drop all input from then on.
+     */
+    private static final int STATE_CONTROL_OUTPUT_EXCEEDED = 1 << 12;
 
     /**
      * <a href="https://tools.ietf.org/html/rfc5246#section-6.2">2^14</a> which is the maximum sized plaintext chunk
      * allowed by the TLS RFC.
      */
     private static final int MAX_PLAINTEXT_LENGTH = 16 * 1024;
+
+    /**
+     * What we account for every pending write of control output in addition to its bytes, as the write itself (the
+     * buffer, the promise and its listener, the entry in the outbound buffer) is not free either.
+     */
+    private static final int PENDING_CONTROL_WRITE_OVERHEAD = 256;
+    /**
+     * The least we accept to be pending of the control output, no matter how low the write buffer high water mark of
+     * the {@link Channel} is, as a peer that reads what we write may still make us queue a few records before the
+     * transport writes them.
+     */
+    private static final int MIN_PENDING_CONTROL_LIMIT = 4 * MAX_PLAINTEXT_LENGTH;
+    /**
+     * The most we accept to be pending of the control output, no matter how high the write buffer high water mark of
+     * the {@link Channel} is.
+     */
+    private static final int MAX_PENDING_CONTROL_LIMIT = 4 * 1024 * 1024;
+    /**
+     * We never accept more than this multiple of the limit to be pending, even if the transport may not have had a
+     * chance to write it yet.
+     */
+    private static final int PENDING_CONTROL_HARD_LIMIT_FACTOR = 4;
 
     /**
      * The JDK {@link SSLEngine} wants at least {@code packetLength - 5 - 16} bytes to unwrap a record, as it subtracts
@@ -450,6 +486,20 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
     private final SslTasksRunner sslTaskRunner = new SslTasksRunner(false);
 
     private SslHandlerCoalescingBufferQueue pendingUnencryptedWrites;
+    /**
+     * The number of bytes (including {@link #PENDING_CONTROL_WRITE_OVERHEAD} per write) of the control output written
+     * by {@link #wrapNonAppData(ChannelHandlerContext, boolean)} after the handshake completed that the transport did
+     * not complete yet. A peer decides how much of it we produce, for example with a KeyUpdate(update_requested) which
+     * we must answer, so this is what we use to detect a peer that asks for it while not reading it. We close the
+     * connection if it is more than {@link #controlOutputLimit(ChannelHandlerContext)}, see
+     * {@link #isControlOutputExceeded(ChannelHandlerContext)}.
+     */
+    private long pendingControlBytes;
+    /**
+     * The number of writes of control output that completed, which tells us if the transport makes progress.
+     */
+    private long completedControlWrites;
+    private long completedControlWritesAtSuspect;
     private Promise<Channel> handshakePromise = new LazyChannelPromise();
     private final LazyChannelPromise sslClosePromise = new LazyChannelPromise();
 
@@ -1023,9 +1073,32 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
                 }
                 SSLEngineResult result = wrap(alloc, engine, Unpooled.EMPTY_BUFFER, out);
                 if (result.bytesProduced() > 0) {
+                    long pendingBytes = 0;
+                    // The peer decides how much of the output after the handshake we produce, for example by sending
+                    // KeyUpdate(update_requested) messages, and the application can't slow it down. We close the
+                    // connection if the peer does not consume it, see isControlOutputExceeded(...).
+                    if (handshakePromise.isDone()) {
+                        final int controlBytes = out.readableBytes();
+                        pendingBytes = controlBytes + PENDING_CONTROL_WRITE_OVERHEAD;
+                        if (out.capacity() > controlBytes) {
+                            // The buffer was allocated to have room for a whole record, but what the engine produced
+                            // for example for a KeyUpdate reply is tiny. Don't keep the rest of it allocated for as
+                            // long as the transport does not write it.
+                            ByteBuf compact = out.isDirect() ?
+                                    alloc.directBuffer(controlBytes, controlBytes) :
+                                    alloc.heapBuffer(controlBytes, controlBytes);
+                            compact.writeBytes(out);
+                            out.release();
+                            out = compact;
+                        }
+                        pendingControlBytes += pendingBytes;
+                    }
+                    final long accountedBytes = pendingBytes;
                     ctx.write(out).addListener(new ChannelFutureListener() {
                         @Override
                         public void operationComplete(ChannelFuture future) {
+                            pendingControlBytes -= accountedBytes;
+                            completedControlWrites++;
                             Throwable cause = future.cause();
                             if (cause != null) {
                                 setHandshakeFailureTransportFailure(ctx, cause);
@@ -1036,6 +1109,11 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
                         setState(STATE_NEEDS_FLUSH);
                     }
                     out = null;
+                    // The engine may answer many requests it got with a single record, so we can't wait until we are
+                    // done with the record to check if we produced too much.
+                    if (inUnwrap && pendingBytes > 0 && isControlOutputExceeded(ctx)) {
+                        throw newControlOutputExceededException();
+                    }
                 }
 
                 HandshakeStatus status = result.getHandshakeStatus();
@@ -1442,7 +1520,8 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
             }
 
             // Let's check if the handler was removed in the meantime and so pendingUnencryptedWrites is null.
-            if (pendingUnencryptedWrites != null) {
+            // We don't produce more output if the peer does not consume what we wrote, it would not read the alert.
+            if (pendingUnencryptedWrites != null && !isStateSet(STATE_CONTROL_OUTPUT_EXCEEDED)) {
                 // We need to flush one time as there may be an alert that we should send to the remote peer because
                 // of the SSLException reported here.
                 wrapAndFlush(ctx);
@@ -1462,6 +1541,15 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
         if (isStateSet(STATE_PROCESS_TASK)) {
             return;
         }
+        if (isStateSet(STATE_CONTROL_OUTPUT_EXCEEDED)) {
+            // We failed already, so there is nothing left to process.
+            in.skipBytes(in.readableBytes());
+            return;
+        }
+        if (in.isReadable() && isControlOutputExceeded(ctx)) {
+            in.skipBytes(in.readableBytes());
+            handleUnwrapThrowable(ctx, newControlOutputExceededException());
+        }
         if (jdkCompatibilityMode) {
             decodeJdkCompatible(ctx, in);
         } else {
@@ -1479,10 +1567,80 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
         discardSomeReadBytes();
 
         flushIfNeeded(ctx);
+        if (isStateSet(STATE_CONTROL_OUTPUT_SUSPECT)) {
+            if (pendingControlBytes <= controlOutputLimit(ctx)) {
+                clearState(STATE_CONTROL_OUTPUT_SUSPECT | STATE_CONTROL_OUTPUT_SUSPECT_READ_COMPLETED);
+            } else {
+                // The transport had a chance to write what we flushed now.
+                setState(STATE_CONTROL_OUTPUT_SUSPECT_READ_COMPLETED);
+            }
+        }
         readIfNeeded(ctx);
 
         clearState(STATE_FIRE_CHANNEL_READ);
         ctx.fireChannelReadComplete();
+    }
+
+    /**
+     * The number of bytes of control output we accept to be pending: The write buffer high water mark of the
+     * {@link Channel}, but not less than {@link #MIN_PENDING_CONTROL_LIMIT} and not more than
+     * {@link #MAX_PENDING_CONTROL_LIMIT}.
+     */
+    private static long controlOutputLimit(ChannelHandlerContext ctx) {
+        return Math.min(Math.max(ctx.channel().config().getWriteBufferHighWaterMark(), MIN_PENDING_CONTROL_LIMIT),
+                MAX_PENDING_CONTROL_LIMIT);
+    }
+
+    /**
+     * Returns {@code true} if the peer does not consume the control output we wrote after the handshake, and so we
+     * must not process more of its input: The peer decides how much of this output we produce, so we would queue an
+     * unbounded amount of it otherwise. Once this returns {@code true} it does so from then on.
+     * <p>
+     * The output is not consumed if more than {@link #controlOutputLimit(ChannelHandlerContext)} bytes of it are
+     * pending after we flushed. The transport may not complete the writes while we are reading though, for example
+     * if the flush is consolidated or the writes complete asynchronously, so we only give up if it did not complete
+     * any write since we noticed this and completed a read, or if the limit is exceeded by far.
+     */
+    private boolean isControlOutputExceeded(ChannelHandlerContext ctx) {
+        if (isStateSet(STATE_CONTROL_OUTPUT_EXCEEDED)) {
+            return true;
+        }
+        final long limit = controlOutputLimit(ctx);
+        if (pendingControlBytes <= limit) {
+            clearState(STATE_CONTROL_OUTPUT_SUSPECT | STATE_CONTROL_OUTPUT_SUSPECT_READ_COMPLETED);
+            return false;
+        }
+        // We only flush once we are done with reading, so what we wrote may not have been flushed yet, and the peer
+        // can't have consumed it.
+        if (isStateSet(STATE_NEEDS_FLUSH)) {
+            forceFlush(ctx);
+            if (pendingControlBytes <= limit) {
+                clearState(STATE_CONTROL_OUTPUT_SUSPECT | STATE_CONTROL_OUTPUT_SUSPECT_READ_COMPLETED);
+                return false;
+            }
+        }
+        if (pendingControlBytes <= limit * PENDING_CONTROL_HARD_LIMIT_FACTOR) {
+            if (!isStateSet(STATE_CONTROL_OUTPUT_SUSPECT)) {
+                setState(STATE_CONTROL_OUTPUT_SUSPECT);
+                completedControlWritesAtSuspect = completedControlWrites;
+                return false;
+            }
+            if (!isStateSet(STATE_CONTROL_OUTPUT_SUSPECT_READ_COMPLETED)) {
+                return false;
+            }
+            if (completedControlWrites != completedControlWritesAtSuspect) {
+                // The transport makes progress, give it another read.
+                clearState(STATE_CONTROL_OUTPUT_SUSPECT_READ_COMPLETED);
+                completedControlWritesAtSuspect = completedControlWrites;
+                return false;
+            }
+        }
+        setState(STATE_CONTROL_OUTPUT_EXCEEDED);
+        return true;
+    }
+
+    private static SSLException newControlOutputExceededException() {
+        return new SSLException("The peer does not consume the TLS control output we wrote, closing the connection");
     }
 
     private void readIfNeeded(ChannelHandlerContext ctx) {
@@ -1590,6 +1748,7 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
                     // If the wrap operation transitions the status to NOT_HANDSHAKING and there is no more data to
                     // unwrap then the next call to unwrap will not produce any data. We can avoid the potentially
                     // costly unwrap operation and break out of the loop.
+                    // This also checks if the peer consumes what we write, see isControlOutputExceeded(...).
                     if (wrapNonAppData(ctx, true) && length == 0) {
                         break;
                     }
