@@ -26,6 +26,7 @@ import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import static io.netty.handler.codec.http.DefaultHttpHeadersFactory.headersFactory;
 import static org.junit.jupiter.api.Assertions.*;
@@ -235,8 +236,14 @@ class HttpPostStandardRequestDecoderTest {
     @Test
     void testDestroyReleasesPartialAttributeAfterInvalidHexByte() {
         HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
-        HttpPostStandardRequestDecoder decoder = new HttpPostStandardRequestDecoder(httpDiskDataFactory(), request);
-        assertThrows(HttpPostRequestDecoder.ErrorDataDecoderException.class, () -> offer(decoder, "key=a%zz", true));
+        final HttpPostStandardRequestDecoder decoder =
+                new HttpPostStandardRequestDecoder(httpDiskDataFactory(), request);
+        assertThrows(HttpPostRequestDecoder.ErrorDataDecoderException.class, new Executable() {
+            @Override
+            public void execute() {
+                offer(decoder, "key=a%zz", true);
+            }
+        });
 
         InterfaceHttpData partial = decoder.currentPartialHttpData();
         assertNotNull(partial);
@@ -248,10 +255,14 @@ class HttpPostStandardRequestDecoderTest {
     @Test
     void testDestroyReleasesPartialAttributeAfterTooManyFields() {
         HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
-        HttpPostStandardRequestDecoder decoder = new HttpPostStandardRequestDecoder(httpDiskDataFactory(), request,
-                CharsetUtil.UTF_8, 1, HttpPostRequestDecoder.DEFAULT_MAX_BUFFERED_BYTES);
-        assertThrows(HttpPostRequestDecoder.TooManyFormFieldsException.class,
-                () -> offer(decoder, "a=1&b=2", true));
+        final HttpPostStandardRequestDecoder decoder = new HttpPostStandardRequestDecoder(httpDiskDataFactory(),
+                request, CharsetUtil.UTF_8, 1, HttpPostRequestDecoder.DEFAULT_MAX_BUFFERED_BYTES);
+        assertThrows(HttpPostRequestDecoder.TooManyFormFieldsException.class, new Executable() {
+            @Override
+            public void execute() {
+                offer(decoder, "a=1&b=2", true);
+            }
+        });
 
         InterfaceHttpData partial = decoder.currentPartialHttpData();
         assertNotNull(partial);
