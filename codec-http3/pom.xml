@@ -130,8 +130,8 @@
       <artifactId>netty-codec-native-quic</artifactId>
       <version>${project.version}</version>
       <classifier>${netty.quic.classifier}</classifier>
-      <scope>runtime</scope>
-      <optional>true</optional>
+      <!-- Local tests need the host native library. Published runtime dependencies come from native-dependencies. -->
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

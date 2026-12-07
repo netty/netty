@@ -137,10 +137,17 @@ static void io_uring_unmap_rings(struct io_uring_sq *sq, struct io_uring_cq *cq)
 
 static int io_uring_mmap(int fd, struct io_uring_params *p, struct io_uring_sq *sq, struct io_uring_cq *cq) {
     size_t size;
+    size_t cqe_size = sizeof(struct io_uring_cqe);
     int ret;
 
+    // When IORING_SETUP_CQE32 is used every CQE is 32 bytes and so twice as large as struct io_uring_cqe.
+    // This matches what the kernel (rings_size(...)) and liburing (io_uring_mmap(...)) do.
+    if ((p->flags & IORING_SETUP_CQE32) != 0) {
+        cqe_size += sizeof(struct io_uring_cqe);
+    }
+
     sq->ring_sz = p->sq_off.array + p->sq_entries * sizeof(unsigned);
-    cq->ring_sz = p->cq_off.cqes + p->cq_entries * sizeof(struct io_uring_cqe);
+    cq->ring_sz = p->cq_off.cqes + p->cq_entries * cqe_size;
 
     if ((p->features & IORING_FEAT_SINGLE_MMAP) != 0) {
         if (cq->ring_sz > sq->ring_sz) {
