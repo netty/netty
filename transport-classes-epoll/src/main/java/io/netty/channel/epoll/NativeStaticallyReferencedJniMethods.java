@@ -35,6 +35,8 @@ final class NativeStaticallyReferencedJniMethods {
     static native int epollrdhup();
     static native int epollet();
     static native int epollerr();
+    static native int msgTrunc();
+    static native int msgCtrunc();
     static native int tcpMd5SigMaxKeyLen();
     static native boolean isSupportingSendmmsg();
     static native boolean isSupportingRecvmmsg();

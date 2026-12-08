@@ -736,7 +736,12 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             }
             byteBuf.writerIndex(bytesReceived);
             InetSocketAddress local = localAddress();
-            DatagramPacket packet = msg.newDatagramPacket(byteBuf, local);
+            DatagramPacket packet = msg.newDatagramPacket(byteBuf, local, config().isUdpGro());
+            if (packet == null) {
+                // The received data had to be dropped as it was truncated, see newDatagramPacket(...).
+                allocHandle.lastBytesRead(Math.max(1, bytesReceived));
+                return true;
+            }
             if (!(packet instanceof io.netty.channel.unix.SegmentedDatagramPacket)) {
                 processPacket(pipeline(), allocHandle, bytesReceived, packet);
             } else {
@@ -779,6 +784,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             }
 
             InetSocketAddress local = localAddress();
+            boolean udpGro = config().isUdpGro();
 
             // Set the writerIndex too the maximum number of bytes we might have read.
             int bytesReceived = received * datagramSize;
@@ -786,7 +792,12 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
 
             if (received == 1) {
                 // Single packet fast-path
-                DatagramPacket packet = packets[0].newDatagramPacket(byteBuf, local);
+                DatagramPacket packet = packets[0].newDatagramPacket(byteBuf, local, udpGro);
+                if (packet == null) {
+                    // The received data had to be dropped as it was truncated, see newDatagramPacket(...).
+                    allocHandle.lastBytesRead(datagramSize);
+                    return true;
+                }
                 if (!(packet instanceof io.netty.channel.unix.SegmentedDatagramPacket)) {
                     processPacket(pipeline(), allocHandle, datagramSize, packet);
                     return true;
@@ -799,12 +810,14 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             // in a channelRead(...) method and so may re-use the NativeDatagramPacketArray again.
             datagramPackets = RecyclableArrayList.newInstance();
             for (int i = 0; i < received; i++) {
-                DatagramPacket packet = packets[i].newDatagramPacket(byteBuf, local);
+                DatagramPacket packet = packets[i].newDatagramPacket(byteBuf, local, udpGro);
 
                 // We need to skip the maximum datagram size to ensure we have the readerIndex in the right position
                 // for the next one.
                 byteBuf.skipBytes(datagramSize);
-                addDatagramPacketToOut(packet, datagramPackets);
+                if (packet != null) {
+                    addDatagramPacketToOut(packet, datagramPackets);
+                }
             }
             // Ass we did use readRetainedSlice(...) before we should now release the byteBuf and null it out.
             byteBuf.release();
