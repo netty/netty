@@ -33,12 +33,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -124,6 +129,91 @@ public class EpollDatagramUnicastTest extends DatagramUnicastInetTest {
     public void testSendAndReceiveSegmentedDatagramPacketWithScatteringRead(Bootstrap sb, Bootstrap cb)
             throws Throwable {
         testSegmentedDatagramPacket(sb, cb, false, true, true);
+    }
+
+    @Test
+    public void testReceiveTruncatedSegmentedDatagramPacket(TestInfo testInfo) throws Throwable {
+        run(testInfo, (bootstrap, bootstrap2) -> testReceiveTruncatedSegmentedDatagramPacket(
+                bootstrap, bootstrap2, false));
+    }
+
+    @Test
+    public void testReceiveTruncatedSegmentedDatagramPacketWithScatteringRead(TestInfo testInfo) throws Throwable {
+        run(testInfo, (bootstrap, bootstrap2) -> testReceiveTruncatedSegmentedDatagramPacket(
+                bootstrap, bootstrap2, true));
+    }
+
+    private void testReceiveTruncatedSegmentedDatagramPacket(Bootstrap sb, Bootstrap cb, boolean scatteringRead)
+            throws Throwable {
+        if (!(cb.group() instanceof IoEventLoopGroup &&
+                ((IoEventLoopGroup) cb.group()).isIoType(EpollIoHandler.class)) ||
+                !(sb.group() instanceof IoEventLoopGroup &&
+                        ((IoEventLoopGroup) sb.group()).isIoType(EpollIoHandler.class))) {
+            // Only supported for the native epoll transport.
+            return;
+        }
+        assumeTrue(EpollDatagramChannel.isSegmentedDatagramPacketSupported());
+        Channel sc = null;
+        Channel cc = null;
+
+        try {
+            cb.handler(new SimpleChannelInboundHandler<Object>() {
+                @Override
+                public void channelRead0(ChannelHandlerContext ctx, Object msgs) {
+                    // Nothing will be sent.
+                }
+            });
+
+            cc = cb.bind(newSocketAddress()).sync().channel();
+
+            final int numBuffers = 16;
+            final int segmentSize = 512;
+            final int completeSegments = 4;
+            // The receive buffer is too small for the whole UDP_GRO batch and ends in the middle of a segment, so the
+            // kernel truncates the data.
+            final int receiveBufferSize = completeSegments * segmentSize + 100;
+            final BlockingQueue<Integer> received = new LinkedBlockingQueue<>();
+            final CountDownLatch readCompleteLatch = new CountDownLatch(1);
+
+            sb.option(EpollChannelOption.UDP_GRO, true);
+            if (scatteringRead) {
+                // Room for two batches, so the batch is read with recvmmsg instead of recvmsg.
+                sb.option(EpollChannelOption.MAX_DATAGRAM_PAYLOAD_SIZE, receiveBufferSize);
+                sb.option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(2 * receiveBufferSize));
+            } else {
+                sb.option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(receiveBufferSize));
+            }
+            sc = sb.handler(new SimpleChannelInboundHandler<DatagramPacket>() {
+                @Override
+                public void channelRead0(ChannelHandlerContext ctx, DatagramPacket packet) {
+                    received.add(packet.content().readableBytes());
+                }
+
+                @Override
+                public void channelReadComplete(ChannelHandlerContext ctx) {
+                    if (!received.isEmpty()) {
+                        readCompleteLatch.countDown();
+                    }
+                }
+            }).bind(newSocketAddress()).sync().channel();
+
+            InetSocketAddress addr = convertAnyAddress((InetSocketAddress) sc.localAddress());
+            ByteBuf buffer = Unpooled.directBuffer(numBuffers * segmentSize).writeZero(numBuffers * segmentSize);
+            cc.writeAndFlush(new io.netty.channel.unix.SegmentedDatagramPacket(buffer, segmentSize, addr)).sync();
+
+            assertTrue(readCompleteLatch.await(10, TimeUnit.SECONDS));
+            // Only the segments that were received completely must be delivered, the truncated one must be dropped
+            // (and the rest of the batch was discarded by the kernel).
+            List<Integer> sizes = new ArrayList<>(received);
+            assertEquals(Collections.nCopies(completeSegments, segmentSize), sizes);
+        } finally {
+            if (cc != null) {
+                cc.close().sync();
+            }
+            if (sc != null) {
+                sc.close().sync();
+            }
+        }
     }
 
     private void testSegmentedDatagramPacket(Bootstrap sb, Bootstrap cb, boolean composite, boolean gro,
