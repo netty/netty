@@ -286,8 +286,10 @@ public class JZlibEncoder extends ZlibEncoder {
             }
             int oldNextInIndex = z.next_in_index;
 
-            // Configure output: grow the buffer as needed so a tight deflate call
-            // never truncates a sync-flush block or leaves input unconsumed.
+            // Configure output using zlib's standard upper bound for incompressible data
+            // (0.1% stored-block overhead + 12 bytes of deflate/sync-flush framing + wrapperOverhead).
+            // Small windowBits or memLevel can cause jzlib to exceed this initial estimate, so we
+            // grow the buffer in a loop whenever z.avail_out reaches 0.
             int room = (int) Math.ceil(inputLength * 1.001) + 12 + wrapperOverhead;
             try {
                 do {
@@ -297,6 +299,8 @@ public class JZlibEncoder extends ZlibEncoder {
                     if (resultCode != JZlib.Z_OK) {
                         ZlibUtil.fail(z, "compression failure", resultCode);
                     }
+                    // Grow by 1/8 of the input size (at least 64 bytes for small inputs) to drain
+                    // any remaining compressed data or sync-flush bytes without tiny reallocations.
                     room = Math.max(64, inputLength >> 3);
                 } while (z.avail_out == 0);
             } finally {
