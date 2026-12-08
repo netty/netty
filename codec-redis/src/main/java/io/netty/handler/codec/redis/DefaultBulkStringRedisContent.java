@@ -29,7 +29,7 @@ public class DefaultBulkStringRedisContent extends DefaultByteBufHolder implemen
     /**
      * Creates a {@link DefaultBulkStringRedisContent} for the given {@code content}.
      *
-     * @param content the content, can be empty but must not be {@code null}.
+     * @param content the content,  must not be {@code null}.
      */
     public DefaultBulkStringRedisContent(ByteBuf content) {
         super(content);
