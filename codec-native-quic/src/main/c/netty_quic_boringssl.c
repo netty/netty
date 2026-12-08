@@ -730,6 +730,12 @@ int BoringSSL_callback_alpn_select_proto(SSL* ssl, const unsigned char **out, un
         target_proto_len = *supported_protos;
         ++supported_protos;
 
+        // Ensure the protocol does not extend past the end of the supported protocols. The list is validated on the
+        // Java side but let's be defensive here as otherwise we might read out of bounds.
+        if (target_proto_len == 0 || target_proto_len > supported_protos_len - i - 1) {
+            break;
+        }
+
         p = (unsigned char*) in;
         end = p + inlen;
 
@@ -1171,11 +1177,15 @@ static jlong netty_boringssl_SSLContext_new0(JNIEnv* env, jclass clazz, jboolean
             alpn->proto_len = alpn_length;
             (*env)->GetByteArrayRegion(env, alpn_protos, 0, alpn_length, (jbyte*) alpn->proto_data);
 
-            SSL_CTX_set_ex_data(ctx, alpn_data_idx, alpn);
+            if (SSL_CTX_set_ex_data(ctx, alpn_data_idx, alpn) == 0) {
+                goto error;
+            }
             if (server == JNI_TRUE) {
                 SSL_CTX_set_alpn_select_cb(ctx, BoringSSL_callback_alpn_select_proto, (void*) alpn);
-            } else {
-                SSL_CTX_set_alpn_protos(ctx, alpn->proto_data, alpn->proto_len);
+            } else if (SSL_CTX_set_alpn_protos(ctx, alpn->proto_data, alpn->proto_len) != 0) {
+                // Unlike most functions, SSL_CTX_set_alpn_protos(...) returns 0 on success and 1 on failure,
+                // for example if the protocol list is not valid.
+                goto error;
             }
         } else {
            // malloc failed, most likely OOM.

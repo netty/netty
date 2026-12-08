@@ -40,6 +40,39 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public class QuicSslContextTest {
 
     @Test
+    public void testApplicationProtocolTooLongClient() {
+        // The length of each protocol is encoded as a single byte.
+        String protocol = new String(new char[256]).replace('\0', 'x');
+        assertThrows(IllegalArgumentException.class, () -> QuicSslContextBuilder.forClient()
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .applicationProtocols(protocol).build());
+    }
+
+    @Test
+    public void testApplicationProtocolTooLongServer() {
+        String protocol = new String(new char[256]).replace('\0', 'x');
+        assertThrows(IllegalArgumentException.class, () -> QuicSslContextBuilder.forServer(
+                QuicTestUtils.SELF_SIGNED_CERTIFICATE.privateKey(), null,
+                QuicTestUtils.SELF_SIGNED_CERTIFICATE.certificate())
+                .applicationProtocols("h3", protocol).build());
+    }
+
+    @Test
+    public void testApplicationProtocolEmpty() {
+        assertThrows(IllegalArgumentException.class, () -> QuicSslContextBuilder.forClient()
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .applicationProtocols("h3", "").build());
+    }
+
+    @Test
+    public void testApplicationProtocolMaxLength() {
+        String protocol = new String(new char[255]).replace('\0', 'x');
+        assertDoesNotThrow(() -> QuicSslContextBuilder.forClient()
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .applicationProtocols(protocol).build());
+    }
+
+    @Test
     public void testSessionContextSettingsForClient() {
         QuicSslContextBuilder builder = QuicSslContextBuilder
                 .forClient()
