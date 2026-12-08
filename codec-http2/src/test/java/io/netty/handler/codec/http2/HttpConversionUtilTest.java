@@ -15,6 +15,8 @@
  */
 package io.netty.handler.codec.http2;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.DefaultHttpRequest;
@@ -894,5 +896,87 @@ public class HttpConversionUtilTest {
         HttpConversionUtil.addHttp2ToHttpHeaders(3, http2Headers, httpHeaders, HttpVersion.HTTP_1_1, false, false);
         assertTrue(httpHeaders.contains(HttpConversionUtil.ExtensionHeaderNames.PATH.text()));
         assertEquals("meow", httpHeaders.get("cat"));
+    }
+
+    @Test
+    public void toFullHttpRequestTestReleasesContentWithMissingMethod() {
+        // missing method throws
+        final DefaultHttp2Headers h2Headers = new DefaultHttp2Headers();
+
+        final ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpConversionUtil.toFullHttpRequest(2, h2Headers, buffer, true);
+            }
+        });
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpRequestTestReleasesContentWithIllegalMethod() {
+        final DefaultHttp2Headers h2Headers = new DefaultHttp2Headers();
+        h2Headers.path("/");
+        // HttpUtil.validateRequestLineTokens throws
+        h2Headers.method("invalid method");
+
+        final ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpConversionUtil.toFullHttpRequest(2, h2Headers, buffer, true);
+            }
+        });
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpRequestTestReleasesRequest() {
+        final DefaultHttp2Headers h2Headers = new DefaultHttp2Headers(false);
+        h2Headers.method("GET");
+        h2Headers.path("/");
+        // triggers a failure during header conversion after a DefaultFullHttpRequest is constructed
+        h2Headers.add(":fake-pseudo", "value");
+
+        final ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpConversionUtil.toFullHttpRequest(2, h2Headers, buffer, true);
+            }
+        });
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpResponseTestReleasesContentWithIllegalStatus() {
+        final DefaultHttp2Headers h2Headers = new DefaultHttp2Headers();
+        h2Headers.status("101");
+
+        final ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpConversionUtil.toFullHttpResponse(2, h2Headers, buffer, true);
+            }
+        });
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpResponseTestReleasesResponse() {
+        final DefaultHttp2Headers h2Headers = new DefaultHttp2Headers(false);
+        h2Headers.status("200");
+        // triggers a failure during header conversion after a DefaultFullHttpResponse is constructed
+        h2Headers.add(":fake-pseudo", "value");
+
+        final ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                HttpConversionUtil.toFullHttpResponse(2, h2Headers, buffer, true);
+            }
+        });
+        assertEquals(0, buffer.refCnt());
     }
 }
