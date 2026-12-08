@@ -354,8 +354,11 @@ public class Http2FrameCodecTest {
                 ByteBuf compressed = compressor.readOutbound();
                 try {
                     // Keep the first output outstanding while a later frame only buffers compressed input.
+                    int unconsumedBefore = flow.unconsumedBytes(stream);
                     frameInboundWriter.writeInboundData(3, compressed.readRetainedSlice(2), 10, false);
                     assertThat(inboundHandler.<Object>readInbound()).isNull();
+                    // "first" is still held, so no credit may be released: 2 bytes of data plus 10 of padding.
+                    assertThat(flow.unconsumedBytes(stream)).isEqualTo(unconsumedBefore + 12);
                     frameInboundWriter.writeInboundData(3, compressed.retain(), 3, endStream);
                 } finally {
                     compressed.release();

@@ -33,6 +33,7 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.compression.Brotli;
 import io.netty.handler.codec.compression.DecompressionException;
 import io.netty.handler.codec.compression.SnappyFrameEncoder;
+import io.netty.handler.codec.compression.Zstd;
 import io.netty.handler.codec.compression.ZstdEncoder;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
@@ -71,6 +72,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
@@ -368,7 +370,8 @@ public class DataCompressionHttp2Test {
 
     @ParameterizedTest
     @ValueSource(strings = { "snappy", "zstd" })
-    public void encodingMessageLargerThanWindow(String encoding) throws Exception {
+    public void encodingMessageLargerThanWindow(final String encoding) throws Exception {
+        assumeTrue(!"zstd".equals(encoding) || Zstd.isAvailable());
         final byte[] bytes = new byte[128 * 1024];
         // Compressible enough for a compressed ZSTD block, but still larger than the default window on the wire.
         Random random = new Random(0);
