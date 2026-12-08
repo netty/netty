@@ -149,16 +149,24 @@ public class HAProxyMessageDecoderTest {
         });
     }
 
-    @Test
-    public void testInvalidIPV6Address() {
-        final String header =
-                "PROXY TCP6 r001:0db8:85a3:0000:0000:8a2e:0370:7334 1050:0:0:0:5:600:300c:326b 56324 443\r\n";
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "PROXY TCP6 r001:0db8:85a3:0000:0000:8a2e:0370:7334 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 fe80::1%eth0 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 2001:0db8:85a3:0000:0000:8a2e:0370:7334 fe80::1%eth0 56324 443\r\n",
+            "PROXY TCP6 [::1%eth0] 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 ::ffff:10.0.0.1%eth0 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 ::1% 1050:0:0:0:5:600:300c:326b 56324 443\r\n",
+            "PROXY TCP6 ::1%\n\r\u001b 1050:0:0:0:5:600:300c:326b 56324 443\r\n"
+    })
+    public void testInvalidIPV6Address(String header) {
         assertThrows(HAProxyProtocolException.class, new Executable() {
             @Override
             public void execute() {
                 ch.writeInbound(copiedBuffer(header, CharsetUtil.US_ASCII));
             }
         });
+        assertNull(ch.readInbound());
     }
 
     @Test
@@ -1554,7 +1562,7 @@ public class HAProxyMessageDecoderTest {
             0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
             0x21,             // verCmd: version 2, PROXY command
             0x11,             // protFam: AF_IPv4 + STREAM (TCP4)
-            0x00, 0x0C,       // addressInfoLen = 12 (min for IPv4; does not bound the TLV region)
+            0x00, 0x24,       // addressInfoLen = 12 address bytes + 24 TLV bytes
             0x00, 0x00, 0x00, 0x00,  // src addr 0.0.0.0
             0x00, 0x00, 0x00, 0x00,  // dst addr 0.0.0.0
             0x00, 0x00,       // src port
@@ -1596,7 +1604,7 @@ public class HAProxyMessageDecoderTest {
     public void wellFormedNestedHeaderDecodesAndReleasesCleanly() {
         byte[] wire = {
             0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
-            0x21, 0x11, 0x00, 0x0C,
+            0x21, 0x11, 0x00, 0x20, // 12 address bytes + 20 TLV bytes
             0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00,
             0x00, 0x00,

@@ -80,7 +80,8 @@ final class Http3RequestStreamValidationUtils {
             headerUnexpected(ctx, headersFrame, "te header field included with invalid value: " + value);
             return INVALID_FRAME_READ;
         }
-        if (decodeState.receivedFinalHeaders()) {
+        // Only the final headers carry the content-length, trailers must not change the expected length.
+        if (decodeState.receivedFinalHeaders() && !decodeState.terminated()) {
             long length = normalizeAndGetContentLength(
                     headersFrame.headers().getAll(HttpHeaderNames.CONTENT_LENGTH), false, true);
             if (length != CONTENT_LENGTH_NOT_MODIFIED) {
@@ -131,7 +132,7 @@ final class Http3RequestStreamValidationUtils {
         }
     }
 
-    private static void headerUnexpected(ChannelHandlerContext ctx, Http3RequestStreamFrame frame, String msg) {
+    static void headerUnexpected(ChannelHandlerContext ctx, Http3RequestStreamFrame frame, String msg) {
         // We should close the stream.
         // See https://quicwg.org/base-drafts/draft-ietf-quic-http.html#section-4.1.1
         ReferenceCountUtil.release(frame);

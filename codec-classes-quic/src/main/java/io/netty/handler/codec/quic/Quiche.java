@@ -19,6 +19,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.util.collection.IntObjectHashMap;
 import io.netty.util.internal.ClassInitializerUtil;
+import io.netty.util.internal.EmptyArrays;
 import io.netty.util.internal.NativeLibraryLoader;
 import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.logging.InternalLogger;
@@ -375,7 +376,12 @@ final class Quiche {
         if (error == null) {
             return null;
         }
-        return new QuicConnectionCloseEvent((Boolean) error[0], (Integer) error[1], (byte[]) error[2]);
+        byte[] reason = (byte[]) error[2];
+        if (reason == null) {
+            // The native code returns null if the reason is empty.
+            reason = EmptyArrays.EMPTY_BYTES;
+        }
+        return new QuicConnectionCloseEvent((Boolean) error[0], (Integer) error[1], reason);
     }
 
     private static native Object @Nullable [] quiche_conn_peer_error0(long connAddr);
@@ -720,6 +726,26 @@ final class Quiche {
      *     quiche_config_discover_pmtu</a>.
      */
     static native void quiche_config_discover_pmtu(long configAddr, boolean value);
+
+    /**
+     * See
+     * <a href="https://docs.rs/quiche/latest/quiche/struct.Config.html#method.enable_pacing">
+     *     quiche_config_enable_pacing</a>.
+     */
+    static native void quiche_config_enable_pacing(long configAddr, boolean value);
+
+    /**
+     * See
+     * <a href="https://docs.rs/quiche/latest/quiche/struct.Config.html#method.set_max_pacing_rate">
+     *     quiche_config_set_max_pacing_rate</a>.
+     */
+    static native void quiche_config_set_max_pacing_rate(long configAddr, long value);
+
+    /**
+     * Returns the current time, in nanoseconds, of the clock that quiche uses for the {@code at} field of
+     * {@code quiche_send_info}, or {@code 0} if there is no such clock on this platform.
+     */
+    static native long send_time_now_nanos();
 
     /**
      * See
