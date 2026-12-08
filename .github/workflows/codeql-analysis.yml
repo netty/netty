@@ -70,6 +70,11 @@ jobs:
           distribution: 'zulu'
           java-version: '11'
 
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
       # Pinned to v4.38.0
       - name: Initialize CodeQL
         uses: github/codeql-action/init@b96794f015dfd88f77b49b1c93e0fa7110f94c63

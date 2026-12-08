@@ -61,6 +61,11 @@ jobs:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
       # Pinned to v5.1.0
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true

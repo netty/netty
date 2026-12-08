@@ -735,7 +735,12 @@ public final class CertificateBuilder {
             throw new IllegalStateException("Cannot create a self-signed certificate with a " +
                     "key algorithm that does not support signing: " + algorithm);
         }
-        KeyPair keyPair = generateKeyPair(provider);
+        final KeyPair keyPair;
+        if (this.keyPair == null) {
+            keyPair = generateKeyPair(provider);
+        } else {
+            keyPair = this.keyPair;
+        }
 
         V3TBSCertificateGenerator generator = createCertBuilder(subject, subject, keyPair, algorithm.signatureType);
 

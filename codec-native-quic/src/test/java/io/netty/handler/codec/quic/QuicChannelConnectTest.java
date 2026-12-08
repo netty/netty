@@ -27,6 +27,7 @@ import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.ConnectTimeoutException;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
+import io.netty.channel.socket.DatagramPacket;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SniCompletionEvent;
@@ -1291,6 +1292,62 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
 
     @ParameterizedTest
     @MethodSource("newSslTaskExecutors")
+    public void testConnectionCloseEventWithEmptyReason(Executor executor) throws Throwable {
+        testConnectionCloseEventReason(executor, new byte[0]);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testConnectionCloseEventWithReason(Executor executor) throws Throwable {
+        testConnectionCloseEventReason(executor, "my-reason".getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private static void testConnectionCloseEventReason(Executor executor, byte[] reason) throws Throwable {
+        CompletableFuture<QuicChannel> serverQuicChannel = new CompletableFuture<>();
+        Channel server = QuicTestUtils.newServer(executor, new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelActive(ChannelHandlerContext ctx) {
+                serverQuicChannel.complete((QuicChannel) ctx.channel());
+                ctx.fireChannelActive();
+            }
+        }, new ChannelInboundHandlerAdapter());
+        InetSocketAddress address = (InetSocketAddress) server.localAddress();
+        Channel channel = QuicTestUtils.newClient(executor);
+        CompletableFuture<QuicConnectionCloseEvent> closeEvent = new CompletableFuture<>();
+        try {
+            QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                            if (evt instanceof QuicConnectionCloseEvent) {
+                                closeEvent.complete((QuicConnectionCloseEvent) evt);
+                            }
+                            ctx.fireUserEventTriggered(evt);
+                        }
+                    })
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(address)
+                    .connect()
+                    .get();
+
+            serverQuicChannel.get().close(true, 10, Unpooled.wrappedBuffer(reason)).sync();
+            quicChannel.closeFuture().sync();
+
+            QuicConnectionCloseEvent event = closeEvent.get();
+            assertTrue(event.isApplicationClose());
+            assertEquals(10, event.error());
+            assertThat(event.reason()).isEqualTo(reason);
+        } finally {
+            server.close().sync();
+            // Close the parent Datagram channel as well.
+            channel.close().sync();
+
+            shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
     public void testALPNProtocolMissmatch(Executor executor) throws Throwable {
         CountDownLatch latch = new CountDownLatch(1);
         CountDownLatch eventLatch = new CountDownLatch(1);
@@ -2324,6 +2381,83 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             server.close().sync();
             channel.close().sync();
             shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
+    public void testCloseDoesNotWriteZeroLengthDatagrams(Executor executor) throws Throwable {
+        AtomicInteger serverZeroLengthDatagrams = new AtomicInteger();
+        AtomicInteger clientZeroLengthDatagrams = new AtomicInteger();
+        LinkedBlockingQueue<QuicChannel> serverConnections = new LinkedBlockingQueue<>();
+
+        Channel server = QuicTestUtils.newServer(executor, new ChannelInboundHandlerAdapter() {
+            @Override
+            public boolean isSharable() {
+                return true;
+            }
+
+            @Override
+            public void channelActive(ChannelHandlerContext ctx) {
+                serverConnections.add((QuicChannel) ctx.channel());
+                ctx.fireChannelActive();
+            }
+        }, new ChannelInboundHandlerAdapter() {
+            @Override
+            public boolean isSharable() {
+                return true;
+            }
+        });
+        server.pipeline().addFirst(new ZeroLengthDatagramCounter(serverZeroLengthDatagrams));
+        InetSocketAddress address = (InetSocketAddress) server.localAddress();
+        Channel channel = QuicTestUtils.newClient(executor);
+        channel.pipeline().addFirst(new ZeroLengthDatagramCounter(clientZeroLengthDatagrams));
+
+        try {
+            // a connection closed by the client: the close promise is only notified once the writes are done
+            QuicChannel client = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(address)
+                    .connect()
+                    .get();
+            assertNotNull(serverConnections.poll(5, TimeUnit.SECONDS));
+            client.close().sync();
+
+            // a connection closed by the server
+            client = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(address)
+                    .connect()
+                    .get();
+            QuicChannel serverConnection = serverConnections.poll(5, TimeUnit.SECONDS);
+            assertNotNull(serverConnection);
+            serverConnection.close().sync();
+
+            assertEquals(0, clientZeroLengthDatagrams.get(), "Client wrote zero-length datagrams");
+            assertEquals(0, serverZeroLengthDatagrams.get(), "Server wrote zero-length datagrams");
+        } finally {
+            server.close().sync();
+            channel.close().sync();
+            shutdown(executor);
+        }
+    }
+
+    private static final class ZeroLengthDatagramCounter extends ChannelOutboundHandlerAdapter {
+        private final AtomicInteger count;
+
+        ZeroLengthDatagramCounter(AtomicInteger count) {
+            this.count = count;
+        }
+
+        @Override
+        public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+            if (msg instanceof DatagramPacket && !((DatagramPacket) msg).content().isReadable()) {
+                count.incrementAndGet();
+            }
+            ctx.write(msg, promise);
         }
     }
 

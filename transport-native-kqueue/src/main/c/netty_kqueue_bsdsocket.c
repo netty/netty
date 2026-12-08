@@ -102,7 +102,7 @@ static jint netty_kqueue_bsdsocket_connectx(JNIEnv* env, jclass clazz,
         jboolean sourceIPv6, jbyteArray sourceAddress, jint sourceScopeId, jint sourcePort,
         jboolean destinationIPv6, jbyteArray destinationAddress, jint destinationScopeId, jint destinationPort,
         jint flags,
-        jlong iovAddress, jint iovCount, jint iovDataLength) {
+        jlong iovAddress, jint iovCount, jint iovDataLength, jintArray bytesWritten) {
 #ifdef __APPLE__ // connectx(2) is only defined on Darwin.
     sa_endpoints_t endpoints;
     endpoints.sae_srcif = (unsigned int) socketInterface;
@@ -142,7 +142,18 @@ static jint netty_kqueue_bsdsocket_connectx(JNIEnv* env, jclass clazz,
     size_t len = (size_t) iovDataLength;
     int result = connectx(socket, &endpoints, SAE_ASSOCID_ANY, flags, iov, iovcnt, &len, NULL);
     if (result == -1) {
-        return -errno;
+        int err = errno;
+        if (err == EINPROGRESS && bytesWritten != NULL) {
+            // The kernel also reports the number of bytes that were copied to the socket send buffer when the
+            // connect is still in progress. This might be less than iovDataLength if the send buffer could not
+            // hold all the data.
+            // See:
+            // - https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/tcp_usrreq.c#L750-L768
+            // - https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/uipc_syscalls.c#L966-L976
+            jint written = len > (size_t) iovDataLength ? iovDataLength : (jint) len;
+            (*env)->SetIntArrayRegion(env, bytesWritten, 0, 1, &written);
+        }
+        return -err;
     }
     return (jint) len;
 #else
@@ -311,7 +322,7 @@ static const JNINativeMethod fixed_method_table[] = {
   { "getTcpNoPush", "(I)I", (void *) netty_kqueue_bsdsocket_getTcpNoPush },
   { "getSndLowAt", "(I)I", (void *) netty_kqueue_bsdsocket_getSndLowAt },
   { "isTcpFastOpen", "(I)I", (void *) netty_kqueue_bsdsocket_isTcpFastOpen },
-  { "connectx", "(IIZ[BIIZ[BIIIJII)I", (void *) netty_kqueue_bsdsocket_connectx }
+  { "connectx", "(IIZ[BIIZ[BIIIJII[I)I", (void *) netty_kqueue_bsdsocket_connectx }
 };
 
 static const jint fixed_method_table_size = sizeof(fixed_method_table) / sizeof(fixed_method_table[0]);

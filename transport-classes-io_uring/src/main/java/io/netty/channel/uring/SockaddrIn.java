@@ -24,7 +24,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 
 final class SockaddrIn {
@@ -66,8 +65,7 @@ final class SockaddrIn {
             memory.put(SOCKADDR_IN_EMPTY_ARRAY);
 
             memory.putShort(position + Native.SOCKADDR_IN_OFFSETOF_SIN_FAMILY, Native.AF_INET);
-            memory.putShort(position + Native.SOCKADDR_IN_OFFSETOF_SIN_PORT, handleNetworkOrder(memory.order(),
-                    (short) port));
+            putPort(memory, position + Native.SOCKADDR_IN_OFFSETOF_SIN_PORT, port);
 
             byte[] bytes = address.getAddress();
             int offset = 0;
@@ -107,8 +105,7 @@ final class SockaddrIn {
             // memset
             memory.put(SOCKADDR_IN6_EMPTY_ARRAY);
             memory.putShort(position + Native.SOCKADDR_IN6_OFFSETOF_SIN6_FAMILY, Native.AF_INET6);
-            memory.putShort(position + Native.SOCKADDR_IN6_OFFSETOF_SIN6_PORT,
-                    handleNetworkOrder(memory.order(), (short) port));
+            putPort(memory, position + Native.SOCKADDR_IN6_OFFSETOF_SIN6_PORT, port);
             // Skip sin6_flowinfo as we did memset before
             byte[] bytes = address.getAddress();
             int offset = Native.SOCKADDR_IN6_OFFSETOF_SIN6_ADDR + Native.IN6_ADDRESS_OFFSETOF_S6_ADDR;
@@ -179,8 +176,7 @@ final class SockaddrIn {
         int position = memory.position();
         memory.mark();
         try {
-            int port = handleNetworkOrder(memory.order(),
-                    memory.getShort(position + Native.SOCKADDR_IN_OFFSETOF_SIN_PORT)) & 0xFFFF;
+            int port = getPort(memory, position + Native.SOCKADDR_IN_OFFSETOF_SIN_PORT);
             memory.position(position + Native.SOCKADDR_IN_OFFSETOF_SIN_ADDR + Native.IN_ADDRESS_OFFSETOF_S_ADDR);
             memory.get(tmpArray);
             try {
@@ -199,8 +195,7 @@ final class SockaddrIn {
         int position = memory.position();
         memory.mark();
         try {
-            int port = handleNetworkOrder(memory.order(), memory.getShort(
-                    position + Native.SOCKADDR_IN6_OFFSETOF_SIN6_PORT)) & 0xFFFF;
+            int port = getPort(memory, position + Native.SOCKADDR_IN6_OFFSETOF_SIN6_PORT);
             memory.position(position + Native.SOCKADDR_IN6_OFFSETOF_SIN6_ADDR + Native.IN6_ADDRESS_OFFSETOF_S6_ADDR);
             memory.get(ipv6Array);
             if (PlatformDependent.equals(
@@ -225,16 +220,27 @@ final class SockaddrIn {
     }
 
     static boolean hasPortIpv4(ByteBuffer memory) {
-        int port = memory.getShort(memory.position() + Native.SOCKADDR_IN_OFFSETOF_SIN_PORT) & 0xFFFF;
-        return port > 0;
+        return getPort(memory, memory.position() + Native.SOCKADDR_IN_OFFSETOF_SIN_PORT) > 0;
     }
 
     static boolean hasPortIpv6(ByteBuffer memory) {
-        int port = memory.getShort(memory.position() + Native.SOCKADDR_IN6_OFFSETOF_SIN6_PORT) & 0xFFFF;
-        return port > 0;
+        return getPort(memory, memory.position() + Native.SOCKADDR_IN6_OFFSETOF_SIN6_PORT) > 0;
     }
 
-    private static short handleNetworkOrder(ByteOrder order, short v) {
-        return order != ByteOrder.nativeOrder() ? v : Short.reverseBytes(v);
+    /**
+     * Writes a port in network byte order, independent of the byte order of the given {@link ByteBuffer}
+     * and of the host.
+     */
+    private static void putPort(ByteBuffer memory, int offset, int port) {
+        memory.put(offset, (byte) (port >>> 8));
+        memory.put(offset + 1, (byte) port);
+    }
+
+    /**
+     * Reads a port in network byte order, independent of the byte order of the given {@link ByteBuffer}
+     * and of the host.
+     */
+    private static int getPort(ByteBuffer memory, int offset) {
+        return (memory.get(offset) & 0xFF) << 8 | (memory.get(offset + 1) & 0xFF);
     }
 }
