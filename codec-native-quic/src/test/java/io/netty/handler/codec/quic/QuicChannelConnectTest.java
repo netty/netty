@@ -146,7 +146,36 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
         });
     }
 
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
+    public void testConnectAndQLogWithSupplementaryCharacters(Executor executor) throws Throwable {
+        // JNI uses modified UTF-8, which is not valid UTF-8 for supplementary characters. quiche requires valid
+        // UTF-8 and so would panic (and abort the JVM) if these were not converted correctly.
+        String title = "testTitle-\uD83D\uDE00";
+        String description = "test-\u00e9-\uD83D\uDE80";
+        Path path = Files.createTempFile("qlog", ".quic");
+        assertTrue(path.toFile().delete());
+        testQLog(executor, path, title, description, p -> {
+            try {
+                // Some log should have been written at some point.
+                while (Files.readAllLines(p).isEmpty()) {
+                    Thread.sleep(100);
+                }
+                String content = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+                assertThat(content).contains(title).contains(description);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
     private void testQLog(Executor executor, Path path, Consumer<Path> consumer) throws Throwable {
+        testQLog(executor, path, "testTitle", "test", consumer);
+    }
+
+    private void testQLog(Executor executor, Path path, String title, String description,
+                          Consumer<Path> consumer) throws Throwable {
         QuicChannelValidationHandler serverValidationHandler = new QuicChannelValidationHandler();
         QuicChannelValidationHandler clientValidationHandler = new QuicChannelValidationHandler();
         Channel server = QuicTestUtils.newServer(executor, serverValidationHandler,
@@ -157,7 +186,7 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
                     .handler(clientValidationHandler)
                     .option(QuicChannelOption.QLOG,
-                            new QLogConfiguration(path.toString(), "testTitle", "test"))
+                            new QLogConfiguration(path.toString(), title, description))
                     .streamHandler(new ChannelInboundHandlerAdapter())
                     .remoteAddress(address)
                     .connect()
