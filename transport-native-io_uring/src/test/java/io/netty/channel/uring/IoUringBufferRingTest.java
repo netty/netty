@@ -27,6 +27,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.unix.Buffer;
+import io.netty.channel.unix.Errors;
 import io.netty.util.NetUtil;
 import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,6 +53,39 @@ public class IoUringBufferRingTest {
     public static void loadJNI() {
         assumeTrue(IoUring.isAvailable());
         assumeTrue(IoUring.isRegisterBufferRingSupported());
+    }
+
+    @Test
+    public void testRegisterFailureReportsErrno() {
+        RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
+        try {
+            int ringFd = ringBuffer.fd();
+            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, 4, (short) 1, 0);
+            assertThat(ioUringBufRingAddr).isGreaterThan(0);
+            try {
+                // Registering the same buffer group id twice fails with EEXIST.
+                long result = Native.ioUringRegisterBufRing(ringFd, 4, (short) 1, 0);
+                assertThat(result).isNegative();
+                // -1 would be -EPERM, which is not what the kernel returned.
+                assertThat(result).isNotEqualTo(-1);
+            } finally {
+                assertEquals(0, Native.ioUringUnRegisterBufRing(ringFd, ioUringBufRingAddr, 4, (short) 1));
+            }
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    @Test
+    public void testUnregisterFailureReportsErrno() {
+        RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
+        try {
+            // Unregistering a buffer group id that was never registered fails with ENOENT.
+            assertEquals(Errors.ERRNO_ENOENT_NEGATIVE,
+                    Native.ioUringUnRegisterBufRing(ringBuffer.fd(), 0, 4, (short) 1));
+        } finally {
+            ringBuffer.close();
+        }
     }
 
     @Test
