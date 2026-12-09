@@ -206,6 +206,19 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
         assertTrue(called.get());
     }
 
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testCustomKeylogThrows(Executor executor) throws Throwable {
+        // The keylog is called multiple times during the handshake. An exception thrown by it must neither break the
+        // handshake nor prevent it from being called again for the following keys.
+        AtomicInteger called = new AtomicInteger();
+        testKeylog(executor, (BoringSSLKeylog) (engine, log) -> {
+            called.incrementAndGet();
+            throw new IllegalStateException("keylog failed");
+        });
+        assertThat(called.get()).isGreaterThan(1);
+    }
+
     private static void testKeylog(Executor sslTaskExecutor, Object keylog) throws Throwable {
         TestLogBackAppender.clearLogs();
         QuicChannelValidationHandler serverValidationHandler = new QuicChannelValidationHandler();
