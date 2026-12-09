@@ -15,10 +15,13 @@
  */
 package io.netty.handler.codec.quic;
 
+import io.netty.util.internal.logging.InternalLogger;
+import io.netty.util.internal.logging.InternalLoggerFactory;
 
 import javax.net.ssl.SSLEngine;
 
 final class BoringSSLKeylogCallback {
+    private static final InternalLogger logger = InternalLoggerFactory.getInstance(BoringSSLKeylogCallback.class);
 
     private final QuicheQuicSslEngineMap engineMap;
     private final BoringSSLKeylog keylog;
@@ -32,7 +35,13 @@ final class BoringSSLKeylogCallback {
     void logKey(long ssl, String key) {
         SSLEngine engine = engineMap.get(ssl);
         if (engine != null) {
-            keylog.logKey(engine, key);
+            try {
+                keylog.logKey(engine, key);
+            } catch (Throwable cause) {
+                // The keylog is provided by the user. Don't let the exception propagate to the native code, as it is
+                // called while BoringSSL processes the handshake and so it would break the handshake.
+                logger.warn("Exception thrown by {}.logKey(...)", keylog.getClass().getName(), cause);
+            }
         }
     }
 }
