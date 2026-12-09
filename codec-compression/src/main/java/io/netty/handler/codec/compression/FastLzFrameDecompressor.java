@@ -82,7 +82,8 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
 
     FastLzFrameDecompressor(Builder builder, ByteBufAllocator allocator) {
         super(allocator);
-        this.checksum = builder.checksum == null ? null : ByteBufChecksum.wrapChecksum(builder.checksum);
+        Checksum checksum = builder.defaultChecksum ? new Adler32() : builder.checksum;
+        this.checksum = checksum == null ? null : ByteBufChecksum.wrapChecksum(checksum);
     }
 
     @Override
@@ -122,7 +123,7 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         switch (currentState) {
             case INIT_BLOCK:
             case INIT_BLOCK_PARAMS:
@@ -142,7 +143,7 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
 
     @Override
     public void endOfInput() throws DecompressionException {
-        if (currentState != State.INIT_BLOCK) {
+        if (currentState != State.INIT_BLOCK || available() != 0) {
             throw new DecompressionException("Unexpected end of input");
         }
         currentState = State.COMPLETE;
@@ -209,12 +210,15 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
     @UnstableApi
     public static final class Builder extends AbstractDecompressorBuilder {
         private Checksum checksum;
+        private boolean defaultChecksum;
 
         Builder() {
         }
 
         /**
-         * A checksum to use to validate each block. Defaults to no checksum validation.
+         * A checksum to use to validate each block. Defaults to no checksum validation. The checksum instance is
+         * shared by all decompressors this builder builds, so only use it for one decompressor at a time. Prefer
+         * {@link #defaultChecksum()}, which creates a new checksum for each decompressor.
          *
          * @param checksum The checksum to use for validation
          * @return This builder
@@ -222,6 +226,7 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
         @UnstableApi
         public Builder checksum(Checksum checksum) {
             this.checksum = checksum;
+            this.defaultChecksum = false;
             return this;
         }
 
@@ -232,7 +237,9 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
          */
         @UnstableApi
         public Builder defaultChecksum() {
-            return checksum(new Adler32());
+            this.checksum = null;
+            this.defaultChecksum = true;
+            return this;
         }
 
         @Override

@@ -73,7 +73,7 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         if (pendingOutput != null) {
             return Status.NEED_OUTPUT;
         }

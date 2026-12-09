@@ -60,6 +60,11 @@ public final class BrotliDecompressor implements Decompressor {
                 case ERROR:
                     throw new DecompressionException("Brotli error status");
                 case DONE:
+                    if (unusedInput != null) {
+                        // Input that arrives after the end of the stream is an error as well, so that the result
+                        // does not depend on how the input is split into buffers.
+                        throw new DecompressionException("Unexpected data after the end of the compressed stream");
+                    }
                     return Status.COMPLETE;
                 case NEEDS_MORE_INPUT:
                     if (decoder.hasOutput()) {

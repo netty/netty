@@ -100,7 +100,8 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     Lz4FrameDecompressor(Builder builder, ByteBufAllocator allocator) {
         super(allocator);
         this.decompressor = builder.factory.safeDecompressor();
-        this.checksum = builder.checksum == null ? null : ByteBufChecksum.wrapChecksum(builder.checksum);
+        Checksum checksum = builder.defaultChecksum ? new Lz4XXHash32(DEFAULT_SEED) : builder.checksum;
+        this.checksum = checksum == null ? null : ByteBufChecksum.wrapChecksum(checksum);
         this.maxDecompressedLength = builder.maxDecompressedLength;
     }
 
@@ -170,7 +171,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         switch (currentState) {
             case INIT_BLOCK:
                 return Status.NEED_INPUT;
@@ -256,6 +257,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     public static final class Builder extends AbstractDecompressorBuilder {
         private LZ4Factory factory = LZ4Factory.fastestInstance();
         private Checksum checksum;
+        private boolean defaultChecksum;
         private int maxDecompressedLength = DEFAULT_MAX_DECOMPRESSED_LENGTH;
 
         Builder() {
@@ -276,13 +278,16 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
 
         /**
          * The {@link Checksum} instance to use to check data for integrity. By default, no checksum validation is
-         * performed.
+         * performed. The checksum instance is shared by all decompressors this builder builds, so only use it for
+         * one decompressor at a time. Prefer {@link #defaultChecksum()}, which creates a new checksum for each
+         * decompressor.
          *
          * @param checksum The checksum to use
          * @return This builder
          */
         public Builder checksum(Checksum checksum) {
             this.checksum = checksum;
+            this.defaultChecksum = false;
             return this;
         }
 
@@ -292,7 +297,9 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
          * @return This builder
          */
         public Builder defaultChecksum() {
-            return checksum(new Lz4XXHash32(DEFAULT_SEED));
+            this.checksum = null;
+            this.defaultChecksum = true;
+            return this;
         }
 
         /**
