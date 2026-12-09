@@ -467,7 +467,9 @@ static jint netty_io_uring_register_ring_fds(JNIEnv *env, jclass clazz, jint rin
     if (ret == 1) {
         return up.offset;
     }
-    return -1;
+    // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+    // On success the number of registered ring fds is returned, which must be 1 as we only registered one.
+    return ret < 0 ? -errno : -EINVAL;
 }
 
 static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
@@ -491,8 +493,11 @@ static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
 
     int registerRes = sys_io_uring_register(ringFd, IORING_REGISTER_PBUF_RING, &reg, 1);
     if (registerRes < 0) {
+        // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+        // Capture errno before calling munmap(...) as it might change it.
+        int err = errno;
         munmap(br, ring_size);
-        return registerRes;
+        return -err;
     }
     br->tail = 0;
     return (jlong) br;
@@ -508,7 +513,8 @@ static jint netty_io_uring_unregister_buf_ring(JNIEnv* env, jclass clazz,
     struct io_uring_buf_reg reg = { .bgid = (__u16) bgid };
     int registerRes = sys_io_uring_register(ringFd, IORING_UNREGISTER_PBUF_RING, &reg, 1);
     if (registerRes < 0) {
-        return registerRes;
+        // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+        return -errno;
     }
     size_t ring_size = nentries * sizeof(struct io_uring_buf);
 
@@ -745,6 +751,10 @@ static jint netty_io_uring_ecanceled(JNIEnv* env, jclass clazz) {
     return ECANCELED;
 }
 
+static jint netty_io_uring_econnaborted(JNIEnv* env, jclass clazz) {
+    return ECONNABORTED;
+}
+
 static jint netty_io_uring_enobufs(JNIEnv* env, jclass clazz) {
     return ENOBUFS;
 }
@@ -879,6 +889,7 @@ static const JNINativeMethod statically_referenced_fixed_method_table[] = {
   { "msghdrOffsetofMsgFlags", "()I", (void *) netty_io_uring_msghdrOffsetofMsgFlags },
   { "etime", "()I", (void *) netty_io_uring_etime },
   { "ecanceled", "()I", (void *) netty_io_uring_ecanceled },
+  { "econnaborted", "()I", (void *) netty_io_uring_econnaborted },
   { "enobufs", "()I", (void*) netty_io_uring_enobufs},
   { "pollin", "()I", (void *) netty_io_uring_pollin },
   { "pollout", "()I", (void *) netty_io_uring_pollout },
