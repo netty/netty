@@ -379,18 +379,17 @@ public class DataCompressionHttp2Test {
         }
         bootstrapEnv(bytes.length, true);
         final ByteBuf data = Unpooled.wrappedBuffer(bytes);
-        final ChannelPromise written = newPromiseClient();
+        final Promise<Void> written = newPromiseClient();
         try {
-            clientChannel.eventLoop().submit(new Callable<Void>() {
+            runInChannel(clientChannel, new Http2Runnable() {
                 @Override
-                public Void call() throws Http2Exception {
+                public void run() throws Http2Exception {
                     clientEncoder.writeHeaders(ctxClient(), 3, new DefaultHttp2Headers().method(POST).path(PATH)
                             .set(HttpHeaderNames.CONTENT_ENCODING, encoding), 0, false, newPromiseClient());
                     clientEncoder.writeData(ctxClient(), 3, data.retain(), 0, true, written);
                     clientHandler.flush(ctxClient());
-                    return null;
                 }
-            }).sync();
+            });
             boolean completed = written.await(5, SECONDS);
             assertThat(completed).as("Request DATA write completed").isTrue();
             assertThat(written.isSuccess()).as("Request DATA write succeeded").isTrue();

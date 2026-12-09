@@ -162,16 +162,11 @@ public class SnappyFrameDecoderTest {
             0x00, 0x0a, 0x00, 0x06 // 4 + 5 + 6 * 65536 + 1
         });
 
-        assertThrows(DecompressionException.class, new Executable() {
-            @Override
-            public void execute() {
-                channel.writeInbound(in);
-            }
-        });
+        assertThrows(DecompressionException.class, () -> channel.writeInbound(in));
     }
 
     @Test
-    public void testLeastEfficientCompressedDataDecodes() {
+    public void testLeastEfficientCompressedDataDecodes() throws Exception {
         ByteBuf in = Unpooled.buffer();
         in.writeBytes(new byte[] { (byte) 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59 });
         in.writeByte(0x00);
