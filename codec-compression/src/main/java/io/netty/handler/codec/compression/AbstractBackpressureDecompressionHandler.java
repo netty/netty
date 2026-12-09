@@ -445,15 +445,20 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
     /**
      * Pass the end of the input to {@link #channelRead0} as {@code endOfInputMessage}, when the input ended without
      * downstream asking for the remaining output, e.g. because the channel became inactive. The output that downstream
-     * did not ask for yet is forwarded up to the limit of one more read. Check whether the decompression finished
-     * afterwards, and if not, {@link #abortDecompression abort it}.
+     * did not ask for yet is forwarded up to the limit of one more read, or up to {@code maxMessages} messages
+     * regardless of their size if that is not negative. Check whether the decompression finished afterwards, and if
+     * not, {@link #abortDecompression abort it}.
      */
-    protected final void channelReadEndOfInputWithFinalRead(ChannelHandlerContext ctx, Object endOfInputMessage)
-            throws Exception {
+    protected final void channelReadEndOfInputWithFinalRead(
+            ChannelHandlerContext ctx, Object endOfInputMessage, int maxMessages) throws Exception {
         if (reading) {
             channelReadComplete(ctx);
         }
-        backpressureGauge.relieveBackpressure();
+        if (maxMessages < 0) {
+            backpressureGauge.relieveBackpressure();
+        } else {
+            backpressureGauge.relieveBackpressure(maxMessages, Long.MAX_VALUE);
+        }
         if (heldBack != null) {
             heldBack.add(endOfInputMessage);
             if (fulfillDemandOutsideRead(ctx)) {

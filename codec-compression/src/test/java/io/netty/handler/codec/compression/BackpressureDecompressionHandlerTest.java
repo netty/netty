@@ -291,6 +291,64 @@ class BackpressureDecompressionHandlerTest {
     }
 
     @Test
+    public void channelInactiveForwardsAllOutputWhenUnlimited() throws Exception {
+        byte[] compressed = gzip(new byte[1024 * 1024]);
+        EmbeddedChannel channel = new EmbeddedChannel(
+                BackpressureDecompressionHandler.builder(JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP))
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
+                        .maxMessagesOnInactive(Integer.MAX_VALUE)
+                        .build());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(Unpooled.wrappedBuffer(compressed));
+        int beforeClose = releaseAll(channel);
+        assertTrue(beforeClose < 1024 * 1024);
+
+        assertTrue(channel.finish());
+        assertEquals(1024 * 1024, beforeClose + releaseAll(channel));
+        assertNull(channel.readInbound());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 2})
+    public void channelInactiveForwardsConfiguredNumberOfMessages(int maxMessages) {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new NumberToBuffer(),
+                BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
+                                .needInput()
+                                .needOutput(5)
+                                .needInput()
+                                .complete())
+                        // the byte limit of the gauge does not apply to the final read
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1).bytesPerRead(1))
+                        .maxMessagesOnInactive(maxMessages)
+                        .build(),
+                new BufferToNumber());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(0);
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+
+        assertThrows(DecompressionException.class, channel::finish);
+        for (int i = 0; i < maxMessages; i++) {
+            assertEquals(i + 2, channel.<Integer>readInbound());
+        }
+        if (maxMessages > 0) {
+            assertEquals(READ_COMPLETE, channel.readInbound());
+        }
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertNull(channel.readInbound());
+    }
+
+    @Test
+    public void rejectsNegativeMaxMessagesOnInactive() {
+        BackpressureDecompressionHandler.Builder builder =
+                BackpressureDecompressionHandler.builder(new MockDecompressor.Builder());
+        assertThrows(IllegalArgumentException.class, () -> builder.maxMessagesOnInactive(-1));
+    }
+
+    @Test
     public void channelInactiveIsForwardedWhenTrailingInputFails() throws Exception {
         byte[] compressed = gzip(new byte[64 * 1024]);
         InactiveCounter inactive = new InactiveCounter();

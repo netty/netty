@@ -69,6 +69,17 @@ public final class BackpressureGauge {
     }
 
     /**
+     * Set the budget until the next {@link #relieveBackpressure()} to specific limits, instead of the configured ones.
+     *
+     * @param messages The number of messages
+     * @param bytes    The number of bytes
+     */
+    void relieveBackpressure(int messages, long bytes) {
+        downstreamMessageBudget = messages;
+        downstreamBytesBudget = bytes;
+    }
+
+    /**
      * Increase backpressure so that future {@link #backpressureLimitExceeded()} calls will return {@code true} until
      * backpressure is relieved again.
      */

@@ -37,9 +37,10 @@ import io.netty.util.internal.UnstableApi;
  * <ul>
  *     <li>When the input is shut down ({@link ChannelInputShutdownEvent}), the remaining output is still forwarded
  *     as downstream reads it, and the event is forwarded after that output.</li>
- *     <li>When the channel becomes inactive, the remaining output is forwarded up to the limit of one more read. If
- *     there is more output than that, decompression fails with a {@link DecompressionException} instead. The
- *     {@code channelInactive} event is always forwarded.</li>
+ *     <li>When the channel becomes inactive, the remaining output is forwarded up to the limit of one more read, or
+ *     up to {@link Builder#maxMessagesOnInactive(int)} messages if configured. If there is more output than that,
+ *     decompression fails with a {@link DecompressionException} instead. The {@code channelInactive} event is always
+ *     forwarded.</li>
  * </ul>
  * <p>
  * Input that follows the end of the compressed stream fails with a {@link DecompressionException}. Messages that are
@@ -54,12 +55,14 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
     private static final Object INPUT_ENDED = new Object();
 
     private final Decompressor.AbstractDecompressorBuilder decompressorBuilder;
+    private final int maxMessagesOnInactive;
     private boolean inputReceived;
     private boolean endOfOutput;
 
     BackpressureDecompressionHandler(Builder builder) {
         super(builder);
         this.decompressorBuilder = builder.decompressorBuilder;
+        this.maxMessagesOnInactive = builder.maxMessagesOnInactive;
     }
 
     /**
@@ -120,7 +123,7 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
         try {
             // No input at all is not truncated.
             if (inputReceived && !endOfOutput) {
-                channelReadEndOfInputWithFinalRead(ctx, INPUT_ENDED);
+                channelReadEndOfInputWithFinalRead(ctx, INPUT_ENDED, maxMessagesOnInactive);
                 if (!endOfOutput) {
                     abortDecompression(ctx, new DecompressionException(
                             "Channel became inactive while decompressed output was held back by backpressure"));
@@ -171,6 +174,7 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
     @UnstableApi
     public static final class Builder extends AbstractBackpressureDecompressionHandler.Builder {
         private final Decompressor.AbstractDecompressorBuilder decompressorBuilder;
+        private int maxMessagesOnInactive = -1;
 
         Builder(Decompressor.AbstractDecompressorBuilder decompressorBuilder) {
             this.decompressorBuilder = ObjectUtil.checkNotNull(decompressorBuilder, "decompressorBuilder");
@@ -179,6 +183,28 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
         @Override
         public Builder backpressureGaugeBuilder(BackpressureGauge.Builder backpressureGaugeBuilder) {
             super.backpressureGaugeBuilder(backpressureGaugeBuilder);
+            return this;
+        }
+
+        /**
+         * Configure how many output messages are forwarded at most when the channel becomes inactive while output is
+         * held back by backpressure, i.e. without downstream asking for them. If more output remains, decompression
+         * fails with a {@link DecompressionException}.
+         * <p>
+         * By default, the output of one more read is forwarded, as limited by the
+         * {@link #backpressureGaugeBuilder backpressure gauge}. A configured number of messages replaces both limits
+         * of the gauge for this final read: the size of each message is only bounded by the decompressor (e.g.
+         * {@link JdkZlibDecompressor.Builder#maxAllocation(int)}), so the forwarded output is bounded by the number of
+         * messages times that size. {@link Integer#MAX_VALUE} forwards all remaining output, like the
+         * {@code ByteToMessageDecoder} based decoders do, but then a peer can bypass the backpressure limits, and
+         * with them the protection against decompression bombs, by closing the connection.
+         *
+         * @param maxMessagesOnInactive The maximum number of messages to forward when the channel becomes inactive
+         * @return This builder
+         */
+        public Builder maxMessagesOnInactive(int maxMessagesOnInactive) {
+            this.maxMessagesOnInactive =
+                    ObjectUtil.checkPositiveOrZero(maxMessagesOnInactive, "maxMessagesOnInactive");
             return this;
         }
 
