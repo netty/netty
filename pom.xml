@@ -26,7 +26,7 @@
   <groupId>io.netty</groupId>
   <artifactId>netty-parent</artifactId>
   <packaging>pom</packaging>
-  <version>4.2.22.Final-SNAPSHOT</version>
+  <version>4.2.23.Final-SNAPSHOT</version>
 
   <name>Netty</name>
   <url>https://netty.io/</url>
@@ -611,7 +611,7 @@
       <id>boringssl-snapshot</id>
       <properties>
         <tcnative.artifactId>netty-tcnative-boringssl-static</tcnative.artifactId>
-        <tcnative.version>2.0.87.Final-SNAPSHOT</tcnative.version>
+        <tcnative.version>2.0.88.Final-SNAPSHOT</tcnative.version>
         <tcnative.classifier>${os.detected.classifier}</tcnative.classifier>
       </properties>
 
@@ -813,7 +813,7 @@
     <os.detection.classifierWithLikes>fedora,suse,arch</os.detection.classifierWithLikes>
     <tcnative.artifactId>netty-tcnative</tcnative.artifactId>
     <!-- Keep in sync with bom/pom.xml -->
-    <tcnative.version>2.0.86.Final</tcnative.version>
+    <tcnative.version>2.0.87.Final</tcnative.version>
     <tcnative.classifier>${os.detected.classifier}</tcnative.classifier>
     <conscrypt.groupId>org.conscrypt</conscrypt.groupId>
     <conscrypt.artifactId>conscrypt-openjdk-uber</conscrypt.artifactId>
@@ -1385,6 +1385,18 @@
                 <item>
                   <ignore>true</ignore>
                   <code>java.method.visibilityIncreased</code>
+                  <new>method io.netty.handler.codec.haproxy.HAProxyMessage io.netty.handler.codec.haproxy.HAProxyMessage::decodeHeader(io.netty.buffer.ByteBuf)</new>
+                  <justification>Allow applications to decode a PROXY protocol header without a Netty pipeline.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.visibilityIncreased</code>
+                  <new>method io.netty.handler.codec.haproxy.HAProxyMessage io.netty.handler.codec.haproxy.HAProxyMessage::decodeHeader(java.lang.String)</new>
+                  <justification>Allow applications to decode a PROXY protocol header without a Netty pipeline.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.visibilityIncreased</code>
                   <new>method void io.netty.handler.codec.http3.Http3ClientConnectionHandler::initBidirectionalStream(io.netty.channel.ChannelHandlerContext, io.netty.handler.codec.quic.QuicStreamChannel)</new>
                   <justification>Allow applications to customize initialization of bidirectional streams by subclassing.</justification>
                 </item>
@@ -1393,6 +1405,12 @@
                   <code>java.method.visibilityIncreased</code>
                   <new>method void io.netty.handler.codec.http3.Http3ClientConnectionHandler::initUnidirectionalStream(io.netty.channel.ChannelHandlerContext, io.netty.handler.codec.quic.QuicStreamChannel)</new>
                   <justification>Allow applications to customize initialization of unidirectional streams by subclassing.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.visibilityIncreased</code>
+                  <new>method boolean io.netty.handler.ssl.ReferenceCountedOpenSslEngine::isSessionReused()</new>
+                  <justification>Allow applications to inspect OpenSSL session reuse without accessing the native SSL pointer.</justification>
                 </item>
                 <item>
                   <ignore>true</ignore>
@@ -1589,6 +1607,12 @@
                   <annotation>@io.netty.channel.ChannelHandlerMask.Skip</annotation>
                   <justification>Change is harmless for compatibility. Needed to close outbound child channels whose stream was never created when the parent channel becomes inactive.</justification>
                 </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.finalMethodAddedToNonFinalClass</code>
+                  <classQualifiedName>io.netty.handler.codec.quic.QuicCodecBuilder</classQualifiedName>
+                  <justification>QuicCodecBuilder can't be extended outside of its package, as all its constructors are package-private.</justification>
+                </item>
               </differences>
             </revapi.differences>
           </analysisConfiguration>
@@ -1695,7 +1719,7 @@
               <encoding>UTF-8</encoding>
               <sourceDirectories>${basedir}</sourceDirectories>
               <includes>**/*</includes>
-              <excludes>nohttp-checkstyle-suppressions.xml,**/.git/**/*,**/.idea/**/*,**/target/**/,**/.flattened-pom.xml,**/*.class,**/.github/ghsa/**</excludes>
+              <excludes>nohttp-checkstyle-suppressions.xml,**/.git/**/*,**/.idea/**/*,**/target/**/,**/.flattened-pom.xml,**/*.class,**/.github/ghsa/**,**/build*.output</excludes>
             </configuration>
             <goals>
               <goal>check</goal>

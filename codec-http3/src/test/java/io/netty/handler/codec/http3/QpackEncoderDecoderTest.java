@@ -242,13 +242,23 @@ public class QpackEncoderDecoderTest {
 
     @Test
     public void duplicate() throws Exception {
+        testDuplicate("foo0");
+    }
+
+    @Test
+    public void duplicateNotOldestEntry() throws Exception {
+        // The duplicate instruction must refer to the duplicated entry, not to the most recently inserted one.
+        testDuplicate("foo1");
+    }
+
+    private void testDuplicate(String name) throws Exception {
         setup(256, 0, 50);
         // Do not ack any add so entries are not evicted from the table just marked for eviction hence leveraging
         // duplicate path
         stateSyncStrategyAckNextInsert = false;
 
         addEncodeHeader("foo", "bar", 5);
-        QpackHeaderField oldEntry = new QpackHeaderField("foo0", "bar");
+        QpackHeaderField oldEntry = new QpackHeaderField(name, "bar");
         assertThat(encHeaders.get(oldEntry.name, oldEntry.value), is(notNullValue()));
 
         ByteBuf spareEncode = Unpooled.buffer();
@@ -576,6 +586,119 @@ public class QpackEncoderDecoderTest {
         verifyDecodedHeader("x-secret", "shhh");
     }
 
+    @Test
+    public void encoderTableCapacityIsCappedLocally() throws Exception {
+        // The peer advertises the largest possible capacity, the encoder must still only use its local maximum.
+        setup(QpackUtil.MAX_HEADER_TABLE_SIZE, 0, 10, 4096L);
+        assertThat(encDynamicTable.capacity(), is(4096L));
+        // The capped capacity is also what the peer is told to use.
+        assertThat(decDynamicTable.capacity(), is(4096L));
+
+        String value = new String(new char[100]).replace('\0', 'v');
+        for (int i = 0; i < 1000; i++) {
+            // Encode every field line twice, so the second one refers to the dynamic table.
+            for (int j = 0; j < 2; j++) {
+                resetState();
+                encHeaders.add("x-request-" + i, value);
+                encode(out, encHeaders);
+                decode(out, decHeaders);
+                assertThat(decHeaders.size(), is(1));
+                verifyDecodedHeader("x-request-" + i, value);
+                assertThat("Encoder dynamic table exceeds local capacity.",
+                        encDynamicTable.size(), lessThanOrEqualTo(4096L));
+            }
+        }
+        // The dynamic table was still used, entries were evicted rather than retained.
+        assertThat(encDynamicTable.insertCount(), is(1000));
+        assertThat(decDynamicTable.insertCount(), is(1000));
+    }
+
+    @Test
+    public void encoderTableCapacityIsCappedByDefault() throws Exception {
+        // Uses the same constructor as Http3ConnectionHandler.
+        setup(QpackUtil.MAX_HEADER_TABLE_SIZE, 0, 10, null);
+        assertThat(encDynamicTable.capacity(), is(QpackEncoder.DEFAULT_MAX_ENCODER_TABLE_CAPACITY));
+        assertThat(decDynamicTable.capacity(), is(QpackEncoder.DEFAULT_MAX_ENCODER_TABLE_CAPACITY));
+    }
+
+    @Test
+    public void encoderTableCapacityKeepsLowerPeerMaximumByDefault() throws Exception {
+        setup(1024, 0, 10, null);
+        assertThat(encDynamicTable.capacity(), is(1024L));
+        assertThat(decDynamicTable.capacity(), is(1024L));
+    }
+
+    @Test
+    public void entriesBelowDrainThresholdAreStillInserted() throws Exception {
+        setup(QpackUtil.MAX_HEADER_TABLE_SIZE, 0, 10, 2048L);
+        // Three of these (521 bytes each) stay below the 90% drain threshold, but leave too little room for a fourth.
+        String value = new String(new char[479]).replace('\0', 'v');
+        for (int i = 0; i < 10; i++) {
+            resetState();
+            encHeaders.add("x-header-" + i, value);
+            encode(out, encHeaders);
+            decode(out, decHeaders);
+            assertThat(decHeaders.size(), is(1));
+            verifyDecodedHeader("x-header-" + i, value);
+        }
+        assertThat(encDynamicTable.insertCount(), is(10));
+        assertThat(decDynamicTable.insertCount(), is(10));
+    }
+
+    @Test
+    public void entryLargerThanDrainThresholdDoesNotDesyncInsertCount() throws Exception {
+        setup(65536, 0, 10, 512L);
+
+        // Larger than 90% of the capacity, so the whole table is evicted once this is acknowledged.
+        resetState();
+        String bigValue = new String(new char[440]).replace('\0', 'b');
+        encHeaders.add("x-big", bigValue);
+        encode(out, encHeaders);
+        decode(out, decHeaders);
+        verifyDecodedHeader("x-big", bigValue);
+        assertThat(encDynamicTable.size(), is(0L));
+
+        for (int i = 0; i < 3; i++) {
+            resetState();
+            encHeaders.add("foo", "bar");
+            encode(out, encHeaders);
+            decode(out, decHeaders);
+            assertThat(decHeaders.size(), is(1));
+            verifyDecodedHeader("foo", "bar");
+        }
+        assertThat(encDynamicTable.insertCount(), is(decDynamicTable.insertCount()));
+    }
+
+    @Test
+    public void noInsertWhenEncoderStreamIsNotWritable() throws Exception {
+        setup(256, 0);
+        attributes.encoderStream().unsafe().outboundBuffer().setUserDefinedWritability(1, false);
+        assertThat(attributes.encoderStream().isWritable(), is(false));
+
+        encHeaders.add("foo", "bar");
+        encode(out, encHeaders);
+        assertThat(encDynamicTable.insertCount(), is(0));
+        decode(out, decHeaders);
+        verifyDecodedHeader("foo", "bar");
+    }
+
+    @Test
+    public void insertWithDynamicNameReference() throws Exception {
+        setup(256, 0);
+        String[][] headers = { { "x-a", "1" }, { "x-b", "1" }, { "x-b", "2" }, { "x-a", "2" } };
+        for (int i = 0; i < 2; i++) {
+            for (String[] header : headers) {
+                resetState();
+                encHeaders.add(header[0], header[1]);
+                encode(out, encHeaders);
+                decode(out, decHeaders);
+                assertThat(decHeaders.size(), is(1));
+                verifyDecodedHeader(header[0], header[1]);
+            }
+        }
+        assertThat(decDynamicTable.insertCount(), is(4));
+    }
+
     private void resetState() {
         out.clear();
         encHeaders.clear();
@@ -629,6 +752,12 @@ public class QpackEncoderDecoderTest {
     }
 
     private void setup(long maxTableCapacity, int maxBlockedStreams, int expectedTableFreePercentage) throws Exception {
+        // Do not cap the encoder table locally, so these tests do not depend on the default limit.
+        setup(maxTableCapacity, maxBlockedStreams, expectedTableFreePercentage, (Long) QpackUtil.MAX_HEADER_TABLE_SIZE);
+    }
+
+    private void setup(long maxTableCapacity, int maxBlockedStreams, int expectedTableFreePercentage,
+                       @Nullable Long maxEncoderTableCapacity) throws Exception {
         attributes = new QpackAttributes(parent, false);
         Http3.setQpackAttributes(parent, attributes);
         maxEntries = Math.toIntExact(QpackUtil.maxEntries(maxTableCapacity));
@@ -643,7 +772,8 @@ public class QpackEncoderDecoderTest {
         encDynamicTable = new QpackEncoderDynamicTable(16, expectedTableFreePercentage);
         decDynamicTable = new QpackDecoderDynamicTable();
         decoder = new QpackDecoder(maxTableCapacity, maxBlockedStreams, decDynamicTable, syncStrategy);
-        encoder = new QpackEncoder(encDynamicTable, sensitivityDetector);
+        encoder = maxEncoderTableCapacity == null ? new QpackEncoder(encDynamicTable, sensitivityDetector) :
+                new QpackEncoder(encDynamicTable, sensitivityDetector, maxEncoderTableCapacity);
         if (maxBlockedStreams > 0) {
             suspendedEncoderInstructions = new LinkedBlockingQueue<>();
         }
