@@ -24,11 +24,15 @@ import io.netty.channel.ChannelInboundHandler;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.compression.Brotli;
 import io.netty.handler.codec.compression.DecompressionException;
+import io.netty.handler.codec.compression.SnappyFrameEncoder;
+import io.netty.handler.codec.compression.Zstd;
+import io.netty.handler.codec.compression.ZstdEncoder;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http2.Http2TestUtil.Http2Runnable;
@@ -53,6 +57,7 @@ import org.mockito.stubbing.Answer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.Random;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
@@ -66,6 +71,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
@@ -361,7 +367,45 @@ public class DataCompressionHttp2Test {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = { "snappy", "zstd" })
+    public void encodingMessageLargerThanWindow(final String encoding) throws Exception {
+        assumeTrue(!"zstd".equals(encoding) || Zstd.isAvailable());
+        final byte[] bytes = new byte[128 * 1024];
+        // Compressible enough for a compressed ZSTD block, but still larger than the default window on the wire.
+        Random random = new Random(0);
+        for (int i = 0; i < bytes.length; ++i) {
+            bytes[i] = (byte) (random.nextInt(64) + 32);
+        }
+        bootstrapEnv(bytes.length, true);
+        final ByteBuf data = Unpooled.wrappedBuffer(bytes);
+        final ChannelPromise written = newPromiseClient();
+        try {
+            clientChannel.eventLoop().submit(new Callable<Void>() {
+                @Override
+                public Void call() throws Http2Exception {
+                    clientEncoder.writeHeaders(ctxClient(), 3, new DefaultHttp2Headers().method(POST).path(PATH)
+                            .set(HttpHeaderNames.CONTENT_ENCODING, encoding), 0, false, newPromiseClient());
+                    clientEncoder.writeData(ctxClient(), 3, data.retain(), 0, true, written);
+                    clientHandler.flush(ctxClient());
+                    return null;
+                }
+            }).sync();
+            boolean completed = written.await(5, SECONDS);
+            assertThat(completed).as("Request DATA write completed").isTrue();
+            assertThat(written.isSuccess()).as("Request DATA write succeeded").isTrue();
+            awaitServer();
+            assertThat(serverOut.toByteArray()).as("Decompressed request body").isEqualTo(bytes);
+        } finally {
+            data.release();
+        }
+    }
+
     private void bootstrapEnv(int serverOutSize) throws Exception {
+        bootstrapEnv(serverOutSize, false);
+    }
+
+    private void bootstrapEnv(int serverOutSize, final boolean largeCompressionBlocks) throws Exception {
         final CountDownLatch prefaceWrittenLatch = new CountDownLatch(1);
         serverOut = new ByteArrayOutputStream(serverOutSize);
         serverLatch = new CountDownLatch(1);
@@ -450,7 +494,19 @@ public class DataCompressionHttp2Test {
                 clientConnection.local().flowController(
                         new DefaultHttp2LocalFlowController(clientConnection).frameWriter(frameWriter));
                 clientEncoder = new CompressorHttp2ConnectionEncoder(
-                        new DefaultHttp2ConnectionEncoder(clientConnection, frameWriter));
+                        new DefaultHttp2ConnectionEncoder(clientConnection, frameWriter)) {
+                    @Override
+                    protected EmbeddedChannel newContentCompressor(ChannelHandlerContext ctx, CharSequence encoding)
+                            throws Http2Exception {
+                        if (largeCompressionBlocks && HttpHeaderValues.SNAPPY.contentEqualsIgnoreCase(encoding)) {
+                            return new EmbeddedChannel(SnappyFrameEncoder.snappyEncoderWithJumboFrames());
+                        }
+                        if (largeCompressionBlocks && HttpHeaderValues.ZSTD.contentEqualsIgnoreCase(encoding)) {
+                            return new EmbeddedChannel(new ZstdEncoder(3, 128 * 1024, Integer.MAX_VALUE));
+                        }
+                        return super.newContentCompressor(ctx, encoding);
+                    }
+                };
 
                 Http2ConnectionDecoder decoder =
                         new DefaultHttp2ConnectionDecoder(clientConnection, clientEncoder,
