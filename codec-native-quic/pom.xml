@@ -102,9 +102,11 @@
         <cargoTarget>--target=${quicheTarget}</cargoTarget>
         <quicheBuildDir>${quicheSourceDir}/target/${quicheTarget}/release</quicheBuildDir>
         <cmakeAsmFlags />
-        <cmakeCFlags />
+        <!-- These override CMAKE_<LANG>_FLAGS_RELEASE, so restore the MSVC release defaults (optimize and /DNDEBUG)
+             to make sure asserts are disabled. -->
+        <cmakeCFlags>/O2 /Ob2 /DNDEBUG</cmakeCFlags>
         <!-- Disable one warning to be able to build on windows -->
-        <cmakeCxxFlags>/wd4091</cmakeCxxFlags>
+        <cmakeCxxFlags>/wd4091 /O2 /Ob2 /DNDEBUG</cmakeCxxFlags>
         <libssl>ssl.lib</libssl>
         <libcrypto>crypto.lib</libcrypto>
         <libquiche>quiche.lib</libquiche>
