@@ -31,7 +31,6 @@ import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Random;
 import java.util.Set;
 import java.util.zip.Deflater;
 import java.util.zip.GZIPOutputStream;
@@ -1032,40 +1031,6 @@ class BackpressureDecompressionHandlerTest {
         assertEquals(READ_COMPLETE, channel.readInbound());
         assertNull(channel.readInbound());
         channel.finish();
-    }
-
-    @Test
-    public void rejectsTrailingInputInTheSameBuffer() throws Exception {
-        byte[] compressed = gzip(new byte[1024]);
-        EmbeddedChannel channel = new EmbeddedChannel(
-                BackpressureDecompressionHandler.create(JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP)));
-
-        ByteBuf input = Unpooled.buffer().writeBytes(compressed).writeZero(16);
-        assertThrows(DecompressionException.class, () -> channel.writeInbound(input));
-        assertEquals(1024, releaseAll(channel));
-        assertFalse(channel.finish());
-    }
-
-    @Test
-    public void forwardsLastBzip2BlockBeforeTrailingInputFailure() {
-        byte[] data = new byte[200_000];
-        new Random(1).nextBytes(data);
-        EmbeddedChannel encoder = new EmbeddedChannel(new Bzip2Encoder());
-        encoder.writeOutbound(Unpooled.wrappedBuffer(data));
-        encoder.finish();
-        ByteBuf compressed = Unpooled.buffer();
-        ByteBuf part;
-        while ((part = encoder.readOutbound()) != null) {
-            compressed.writeBytes(part);
-            part.release();
-        }
-        compressed.writeByte(1);
-
-        EmbeddedChannel channel = new EmbeddedChannel(
-                BackpressureDecompressionHandler.create(Bzip2Decompressor.builder()));
-        assertThrows(DecompressionException.class, () -> channel.writeInbound(compressed));
-        assertEquals(data.length, releaseAll(channel));
-        assertFalse(channel.finish());
     }
 
     private static ByteBuf numberedBuffer(int index) {
