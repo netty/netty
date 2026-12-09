@@ -43,6 +43,8 @@ abstract class ExtendedOpenSslSession extends ExtendedSSLSession implements Open
             "SHA512withRSA", "SHA512withECDSA", "SHA384withRSA", "SHA384withECDSA", "SHA256withRSA",
             "SHA256withECDSA", "SHA224withRSA", "SHA224withECDSA", "SHA1withRSA", "SHA1withECDSA",
             "RSASSA-PSS",
+            // Not in Conscrypt's list. The JDK trust manager rejects certificates signed with anything missing here.
+            "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
     };
 
     private final OpenSslInternalSession wrapped;

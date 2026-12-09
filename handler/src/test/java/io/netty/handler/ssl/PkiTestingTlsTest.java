@@ -340,6 +340,71 @@ public class PkiTestingTlsTest {
         assertThat(peerAlgorithms.get()).contains("Ed25519");
     }
 
+    static List<Arguments> caSignatureAlgorithms() {
+        List<CertificateBuilder.Algorithm> algorithms = new ArrayList<>();
+        algorithms.add(CertificateBuilder.Algorithm.ed25519);
+        // The JDK can verify ML-DSA signatures since Java 24.
+        if (PlatformDependent.javaVersion() >= 24) {
+            algorithms.add(CertificateBuilder.Algorithm.mlDsa44);
+            algorithms.add(CertificateBuilder.Algorithm.mlDsa65);
+            algorithms.add(CertificateBuilder.Algorithm.mlDsa87);
+        }
+        List<String> protocols = new ArrayList<>();
+        protocols.add("TLSv1.2");
+        if (OpenSsl.isTlsv13Supported()) {
+            protocols.add("TLSv1.3");
+        }
+        List<Arguments> args = new ArrayList<>();
+        for (CertificateBuilder.Algorithm algorithm : algorithms) {
+            for (String protocol : protocols) {
+                args.add(Arguments.of(algorithm, protocol));
+            }
+        }
+        return args;
+    }
+
+    /**
+     * The OPENSSL provider passes its session to the JDK trust manager, which only trusts a certificate chain that is
+     * signed with the session's local supported signature algorithms. Certificates with a classical key that are
+     * signed by an Ed25519 or ML-DSA CA must be trusted on both sides of a mutually authenticated connection.
+     */
+    @EnabledForJreRange(min = JRE.JAVA_15)
+    @EnabledIf("isOpenSslAvailable")
+    @ParameterizedTest
+    @MethodSource("caSignatureAlgorithms")
+    void trustCertificatesSignedByCa(CertificateBuilder.Algorithm caAlgorithm, String protocol) throws Exception {
+        X509Bundle ca = new CertificateBuilder()
+                .algorithm(caAlgorithm)
+                .setIsCertificateAuthority(true)
+                .subject("CN=ca")
+                .buildSelfSigned();
+        X509Bundle cert = new CertificateBuilder()
+                .algorithm(CertificateBuilder.Algorithm.ecp256)
+                .subject("CN=localhost")
+                .buildIssuedBy(ca);
+
+        final SslContext serverContext = SslContextBuilder.forServer(cert.toKeyManagerFactory())
+                .trustManager(ca.toTrustManagerFactory())
+                .clientAuth(ClientAuth.REQUIRE)
+                .sslProvider(SslProvider.OPENSSL)
+                .protocols(protocol)
+                .build();
+        final SslContext clientContext = SslContextBuilder.forClient()
+                .keyManager(cert.toKeyManagerFactory())
+                .trustManager(ca.toTrustManagerFactory())
+                .sslProvider(SslProvider.OPENSSL)
+                .serverName(new SNIHostName("localhost"))
+                .protocols(protocol)
+                .build();
+
+        SSLSession session = testTlsConnection(serverContext, clientContext, null);
+        assertThat(session.getPeerCertificates()[0]).isEqualTo(cert.getCertificate());
+    }
+
+    static boolean isOpenSslAvailable() {
+        return OpenSsl.isAvailable() && OpenSsl.supportsKeyManagerFactory();
+    }
+
     static boolean isBoringSSLAvailable() {
         return OpenSsl.isBoringSSL() && OpenSsl.isTlsv13Supported();
     }
