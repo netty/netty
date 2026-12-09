@@ -154,6 +154,38 @@ public class SnappyFrameDecoderTest {
         actual.release();
     }
 
+    @Test
+    public void testCompressedDataLargerThanAnyValidChunkThrowsException() {
+        // Only the chunk header is sent, the declared length alone must be rejected.
+        final ByteBuf in = Unpooled.wrappedBuffer(new byte[] {
+            (byte) 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59,
+            0x00, 0x0a, 0x00, 0x06 // 4 + 5 + 6 * 65536 + 1
+        });
+
+        assertThrows(DecompressionException.class, () -> channel.writeInbound(in));
+    }
+
+    @Test
+    public void testLeastEfficientCompressedDataDecodes() throws Exception {
+        ByteBuf in = Unpooled.buffer();
+        in.writeBytes(new byte[] { (byte) 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59 });
+        in.writeByte(0x00);
+        in.writeMediumLE(4 + 3 + 6 * 65536);
+        in.writeInt(0); // checksum, not validated
+        in.writeBytes(new byte[] { (byte) 0x80, (byte) 0x80, 0x04 }); // preamble length: 65536
+        for (int i = 0; i < 65536; i++) {
+            in.writeByte(63 << 2); // literal tag, length in the next 4 bytes
+            in.writeIntLE(0); // length - 1
+            in.writeByte('a');
+        }
+
+        assertTrue(channel.writeInbound(in));
+
+        ByteBuf actual = channel.readInbound();
+        assertEquals(65536, actual.readableBytes());
+        actual.release();
+    }
+
     @ParameterizedTest
     @CsvSource({
             "false, 0", "false, 1", "false, 2", "false, 3", "false, 4",

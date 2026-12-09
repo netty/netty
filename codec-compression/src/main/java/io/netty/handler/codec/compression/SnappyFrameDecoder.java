@@ -51,8 +51,10 @@ public class SnappyFrameDecoder extends ByteToMessageDecoder {
     private static final int MIN_UNCOMPRESSED_DATA_SIZE = 4;
     // See https://github.com/google/snappy/blob/1.1.9/framing_format.txt#L82
     private static final int MAX_DECOMPRESSED_DATA_SIZE = 65536;
-    // See https://github.com/google/snappy/blob/1.1.9/framing_format.txt#L82
-    private static final int MAX_COMPRESSED_CHUNK_SIZE = 16777216 - 1;
+    // The largest chunk that can decode to MAX_DECOMPRESSED_DATA_SIZE: a 4-byte checksum, a preamble of up to
+    // 5 bytes, and 6 bytes per decoded byte, which is a 1-byte literal with a 4-byte length.
+    // The chunk header could declare up to 16777215 bytes, and all of them are buffered before decoding.
+    private static final int MAX_COMPRESSED_CHUNK_SIZE = 4 + 5 + 6 * MAX_DECOMPRESSED_DATA_SIZE;
     // A compressed chunk contains a 4-byte masked checksum followed by a Snappy stream.
     private static final int MIN_COMPRESSED_CHUNK_SIZE = 5;
 
