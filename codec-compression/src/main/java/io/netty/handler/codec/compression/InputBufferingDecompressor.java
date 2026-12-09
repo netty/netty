@@ -27,6 +27,11 @@ import io.netty.handler.codec.ByteToMessageDecoder;
 abstract class InputBufferingDecompressor implements Decompressor {
     protected final ByteBufAllocator allocator;
     private ByteBuf cumulation;
+    /**
+     * Whether {@link #cumulation} was allocated by this class. If not, it is an input buffer the caller passed in,
+     * which may be read-only or share memory with buffers the caller still uses, so we must not modify it.
+     */
+    private boolean cumulationOwned;
 
     InputBufferingDecompressor(ByteBufAllocator allocator) {
         this.allocator = allocator;
@@ -38,8 +43,12 @@ abstract class InputBufferingDecompressor implements Decompressor {
             buf.release();
             return;
         }
+        boolean owned = false;
         if (this.cumulation != null) {
-            buf = ByteToMessageDecoder.MERGE_CUMULATOR.cumulate(allocator, this.cumulation, buf);
+            // If the caller passed the buffer we already hold again, its ownership does not change. Otherwise
+            // cumulate always returns a buffer we allocated.
+            owned = buf != this.cumulation || this.cumulationOwned;
+            buf = cumulate(this.cumulation, buf);
             this.cumulation = null;
         }
         try {
@@ -50,9 +59,63 @@ abstract class InputBufferingDecompressor implements Decompressor {
         }
         if (buf.isReadable()) {
             this.cumulation = buf;
+            this.cumulationOwned = owned;
         } else {
             buf.release();
         }
+    }
+
+    /**
+     * Append {@code in} to the buffered input. Both buffers are released (or reused) by this method. Unless
+     * {@code in} is the buffered input itself, the returned buffer is one this class allocated.
+     */
+    private ByteBuf cumulate(ByteBuf cumulation, ByteBuf in) {
+        if (cumulation == in) {
+            // The caller passed the buffer we already hold again, e.g. after writing more data to it, so it is
+            // retained twice. Release it once, like MERGE_CUMULATOR does.
+            in.release();
+            return cumulation;
+        }
+        if (cumulationOwned) {
+            // Free up the space taken by input that was already consumed, like ByteToMessageDecoder does. Without
+            // this, a decompressor that keeps a partial chunk buffered would grow the cumulation with every new
+            // input buffer. Only compact if nobody else holds a reference to the buffer (e.g. a retained slice
+            // that was returned as output), and the subclass does not rely on the buffer contents staying in place.
+            try {
+                if (cumulation.refCnt() == 1 && canDiscardReadBytes()) {
+                    cumulation.discardSomeReadBytes();
+                }
+            } catch (Throwable t) {
+                // The caller handed over ownership of in, so release it. The cumulation is still referenced by
+                // this decompressor and released on close().
+                in.release();
+                throw t;
+            }
+            // Releases in, and returns either cumulation or a new buffer that replaces it.
+            return ByteToMessageDecoder.MERGE_CUMULATOR.cumulate(allocator, cumulation, in);
+        }
+        // The cumulation is an input buffer of the caller. Copy it instead of appending to it, so that we never
+        // write to a buffer we do not own.
+        int oldBytes = cumulation.readableBytes();
+        int newBytes = in.readableBytes();
+        ByteBuf merged = null;
+        try {
+            merged = allocator.buffer(oldBytes + newBytes);
+            // Consume in, like MERGE_CUMULATOR does, in case the caller still holds a reference to it.
+            merged.writeBytes(cumulation, cumulation.readerIndex(), oldBytes)
+                    .writeBytes(in, newBytes);
+        } catch (Throwable t) {
+            if (merged != null) {
+                merged.release();
+            }
+            // The caller handed over ownership of in, so release it. The cumulation is still referenced by this
+            // decompressor and released on close().
+            in.release();
+            throw t;
+        }
+        cumulation.release();
+        in.release();
+        return merged;
     }
 
     @Override
@@ -72,6 +135,26 @@ abstract class InputBufferingDecompressor implements Decompressor {
             this.cumulation = null;
         }
         return output;
+    }
+
+    /**
+     * Whether the bytes already consumed from the buffered input may be discarded, which moves the unread bytes
+     * within the buffer. Subclasses that keep a reference to the buffer contents (e.g. by handing its backing array
+     * to native code) must return {@code false} while they do so.
+     *
+     * @return {@code true} if read bytes may be discarded
+     */
+    boolean canDiscardReadBytes() {
+        return true;
+    }
+
+    /**
+     * Capacity of the buffered input, for tests.
+     *
+     * @return The capacity of the input buffer, or {@code 0} if no input is buffered
+     */
+    final int bufferedCapacity() {
+        return cumulation == null ? 0 : cumulation.capacity();
     }
 
     /**

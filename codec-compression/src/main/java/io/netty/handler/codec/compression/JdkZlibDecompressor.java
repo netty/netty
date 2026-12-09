@@ -192,6 +192,12 @@ public final class JdkZlibDecompressor extends InputBufferingDecompressor {
         }
     }
 
+    @Override
+    boolean canDiscardReadBytes() {
+        // The inflater holds a reference to the backing array of the input buffer, so we must not move its contents.
+        return !inputBufferInInflater;
+    }
+
     private void consumeInput(ByteBuf buf) {
         if (inputBufferInInflater) {
             buf.readerIndex(buf.writerIndex() - inflater.getRemaining());
