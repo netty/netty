@@ -195,6 +195,8 @@ public final class JdkZlibDecompressor extends InputBufferingDecompressor {
     @Override
     boolean canDiscardReadBytes() {
         // The inflater holds a reference to the backing array of the input buffer, so we must not move its contents.
+        // This is defensive: addInput is only valid in NEED_INPUT, where inputBufferInInflater is false, and
+        // processInput would throw anyway if it were true.
         return !inputBufferInInflater;
     }
 

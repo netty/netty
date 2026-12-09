@@ -210,6 +210,33 @@ public class InputBufferingDecompressorTest {
     }
 
     @Test
+    public void callerBufferStaysUnownedAfterDrainedCumulation() throws DecompressionException {
+        TestInputBufferingDecompressor decompressor = new TestInputBufferingDecompressor();
+        ByteBuf first = Unpooled.wrappedBuffer(new byte[] {5, 6}).asReadOnly();
+        ByteBuf second = Unpooled.wrappedBuffer(new byte[] {7, 8}).asReadOnly();
+        try {
+            // Each processInput call consumes one byte. Two inputs give a cumulation the decompressor owns.
+            decompressor.addInput(Unpooled.wrappedBuffer(new byte[] {1, 2}));
+            decompressor.addInput(Unpooled.wrappedBuffer(new byte[] {3, 4}));
+            // processOutput drains the owned cumulation and then fails, so the drained cumulation stays buffered.
+            decompressor.processOutputException = new DecompressionException("output failed");
+            assertThrows(DecompressionException.class, decompressor::takeOutput);
+            decompressor.processOutputException = null;
+            assertThat(decompressor.available()).isZero();
+
+            // The merge cumulator now uses the caller's read-only buffer directly. It must not be treated as
+            // ours, or the next call would compact it.
+            decompressor.addInput(first);
+            decompressor.addInput(second);
+            assertThat(decompressor.available()).isEqualTo(2);
+        } finally {
+            decompressor.close();
+        }
+        assertThat(first.refCnt()).isZero();
+        assertThat(second.refCnt()).isZero();
+    }
+
+    @Test
     public void fastLzBufferedInputStaysBounded() throws DecompressionException {
         byte[] data = incompressibleData();
         ByteBuf compressed = fastLzCompress(data);
@@ -279,6 +306,33 @@ public class InputBufferingDecompressorTest {
         }
     }
 
+    @Test
+    public void snappySkippableChunksBufferedInputStaysBounded() throws DecompressionException {
+        SnappyFrameDecompressor decompressor =
+                new SnappyFrameDecompressor(SnappyFrameDecompressor.builder(), ByteBufAllocator.DEFAULT);
+        try {
+            // Stream identifier, plus the first two bytes of the header of the first skippable chunk.
+            ByteBuf first = Unpooled.buffer();
+            first.writeByte(0xff).writeMediumLE(6).writeBytes(new byte[] {'s', 'N', 'a', 'P', 'p', 'Y'});
+            first.writeByte(0x80).writeByte(1);
+            feed(decompressor, first, null);
+            int maxCapacity = 0;
+            for (int i = 0; i < 100000; i++) {
+                // Rest of the current skippable chunk (two header bytes, one data byte), then the first two
+                // header bytes of the next one, so every read ends in the middle of a chunk header.
+                ByteBuf next = Unpooled.buffer(5);
+                next.writeShortLE(0).writeByte(0).writeByte(0x80).writeByte(1);
+                assertThat(feed(decompressor, next, null)).isZero();
+                assertThat(decompressor.available()).isEqualTo(2);
+                maxCapacity = Math.max(maxCapacity, decompressor.bufferedCapacity());
+            }
+            // Before the fix the buffered input grew with the total input, to several hundred KiB.
+            assertThat(maxCapacity).isLessThan(1024);
+        } finally {
+            decompressor.close();
+        }
+    }
+
     /**
      * Check that the output matches the original data, i.e. was not changed while it was held, and release it.
      */
@@ -339,33 +393,6 @@ public class InputBufferingDecompressorTest {
         }
     }
 
-    @Test
-    public void snappySkippableChunksBufferedInputStaysBounded() throws DecompressionException {
-        SnappyFrameDecompressor decompressor =
-                new SnappyFrameDecompressor(SnappyFrameDecompressor.builder(), ByteBufAllocator.DEFAULT);
-        try {
-            // Stream identifier, plus the first two bytes of the header of the first skippable chunk.
-            ByteBuf first = Unpooled.buffer();
-            first.writeByte(0xff).writeMediumLE(6).writeBytes(new byte[] {'s', 'N', 'a', 'P', 'p', 'Y'});
-            first.writeByte(0x80).writeByte(1);
-            feed(decompressor, first, null);
-            int maxCapacity = 0;
-            for (int i = 0; i < 100000; i++) {
-                // Rest of the current skippable chunk (two header bytes, one data byte), then the first two
-                // header bytes of the next one, so every read ends in the middle of a chunk header.
-                ByteBuf next = Unpooled.buffer(5);
-                next.writeShortLE(0).writeByte(0).writeByte(0x80).writeByte(1);
-                assertThat(feed(decompressor, next, null)).isZero();
-                assertThat(decompressor.available()).isEqualTo(2);
-                maxCapacity = Math.max(maxCapacity, decompressor.bufferedCapacity());
-            }
-            // Before the fix the buffered input grew with the total input, to several hundred KiB.
-            assertThat(maxCapacity).isLessThan(1024);
-        } finally {
-            decompressor.close();
-        }
-    }
-
     /**
      * Add one input buffer and take all output it produces, appending it to {@code sink} if that is not null.
      *
@@ -398,6 +425,7 @@ public class InputBufferingDecompressorTest {
         int processInputCalls;
         DecompressionException processInputException;
         DecompressionException statusException;
+        DecompressionException processOutputException;
         ByteBuf lastOutput;
 
         TestInputBufferingDecompressor() {
@@ -416,10 +444,14 @@ public class InputBufferingDecompressorTest {
         }
 
         @Override
-        ByteBuf processOutput(ByteBuf buf) {
+        ByteBuf processOutput(ByteBuf buf) throws DecompressionException {
             ByteBuf output = allocator.buffer(buf.readableBytes());
             output.writeBytes(buf);
             lastOutput = output;
+            if (processOutputException != null) {
+                output.release();
+                throw processOutputException;
+            }
             return output;
         }
 

@@ -45,11 +45,14 @@ abstract class InputBufferingDecompressor implements Decompressor {
         }
         boolean owned = false;
         if (this.cumulation != null) {
-            // If the caller passed the buffer we already hold again, its ownership does not change. Otherwise
-            // cumulate always returns a buffer we allocated.
-            owned = buf != this.cumulation || this.cumulationOwned;
-            buf = cumulate(this.cumulation, buf);
+            ByteBuf in = buf;
+            boolean sameBuffer = this.cumulation == in;
+            buf = cumulate(this.cumulation, in);
             this.cumulation = null;
+            // Derive ownership from the result: a buffer other than the input was allocated by us. The input
+            // itself can come back if it is the buffer we already hold (ownership unchanged), or if the merge
+            // cumulator uses it directly because our cumulation was drained (then it is the caller's buffer).
+            owned = buf != in || sameBuffer && this.cumulationOwned;
         }
         try {
             processInput(buf);
@@ -66,8 +69,8 @@ abstract class InputBufferingDecompressor implements Decompressor {
     }
 
     /**
-     * Append {@code in} to the buffered input. Both buffers are released (or reused) by this method. Unless
-     * {@code in} is the buffered input itself, the returned buffer is one this class allocated.
+     * Append {@code in} to the buffered input. Both buffers are released (or reused) by this method. The returned
+     * buffer is either {@code in} itself or a buffer this class allocated.
      */
     private ByteBuf cumulate(ByteBuf cumulation, ByteBuf in) {
         if (cumulation == in) {
