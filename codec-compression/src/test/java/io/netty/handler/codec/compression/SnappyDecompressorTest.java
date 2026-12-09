@@ -178,4 +178,45 @@ public class SnappyDecompressorTest extends AbstractDecompressorTest {
             assertThrows(DecompressionException.class, decompressor::endOfInput);
         }
     }
+
+    @Test
+    public void rejectsCompressedChunkLargerThanAnyValidChunk() throws Exception {
+        // Only the chunk header is sent, the declared length alone must be rejected.
+        ByteBuf in = Unpooled.wrappedBuffer(new byte[] {
+                (byte) 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59,
+                0x00, 0x0a, 0x00, 0x06 // 4 + 5 + 6 * 65536 + 1
+        });
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            assertThrows(DecompressionException.class, () -> decompressor.addInput(in));
+        }
+    }
+
+    @Test
+    public void decodesLeastEfficientCompressedChunk() throws Exception {
+        ByteBuf in = Unpooled.buffer();
+        in.writeBytes(new byte[] { (byte) 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59 });
+        in.writeByte(0x00);
+        in.writeMediumLE(4 + 3 + 6 * 65536);
+        in.writeInt(0); // checksum, not validated
+        in.writeBytes(new byte[] { (byte) 0x80, (byte) 0x80, 0x04 }); // preamble length: 65536
+        for (int i = 0; i < 65536; i++) {
+            in.writeByte(63 << 2); // literal tag, length in the next 4 bytes
+            in.writeIntLE(0); // length - 1
+            in.writeByte('a');
+        }
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(in);
+            int total = 0;
+            while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                ByteBuf output = decompressor.takeOutput();
+                total += output.readableBytes();
+                output.release();
+            }
+            assertEquals(65536, total);
+        }
+    }
 }
