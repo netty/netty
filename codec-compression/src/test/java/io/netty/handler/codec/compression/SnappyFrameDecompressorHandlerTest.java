@@ -22,4 +22,10 @@ public class SnappyFrameDecompressorHandlerTest extends SnappyFrameDecoderTest {
     protected ChannelHandler createDecoder() {
         return BackpressureDecompressionHandler.create(SnappyFrameDecompressor.builder());
     }
+
+    @Override
+    protected ChannelHandler createDecoder(boolean validateChecksums) {
+        return BackpressureDecompressionHandler.create(
+                SnappyFrameDecompressor.builder().validateChecksums(validateChecksums));
+    }
 }

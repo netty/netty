@@ -20,8 +20,9 @@ import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.ObjectUtil;
-import io.netty.util.internal.RecyclableArrayList;
 import io.netty.util.internal.UnstableApi;
+
+import java.util.ArrayDeque;
 
 /**
  * This is a base class for backpressure-aware decompressing handler. The purpose of this class is to share code
@@ -35,7 +36,16 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
      */
     private Decompressor decompressor;
 
-    private RecyclableArrayList heldBack;
+    /**
+     * Input messages (and framing messages and events) that wait for output that is held back by backpressure.
+     * {@code null} while no output is held back.
+     */
+    private ArrayDeque<Object> heldBack;
+
+    /**
+     * The held back messages that are being replayed, so that {@link #handlerRemoved} can forward the rest.
+     */
+    private ArrayDeque<Object> replaying;
 
     private boolean reading;
 
@@ -50,15 +60,11 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
      */
     private boolean demand;
 
-    /**
-     * {@code true} once the input ended, so that the remaining output is forwarded regardless of backpressure.
-     */
-    private boolean ignoreBackpressure;
-
     private final BackpressureGauge backpressureGauge;
 
     protected AbstractBackpressureDecompressionHandler(Builder builder) {
         this.backpressureGauge = builder.backpressureGaugeBuilder.build();
+        this.backpressureGauge.relieveBackpressure();
     }
 
     private Decompressor.Status decompressorStatus(ChannelHandlerContext ctx) {
@@ -98,7 +104,13 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
             return;
         }
 
-        channelRead0(ctx, msg);
+        if (msg instanceof HeldEvent) {
+            ctx.fireUserEventTriggered(((HeldEvent) msg).event);
+        } else if (msg instanceof HeldFramingMessage) {
+            fireFramingMessage(ctx, ((HeldFramingMessage) msg).message);
+        } else {
+            channelRead0(ctx, msg);
+        }
     }
 
     /**
@@ -190,92 +202,132 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
     protected abstract void fireEndOfOutput(ChannelHandlerContext ctx);
 
     /**
-     * Start decompressing a message.
+     * Start decompressing a message. If a previous message is still being decompressed, its decompressor is closed.
      *
      * @param builder The decompression format
      */
     protected final void beginDecompression(
             ChannelHandlerContext ctx, Decompressor.AbstractDecompressorBuilder builder) {
+        Decompressor previous = this.decompressor;
+        this.decompressor = null;
+        if (previous != null) {
+            try {
+                previous.close();
+            } catch (Exception e) {
+                ctx.fireExceptionCaught(e);
+            }
+        }
+        // Don't relieve backpressure here: several messages in one read cycle share the budget of that read.
         decompressor = builder.build(ctx.alloc());
-        backpressureGauge.relieveBackpressure();
         discardRemainingContent = false;
         anyMessageWrittenSinceReadStart = true;
     }
 
     /**
      * Send a framing message downstream, i.e. {@link BackpressureGauge#countNonByteMessage()}. You can also use this
-     * to send byte messages when processing non-compressed input.
+     * to send byte messages when processing non-compressed input. If output is held back by backpressure, the message
+     * is held back as well, so that it does not overtake that output.
      */
     protected final void fireFramingMessage(ChannelHandlerContext ctx, Object msg) {
+        if (heldBack != null) {
+            heldBack.add(new HeldFramingMessage(msg));
+            return;
+        }
         backpressureGauge.countNonByteMessage();
         anyMessageWrittenSinceReadStart = true;
         demand = false;
+        readPending = false;
         ctx.fireChannelRead(msg);
+    }
+
+    /**
+     * Send a user event downstream. If output is held back by backpressure, the event is held back as well, so that it
+     * does not overtake that output.
+     */
+    protected final void fireUserEventInOrder(ChannelHandlerContext ctx, Object evt) {
+        if (heldBack != null) {
+            heldBack.add(new HeldEvent(evt));
+        } else {
+            ctx.fireUserEventTriggered(evt);
+        }
     }
 
     @Override
     public final void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
+        while (completeReadCycle(ctx)) {
+            // fulfillDemandOutsideRead forwarded more output, which needs another channelReadComplete
+        }
+    }
+
+    /**
+     * @return {@code true} if output was forwarded outside a read cycle, and the read cycle needs to be completed
+     * again. This is to avoid recursion
+     */
+    private boolean completeReadCycle(ChannelHandlerContext ctx) throws Exception {
         if (!reading) {
             // No channelRead in this read cycle (e.g. upstream consumed a TLS handshake record), so nothing was
             // forwarded either.
             anyMessageWrittenSinceReadStart = false;
         }
-        do {
-            if (!anyMessageWrittenSinceReadStart) {
-                // we didn't forward any messages, so we need to ask upstream for more
-                reading = false;
-                boolean readPending = this.readPending;
-                this.readPending = false;
-                if (readPending) {
-                    demand = true;
-                    backpressureGauge.relieveBackpressure();
-                }
-                if (!isAutoRead(ctx) && decompressor != null && !backpressureGauge.backpressureLimitExceeded()) {
-                    ctx.read();
-                } else {
-                    backpressureGauge.increaseBackpressure();
-                    ctx.fireChannelReadComplete();
-                    if (!isAutoRead(ctx)) {
-                        if (decompressor == null) {
-                            if (readPending) {
-                                ctx.read();
-                            }
-                        } else if (demand) {
-                            // Too much input without any output for one read. Downstream still waits for a message,
-                            // so continue reading, but give other channels a chance first.
-                            ctx.executor().execute(() -> {
-                                if (demand && !ctx.isRemoved()) {
-                                    try {
-                                        read(ctx);
-                                    } catch (Exception e) {
-                                        ctx.fireExceptionCaught(e);
-                                    }
-                                }
-                            });
-                        }
-                    }
-                }
-                return;
-            }
-
-            // accept that we might not have hit the target.
-            backpressureGauge.increaseBackpressure();
-
-            ctx.fireChannelReadComplete();
+        if (!anyMessageWrittenSinceReadStart) {
+            // we didn't forward any messages, so we need to ask upstream for more
             reading = false;
+            boolean readPending = this.readPending;
+            this.readPending = false;
             if (readPending) {
-                readPending = false;
                 demand = true;
                 backpressureGauge.relieveBackpressure();
-                if (decompressor == null) {
-                    if (!isAutoRead(ctx)) {
-                        ctx.read();
+            }
+            if (heldBack != null) {
+                // The input of this read cycle is queued behind output that downstream did not ask for yet. Don't
+                // read more input, but serve a pending read from the held back output.
+                return demand && fulfillDemandOutsideRead(ctx);
+            }
+            if (!isAutoRead(ctx) && decompressor != null && !backpressureGauge.backpressureLimitExceeded()) {
+                ctx.read();
+            } else {
+                backpressureGauge.increaseBackpressure();
+                ctx.fireChannelReadComplete();
+                if (!isAutoRead(ctx)) {
+                    if (decompressor == null) {
+                        if (readPending) {
+                            ctx.read();
+                        }
+                    } else if (demand) {
+                        // Too much input without any output for one read. Downstream still waits for a message,
+                        // so continue reading, but give other channels a chance first.
+                        ctx.executor().execute(() -> {
+                            if (demand && !ctx.isRemoved()) {
+                                try {
+                                    read(ctx);
+                                } catch (Exception e) {
+                                    ctx.fireExceptionCaught(e);
+                                }
+                            }
+                        });
                     }
-                    return;
                 }
             }
+            return false;
+        }
 
-        } while (fulfillDemandOutsideRead(ctx));
+        // accept that we might not have hit the target.
+        backpressureGauge.increaseBackpressure();
+
+        ctx.fireChannelReadComplete();
+        reading = false;
+        if (readPending) {
+            readPending = false;
+            demand = true;
+            backpressureGauge.relieveBackpressure();
+            if (decompressor == null) {
+                if (!isAutoRead(ctx)) {
+                    ctx.read();
+                }
+                return false;
+            }
+        }
+        return fulfillDemandOutsideRead(ctx);
     }
 
     /**
@@ -292,8 +344,8 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
             return false;
         }
 
-        RecyclableArrayList heldBack = this.heldBack;
-        if (heldBack == null) {
+        ArrayDeque<Object> queue = this.heldBack;
+        if (queue == null) {
             ctx.read();
             return false;
         }
@@ -301,48 +353,63 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
         reading = true;
         anyMessageWrittenSinceReadStart = false;
         forwardOutput(ctx);
-        if (this.heldBack != heldBack) {
-            return false;
+        if (ctx.isRemoved()) {
+            // handlerRemoved forwarded the held back messages. Still complete the read cycle of the forwarded output.
+            return anyMessageWrittenSinceReadStart;
         }
         Decompressor.Status status = decompressor == null ? null : decompressorStatus(ctx);
-        if (this.heldBack != heldBack) {
-            return false;
+        if (ctx.isRemoved()) {
+            return anyMessageWrittenSinceReadStart;
         }
         if (status != Decompressor.Status.NEED_OUTPUT) {
+            // The held back output is forwarded, replay the held back input.
             this.heldBack = null;
-            if (heldBack.isEmpty() && !anyMessageWrittenSinceReadStart) {
-                heldBack.recycle();
-                return false;
-            } else {
-                // this sets reading = true
-                int messageIndex = 0;
-                boolean success = false;
-                try {
-                    // stop if a downstream handler removed this handler, the rest is released below
-                    while (messageIndex < heldBack.size() && !ctx.isRemoved()) {
-                        Object msg = heldBack.get(messageIndex++);
+            replaying = queue;
+            try {
+                Object msg;
+                while ((msg = queue.poll()) != null) {
+                    try {
                         channelRead(ctx, msg);
+                    } catch (Throwable t) {
+                        // Report the failure and keep going, like separate channelRead calls would.
+                        ctx.fireExceptionCaught(t);
                     }
-                    success = true;
-                } finally {
-                    while (messageIndex < heldBack.size()) {
-                        ReferenceCountUtil.release(heldBack.get(messageIndex++));
+                    if (ctx.isRemoved()) {
+                        // handlerRemoved forwarded the rest
+                        break;
                     }
-                    heldBack.recycle();
-                    if (!success) {
-                        // channelReadComplete won't run, don't swallow future reads
-                        reading = false;
+                    if (this.heldBack != null) {
+                        // The output is held back again. Keep the rest of the queue, in front of anything that was
+                        // added since.
+                        if (!queue.isEmpty()) {
+                            queue.addAll(this.heldBack);
+                            this.heldBack = queue;
+                        }
+                        break;
                     }
                 }
-                return true; // channelReadComplete(ctx)
+            } finally {
+                replaying = null;
             }
-        } else {
-            if (anyMessageWrittenSinceReadStart) {
-                return true; // channelReadComplete(ctx)
-            }
-            ctx.read();
-            return false;
         }
+        if (anyMessageWrittenSinceReadStart) {
+            return true; // channelReadComplete(ctx)
+        }
+        // Nothing was forwarded, e.g. because the held back output turned out to be empty. Downstream still waits for
+        // a message, so read more input unless the output is held back again.
+        reading = false;
+        if (this.heldBack == null && !ctx.isRemoved()) {
+            ctx.read();
+        }
+        return false;
+    }
+
+    /**
+     * @return {@code true} while in a read cycle, i.e. between a {@link #channelRead} and the following
+     * {@link #channelReadComplete}
+     */
+    final boolean isReading() {
+        return reading;
     }
 
     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
@@ -351,12 +418,14 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
     }
 
     private boolean downstreamMessageLimitExceeded(ChannelHandlerContext ctx) {
-        return !ignoreBackpressure && backpressureGauge.backpressureLimitExceeded() && !isAutoRead(ctx);
+        return backpressureGauge.backpressureLimitExceeded() && !isAutoRead(ctx);
     }
 
     @Override
     public final void read(ChannelHandlerContext ctx) throws Exception {
         if (decompressor == null) {
+            // A message that starts with this read gets the budget of this read.
+            backpressureGauge.relieveBackpressure();
             ctx.read();
             return;
         }
@@ -374,14 +443,50 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
     }
 
     /**
-     * Stop enforcing the backpressure limits, and forward the output and replay the input that is held back. Use this
-     * when the input ends, e.g. when the channel becomes inactive, so that the remaining output and the end of the
-     * input are not lost.
+     * Pass the end of the input to {@link #channelRead0} as {@code endOfInputMessage}, when the input ended without
+     * downstream asking for the remaining output, e.g. because the channel became inactive. The output that downstream
+     * did not ask for yet is forwarded up to the limit of one more read. Check whether the decompression finished
+     * afterwards, and if not, {@link #abortDecompression abort it}.
      */
-    protected final void ignoreBackpressure(ChannelHandlerContext ctx) throws Exception {
-        ignoreBackpressure = true;
-        if (heldBack != null && !reading && fulfillDemandOutsideRead(ctx)) {
+    protected final void channelReadEndOfInputWithFinalRead(ChannelHandlerContext ctx, Object endOfInputMessage)
+            throws Exception {
+        if (reading) {
             channelReadComplete(ctx);
+        }
+        backpressureGauge.relieveBackpressure();
+        if (heldBack != null) {
+            heldBack.add(endOfInputMessage);
+            if (fulfillDemandOutsideRead(ctx)) {
+                channelReadComplete(ctx);
+            }
+        } else {
+            channelRead(ctx, endOfInputMessage);
+            channelReadComplete(ctx);
+        }
+    }
+
+    /**
+     * Stop decompressing the current message: close the decompressor, release the held back messages, and report the
+     * failure downstream, followed by {@link #fireEndOfOutput}. Does nothing if no message is being decompressed.
+     */
+    protected final void abortDecompression(ChannelHandlerContext ctx, Exception cause) {
+        if (decompressor == null) {
+            return;
+        }
+        ArrayDeque<Object> heldBack = this.heldBack;
+        this.heldBack = null;
+        handleDecompressorException(ctx, cause);
+        if (heldBack != null) {
+            Object msg;
+            while ((msg = heldBack.poll()) != null) {
+                if (msg instanceof HeldEvent) {
+                    ctx.fireUserEventTriggered(((HeldEvent) msg).event);
+                } else if (msg instanceof HeldFramingMessage) {
+                    ReferenceCountUtil.release(((HeldFramingMessage) msg).message);
+                } else {
+                    ReferenceCountUtil.release(msg);
+                }
+            }
         }
     }
 
@@ -395,7 +500,7 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
                 case NEED_OUTPUT:
                     if (downstreamMessageLimitExceeded(ctx)) {
                         if (heldBack == null) {
-                            heldBack = RecyclableArrayList.newInstance();
+                            heldBack = new ArrayDeque<>();
                         }
                         return;
                     }
@@ -414,9 +519,7 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
                     backpressureGauge.countMessage(output.readableBytes());
                     anyMessageWrittenSinceReadStart = true;
                     demand = false;
-                    if (readPending) {
-                        readPending = false;
-                    }
+                    readPending = false;
                     ctx.fireChannelRead(wrapOutputBuffer(output));
                     if (this.decompressor != decompressor) {
                         return;
@@ -447,12 +550,18 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
         return output;
     }
 
+    /**
+     * Forward a held back input message when this handler is removed, like {@code ByteToMessageDecoder} forwards its
+     * buffered input. Subclasses can override this to translate or drop their own messages.
+     */
+    protected void forwardHeldMessageOnRemoval(ChannelHandlerContext ctx, Object msg) {
+        ctx.fireChannelRead(msg);
+    }
+
     @Override
     public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
-        if (readPending && !isAutoRead(ctx)) {
-            // the read cycle won't complete through this handler anymore
-            ctx.read();
-        }
+        // the read cycle won't complete through this handler anymore
+        boolean read = (readPending || demand) && !isAutoRead(ctx);
         reading = false;
         readPending = false;
         demand = false;
@@ -465,19 +574,64 @@ public abstract class AbstractBackpressureDecompressionHandler extends ChannelDu
             }
             decompressor = null;
         }
-        if (heldBack != null) {
-            RecyclableArrayList heldBack = this.heldBack;
-            this.heldBack = null;
-            try {
-                for (Object o : heldBack) {
-                    ReferenceCountUtil.release(o);
-                }
-            } finally {
-                heldBack.recycle();
+        ArrayDeque<Object> replaying = this.replaying;
+        ArrayDeque<Object> heldBack = this.heldBack;
+        this.replaying = null;
+        this.heldBack = null;
+        try {
+            boolean forwarded = forwardHeldMessagesOnRemoval(ctx, replaying);
+            forwarded |= forwardHeldMessagesOnRemoval(ctx, heldBack);
+            if (forwarded) {
+                ctx.fireChannelReadComplete();
+            }
+        } finally {
+            if (read) {
+                ctx.read();
             }
         }
         if (closeFailure != null) {
             throw closeFailure;
+        }
+    }
+
+    private boolean forwardHeldMessagesOnRemoval(ChannelHandlerContext ctx, ArrayDeque<Object> queue) {
+        if (queue == null || queue.isEmpty()) {
+            return false;
+        }
+        try {
+            Object msg;
+            while ((msg = queue.poll()) != null) {
+                if (msg instanceof HeldEvent) {
+                    ctx.fireUserEventTriggered(((HeldEvent) msg).event);
+                } else if (msg instanceof HeldFramingMessage) {
+                    ctx.fireChannelRead(((HeldFramingMessage) msg).message);
+                } else {
+                    forwardHeldMessageOnRemoval(ctx, msg);
+                }
+            }
+        } finally {
+            Object msg;
+            while ((msg = queue.poll()) != null) {
+                ReferenceCountUtil.release(msg instanceof HeldFramingMessage ?
+                        ((HeldFramingMessage) msg).message : msg);
+            }
+        }
+        return true;
+    }
+
+    private static final class HeldEvent {
+        final Object event;
+
+        HeldEvent(Object event) {
+            this.event = event;
+        }
+    }
+
+    private static final class HeldFramingMessage {
+        final Object message;
+
+        HeldFramingMessage(Object message) {
+            this.message = message;
         }
     }
 

@@ -117,7 +117,7 @@ public final class JdkZlibDecompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         if (finished) {
             return Status.COMPLETE;
         } else if (inflaterHasPendingOutput) {

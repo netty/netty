@@ -49,9 +49,13 @@ public class Lz4FrameDecoderTest extends AbstractDecoderTest {
         return new EmbeddedChannel(new Lz4FrameDecoder(true, 31 * 1024 * 1024));
     }
 
+    protected EmbeddedChannel createChannelWithoutChecksum() {
+        return new EmbeddedChannel(new Lz4FrameDecoder(false));
+    }
+
     @Test
     public void testRejectsCompressedDataBeyondDeclaredLength() {
-        EmbeddedChannel decoder = new EmbeddedChannel(new Lz4FrameDecoder(false));
+        EmbeddedChannel decoder = createChannelWithoutChecksum();
         ByteBuf input = decoder.alloc().buffer();
         input.writeLong(MAGIC_NUMBER);
         input.writeByte(BLOCK_TYPE_COMPRESSED);
@@ -70,7 +74,7 @@ public class Lz4FrameDecoderTest extends AbstractDecoderTest {
 
     @Test
     public void testRejectsDecompressedLengthMismatch() {
-        EmbeddedChannel decoder = new EmbeddedChannel(new Lz4FrameDecoder(false));
+        EmbeddedChannel decoder = createChannelWithoutChecksum();
         ByteBuf input = decoder.alloc().buffer();
         input.writeLong(MAGIC_NUMBER);
         input.writeByte(BLOCK_TYPE_COMPRESSED);

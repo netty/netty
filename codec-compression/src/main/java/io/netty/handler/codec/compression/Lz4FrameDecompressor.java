@@ -171,7 +171,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         switch (currentState) {
             case INIT_BLOCK:
                 return Status.NEED_INPUT;

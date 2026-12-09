@@ -209,7 +209,7 @@ public class SnappyFrameDecoderTest {
 
     @Test
     public void testInvalidChecksumThrowsException() {
-        final EmbeddedChannel channel = new EmbeddedChannel(new SnappyFrameDecoder(true));
+        final EmbeddedChannel channel = new EmbeddedChannel(createDecoder(true));
         try {
             // checksum here is presented as 0
             final ByteBuf in = Unpooled.wrappedBuffer(new byte[]{
@@ -230,7 +230,7 @@ public class SnappyFrameDecoderTest {
 
     @Test
     public void testInvalidChecksumDoesNotThrowException() {
-        EmbeddedChannel channel = new EmbeddedChannel(new SnappyFrameDecoder(true));
+        EmbeddedChannel channel = new EmbeddedChannel(createDecoder(true));
         try {
             // checksum here is presented as a282986f (little endian)
             ByteBuf in = Unpooled.wrappedBuffer(new byte[]{
@@ -250,8 +250,12 @@ public class SnappyFrameDecoderTest {
         }
     }
 
-    private static void assertInvalidChunkLength(boolean validateChecksums, byte chunkType, int chunkLength) {
-        final EmbeddedChannel channel = new EmbeddedChannel(new SnappyFrameDecoder(validateChecksums));
+    protected ChannelHandler createDecoder(boolean validateChecksums) {
+        return new SnappyFrameDecoder(validateChecksums);
+    }
+
+    private void assertInvalidChunkLength(boolean validateChecksums, byte chunkType, int chunkLength) {
+        final EmbeddedChannel channel = new EmbeddedChannel(createDecoder(validateChecksums));
         try {
             final ByteBuf in = channel.alloc().buffer(14 + chunkLength);
 

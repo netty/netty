@@ -22,7 +22,11 @@ import io.netty.channel.ChannelHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+import java.util.zip.Checksum;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class FastLzDecompressorTest extends AbstractDecompressorTest {
@@ -63,5 +67,38 @@ public class FastLzDecompressorTest extends AbstractDecompressorTest {
             assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
             assertThrows(DecompressionException.class, decompressor::endOfInput);
         }
+    }
+
+    @Test
+    public void defaultChecksumIsNotSharedBetweenDecompressors() throws Exception {
+        Decompressor.AbstractDecompressorBuilder builder = FastLzFrameDecompressor.builder().defaultChecksum();
+        try (Decompressor first = builder.build(ByteBufAllocator.DEFAULT);
+             Decompressor second = builder.build(ByteBufAllocator.DEFAULT)) {
+            // decompressors on different event loops must not share the checksum state
+            assertNotSame(checksumOf(first), checksumOf(second));
+        }
+    }
+
+    /**
+     * The {@link Checksum} a decompressor uses, unwrapped from its {@code ByteBufChecksum} wrapper.
+     */
+    private static Object checksumOf(Decompressor decompressor) throws Exception {
+        Object inner = field(decompressor, "delegate");
+        Object checksum = field(inner, "checksum");
+        for (Class<?> c = checksum.getClass(); c != ByteBufChecksum.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (f.getName().equals("checksum")) {
+                    f.setAccessible(true);
+                    return f.get(checksum);
+                }
+            }
+        }
+        return checksum;
+    }
+
+    private static Object field(Object o, String name) throws Exception {
+        Field field = o.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(o);
     }
 }

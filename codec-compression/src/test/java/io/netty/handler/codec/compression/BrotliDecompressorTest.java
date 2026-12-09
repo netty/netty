@@ -144,4 +144,24 @@ public class BrotliDecompressorTest extends AbstractDecompressorTest {
         }
         return n;
     }
+
+    @Test
+    public void rejectsDataAfterEndOfStream() throws Exception {
+        ByteBuf[] data = smallData();
+        // more than the decoder's input buffer, so that the decoder can not take all of it at once
+        ByteBuf input = Unpooled.buffer().writeBytes(data[0]).writeZero(64 * 1024);
+        for (ByteBuf buffer : data) {
+            buffer.release();
+        }
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(input);
+            assertThrows(DecompressionException.class, () -> {
+                while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                    decompressor.takeOutput().release();
+                }
+            });
+        }
+    }
 }

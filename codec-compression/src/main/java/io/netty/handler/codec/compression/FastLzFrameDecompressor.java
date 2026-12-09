@@ -123,7 +123,7 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         switch (currentState) {
             case INIT_BLOCK:
             case INIT_BLOCK_PARAMS:

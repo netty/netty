@@ -29,7 +29,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Random;
+import java.util.Set;
 import java.util.zip.Deflater;
 import java.util.zip.GZIPOutputStream;
 
@@ -220,8 +223,10 @@ class BackpressureDecompressionHandlerTest {
 
         channel.read();
 
-        // the rest of the held back input is not passed to the removed handler
+        // the rest of the held back input is not passed to the removed handler, but forwarded unchanged
         assertEquals(4, channel.<Integer>readInbound());
+        assertEquals(5, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
         assertNull(channel.pipeline().context(handler));
         channel.checkException();
 
@@ -241,7 +246,33 @@ class BackpressureDecompressionHandlerTest {
     }
 
     @Test
-    public void channelInactiveForwardsHeldBackOutput() throws Exception {
+    public void channelInactiveForwardsHeldBackOutputOfOneRead() {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new NumberToBuffer(),
+                BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
+                                .needInput()
+                                .needOutput(3)
+                                .needInput()
+                                .complete())
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(2))
+                        .build(),
+                new BufferToNumber());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(0);
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(2, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+
+        // the remaining output fits into one more read, so it is forwarded, followed by the end of the input
+        assertTrue(channel.finish());
+        assertEquals(3, channel.<Integer>readInbound());
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+    }
+
+    @Test
+    public void channelInactiveBoundsHeldBackOutput() throws Exception {
         byte[] compressed = gzip(new byte[1024 * 1024]);
         EmbeddedChannel channel = new EmbeddedChannel(
                 BackpressureDecompressionHandler.builder(JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP))
@@ -249,13 +280,71 @@ class BackpressureDecompressionHandlerTest {
                         .build());
         channel.config().setAutoRead(false);
 
-        channel.writeInbound(Unpooled.wrappedBuffer(compressed, 0, compressed.length - 4));
+        channel.writeInbound(Unpooled.wrappedBuffer(compressed));
         int beforeClose = releaseAll(channel);
         assertTrue(beforeClose < 1024 * 1024);
 
-        // the held back output is forwarded, and the truncated stream is reported
+        // only one more read worth of output is forwarded, then the decompression fails instead of expanding the
+        // rest without downstream asking for it
         assertThrows(DecompressionException.class, channel::finish);
-        assertEquals(1024 * 1024, beforeClose + releaseAll(channel));
+        assertTrue(beforeClose + releaseAll(channel) < 1024 * 1024);
+    }
+
+    @Test
+    public void channelInactiveIsForwardedWhenTrailingInputFails() throws Exception {
+        byte[] compressed = gzip(new byte[64 * 1024]);
+        InactiveCounter inactive = new InactiveCounter();
+        EmbeddedChannel channel = new EmbeddedChannel(
+                BackpressureDecompressionHandler.builder(JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP))
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
+                        .build(),
+                inactive);
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(Unpooled.wrappedBuffer(compressed), Unpooled.wrappedBuffer(new byte[1]));
+        releaseAll(channel);
+
+        assertThrows(DecompressionException.class, channel::finish);
+        releaseAll(channel);
+        assertEquals(1, inactive.count);
+    }
+
+    @Test
+    public void inputShutdownKeepsBackpressure() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new NumberToBuffer(),
+                BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
+                                .needInput()
+                                .needOutput(3)
+                                .needInput()
+                                .complete())
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
+                        .build(),
+                new BufferToNumber(),
+                new EventToMessage());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(0);
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+
+        // the event waits for the held back output, which is still only forwarded on read
+        channel.pipeline().fireUserEventTriggered(ChannelInputShutdownEvent.INSTANCE);
+        assertNull(channel.readInbound());
+
+        channel.read();
+        assertEquals(2, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+
+        channel.read();
+        assertEquals(3, channel.<Integer>readInbound());
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertSame(ChannelInputShutdownEvent.INSTANCE, channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+
+        assertFalse(channel.finish());
     }
 
     @Test
@@ -555,6 +644,8 @@ class BackpressureDecompressionHandlerTest {
         channel.read();
 
         assertEquals(2, channel.<Integer>readInbound());
+        // the read cycle of the forwarded output still completes
+        assertEquals(READ_COMPLETE, channel.readInbound());
         assertNull(channel.readInbound());
         assertNull(channel.pipeline().context(handler));
 
@@ -580,10 +671,343 @@ class BackpressureDecompressionHandlerTest {
 
         assertEquals(2, channel.<Integer>readInbound());
         assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
         assertNull(channel.readInbound());
         assertNull(channel.pipeline().context(handler));
 
         channel.finish();
+    }
+
+    @Test
+    public void readsAgainAfterEmptyHeldBackOutput() {
+        ReadCounter readCounter = new ReadCounter();
+        EmbeddedChannel channel = new EmbeddedChannel(
+                readCounter,
+                new NumberToBuffer(),
+                BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
+                                .needInput()
+                                .needOutput(1)
+                                .needEmptyOutput()
+                                .needInput()
+                                .complete())
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
+                        .build(),
+                new BufferToNumber());
+        channel.config().setAutoRead(false);
+        readCounter.reads = 0; // ignore the auto-read on registration
+
+        channel.writeInbound(0);
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+
+        // the held back output turns out to be empty, so the read has to go upstream
+        channel.read();
+        assertNull(channel.readInbound());
+        assertEquals(1, readCounter.reads);
+
+        // and the next read cycle is not swallowed
+        channel.writeInbound(3);
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void servesReadFromHeldBackOutputInsteadOfReadingUpstream() {
+        ReadCounter readCounter = new ReadCounter();
+        EmbeddedChannel channel = new EmbeddedChannel(
+                readCounter,
+                new NumberToBuffer(),
+                BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
+                                .needInput()
+                                .needOutput(2)
+                                .needInput()
+                                .complete())
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
+                        .build(),
+                new BufferToNumber());
+        channel.config().setAutoRead(false);
+        readCounter.reads = 0; // ignore the auto-read on registration
+
+        channel.writeInbound(0);
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+
+        // a read cycle that downstream did not ask for (e.g. started by a TLS handler) only queues its input, and a
+        // read during that cycle is served from the held back output
+        channel.pipeline().fireChannelRead(3);
+        channel.read();
+        channel.pipeline().fireChannelReadComplete();
+
+        assertEquals(2, channel.<Integer>readInbound());
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+        assertEquals(0, readCounter.reads);
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void replayKeepsQueueWhenOutputIsHeldBackAgain() {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new NumberToBuffer(),
+                BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
+                                .needInput()
+                                .needOutput(2)
+                                .needInput()
+                                .needOutput(1)
+                                .needInput()
+                                .needOutput(1)
+                                .needInput()
+                                .complete())
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
+                        .build(),
+                new BufferToNumber());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(0, 3, 5, 7);
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+
+        channel.read();
+        assertEquals(2, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+
+        channel.read();
+        assertEquals(4, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+
+        channel.read();
+        assertEquals(6, channel.<Integer>readInbound());
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void replayContinuesAfterFailingMessage() {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new NumberToBuffer(),
+                BackpressureDecompressionHandler.builder(new MockDecompressor.Builder()
+                                .needInput()
+                                .needOutput(2)
+                                .complete())
+                        .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
+                        .build(),
+                new BufferToNumber());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(0, 9, "marker");
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+
+        // 9 is input after the end of the compressed stream, which fails, but the message after it is still
+        // forwarded, and the read cycle completes
+        channel.read();
+        assertEquals(2, channel.<Integer>readInbound());
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertEquals("marker", channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertThrows(DecompressionException.class, channel::checkException);
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void handlerRemovalForwardsHeldBackInput() {
+        MockDecompressor.Builder decompressorBuilder = new MockDecompressor.Builder()
+                .needInput()
+                .needOutput(2)
+                .needInput()
+                .complete();
+        BackpressureDecompressionHandler handler = BackpressureDecompressionHandler.builder(decompressorBuilder)
+                .backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(1))
+                .build();
+        EmbeddedChannel channel = new EmbeddedChannel(new NumberToBuffer(), handler, new BufferToNumber());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(0, 3, "marker");
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+
+        channel.pipeline().remove(handler);
+
+        assertTrue(decompressorBuilder.built.get(0).closed);
+        assertEquals(3, channel.<Integer>readInbound());
+        assertEquals("marker", channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void handlerRemovalForwardsDemand() throws Exception {
+        InputOnRead input = new InputOnRead();
+        BackpressureDecompressionHandler handler = BackpressureDecompressionHandler.builder(
+                        new MockDecompressor.Builder()
+                                .needInput()
+                                .needInput()
+                                .needInput()
+                                .complete())
+                .backpressureGaugeBuilder(BackpressureGauge.builder().bytesPerRead(8))
+                .build();
+        EmbeddedChannel channel = new EmbeddedChannel(false, false,
+                input, handler, new BufferToNumber(), new RemoveHandlerOnReadComplete(handler));
+        channel.config().setAutoRead(false);
+        channel.register();
+
+        // the read cycle ends after 8 bytes without output, and downstream removes the handler while it still waits
+        // for a message, so the read must continue
+        channel.read();
+        channel.runPendingTasks();
+
+        assertNull(channel.pipeline().context(handler));
+        assertEquals(3, input.reads);
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertEquals(2, channel.<Integer>readInbound());
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
+    public void handlerRemovalClosesDecompressorWhenReadFails() {
+        FailingRead failingRead = new FailingRead();
+        MockDecompressor.Builder decompressorBuilder = new MockDecompressor.Builder().needInput().complete();
+        BackpressureDecompressionHandler handler = BackpressureDecompressionHandler.create(decompressorBuilder);
+        EmbeddedChannel channel = new EmbeddedChannel(failingRead, handler);
+        channel.config().setAutoRead(false);
+
+        channel.read();
+        failingRead.fail = true;
+        channel.pipeline().remove(handler);
+
+        assertTrue(decompressorBuilder.built.get(0).closed);
+        assertThrows(IllegalStateException.class, channel::checkException);
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void framingMessageSatisfiesPendingRead() {
+        ReadCounter readCounter = new ReadCounter();
+        EmbeddedChannel channel = new EmbeddedChannel(
+                readCounter,
+                new NumberToBuffer(),
+                BackpressureDecompressionHandler.create(new MockDecompressor.Builder()
+                        .needInput()
+                        .needOutput(1)
+                        .needInput()
+                        .complete()),
+                new BufferToNumber(),
+                new ReadOnOne());
+        channel.config().setAutoRead(false);
+        readCounter.reads = 0; // ignore the auto-read on registration
+
+        channel.writeInbound(0, "framing");
+
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals("framing", channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertEquals(0, readCounter.reads);
+        channel.finish();
+    }
+
+    @Test
+    public void streamsInOneReadShareTheBudget() {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new NumberToBuffer(),
+                new MultiStreamHandler(new MockDecompressor.Builder()
+                        .needInput()
+                        .needOutput(2)
+                        .complete(), 2),
+                new BufferToNumber());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(MultiStreamHandler.BEGIN, 0, MultiStreamHandler.BEGIN, 0);
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(2, channel.<Integer>readInbound());
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+
+        channel.read();
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(2, channel.<Integer>readInbound());
+        assertEquals(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE, channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void beginDecompressionClosesPreviousDecompressor() {
+        MockDecompressor.Builder decompressorBuilder = new MockDecompressor.Builder().needInput().complete();
+        EmbeddedChannel channel = new EmbeddedChannel(new MultiStreamHandler(decompressorBuilder, 64));
+
+        channel.writeInbound(MultiStreamHandler.BEGIN, MultiStreamHandler.BEGIN);
+
+        assertTrue(decompressorBuilder.built.get(0).closed);
+        assertFalse(decompressorBuilder.built.get(1).closed);
+        channel.finish();
+    }
+
+    @Test
+    public void framingMessageWaitsForHeldBackOutput() {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new NumberToBuffer(),
+                new MultiStreamHandler(new MockDecompressor.Builder()
+                        .needInput()
+                        .needOutput(2)
+                        .needInput()
+                        .complete(), 1),
+                new BufferToNumber());
+        channel.config().setAutoRead(false);
+
+        channel.writeInbound(MultiStreamHandler.BEGIN, new WithTrailer(numberedBuffer(0)));
+        assertEquals(1, channel.<Integer>readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+
+        channel.read();
+        assertEquals(2, channel.<Integer>readInbound());
+        assertEquals(WithTrailer.TRAILER, channel.readInbound());
+        assertEquals(READ_COMPLETE, channel.readInbound());
+        assertNull(channel.readInbound());
+        channel.finish();
+    }
+
+    @Test
+    public void rejectsTrailingInputInTheSameBuffer() throws Exception {
+        byte[] compressed = gzip(new byte[1024]);
+        EmbeddedChannel channel = new EmbeddedChannel(
+                BackpressureDecompressionHandler.create(JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP)));
+
+        ByteBuf input = Unpooled.buffer().writeBytes(compressed).writeZero(16);
+        assertThrows(DecompressionException.class, () -> channel.writeInbound(input));
+        assertEquals(1024, releaseAll(channel));
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void forwardsLastBzip2BlockBeforeTrailingInputFailure() {
+        byte[] data = new byte[200_000];
+        new Random(1).nextBytes(data);
+        EmbeddedChannel encoder = new EmbeddedChannel(new Bzip2Encoder());
+        encoder.writeOutbound(Unpooled.wrappedBuffer(data));
+        encoder.finish();
+        ByteBuf compressed = Unpooled.buffer();
+        ByteBuf part;
+        while ((part = encoder.readOutbound()) != null) {
+            compressed.writeBytes(part);
+            part.release();
+        }
+        compressed.writeByte(1);
+
+        EmbeddedChannel channel = new EmbeddedChannel(
+                BackpressureDecompressionHandler.create(Bzip2Decompressor.builder()));
+        assertThrows(DecompressionException.class, () -> channel.writeInbound(compressed));
+        assertEquals(data.length, releaseAll(channel));
+        assertFalse(channel.finish());
     }
 
     private static ByteBuf numberedBuffer(int index) {
@@ -595,13 +1019,17 @@ class BackpressureDecompressionHandlerTest {
     private static final class NumberToBuffer extends ChannelInboundHandlerAdapter {
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-            ctx.fireChannelRead(numberedBuffer((Integer) msg));
+            ctx.fireChannelRead(msg instanceof Integer ? numberedBuffer((Integer) msg) : msg);
         }
     }
 
     private static final class BufferToNumber extends ChannelInboundHandlerAdapter {
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+            if (!(msg instanceof ByteBuf)) {
+                ctx.fireChannelRead(msg);
+                return;
+            }
             ByteBuf buf = (ByteBuf) msg;
             ctx.fireChannelRead(buf.readInt());
             buf.release();
@@ -618,6 +1046,8 @@ class BackpressureDecompressionHandlerTest {
             if (evt == BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE) {
                 ctx.fireChannelRead(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE);
                 ctx.fireChannelReadComplete();
+            } else {
+                ctx.fireUserEventTriggered(evt);
             }
         }
     }
@@ -649,10 +1079,10 @@ class BackpressureDecompressionHandlerTest {
 
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+            ctx.fireChannelRead(msg);
             if (Integer.valueOf(number).equals(msg)) {
                 ctx.pipeline().remove(handler);
             }
-            ctx.fireChannelRead(msg);
         }
     }
 
@@ -680,6 +1110,100 @@ class BackpressureDecompressionHandlerTest {
                 ctx.read();
             }
             ctx.fireChannelRead(msg);
+        }
+    }
+
+    private static final class InactiveCounter extends ChannelInboundHandlerAdapter {
+        private int count;
+
+        @Override
+        public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+            count++;
+            ctx.fireChannelInactive();
+        }
+    }
+
+    private static final class EventToMessage extends ChannelInboundHandlerAdapter {
+        @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+            ctx.fireChannelRead(evt);
+            ctx.fireChannelReadComplete();
+        }
+    }
+
+    private static final class RemoveHandlerOnReadComplete extends ChannelInboundHandlerAdapter {
+        private final BackpressureDecompressionHandler handler;
+
+        RemoveHandlerOnReadComplete(BackpressureDecompressionHandler handler) {
+            this.handler = handler;
+        }
+
+        @Override
+        public void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
+            if (ctx.pipeline().context(handler) != null) {
+                ctx.pipeline().remove(handler);
+            }
+            ctx.fireChannelReadComplete();
+        }
+    }
+
+    private static final class FailingRead extends ChannelDuplexHandler {
+        private boolean fail;
+
+        @Override
+        public void read(ChannelHandlerContext ctx) throws Exception {
+            if (fail) {
+                throw new IllegalStateException("read failed");
+            }
+            ctx.read();
+        }
+    }
+
+    private static final class WithTrailer {
+        static final String TRAILER = "trailer";
+
+        final ByteBuf content;
+
+        WithTrailer(ByteBuf content) {
+            this.content = content;
+        }
+    }
+
+    /**
+     * Decompresses several streams, like the HTTP/1.1 decompressor: each starts with {@link #BEGIN}.
+     */
+    private static final class MultiStreamHandler extends AbstractBackpressureDecompressionHandler {
+        static final String BEGIN = "begin";
+
+        private final MockDecompressor.Builder decompressorBuilder;
+
+        MultiStreamHandler(MockDecompressor.Builder decompressorBuilder, int messagesPerRead) {
+            super(new AbstractBackpressureDecompressionHandler.Builder() {
+                @Override
+                public ChannelDuplexHandler build() {
+                    throw new UnsupportedOperationException();
+                }
+            }.backpressureGaugeBuilder(BackpressureGauge.builder().messagesPerRead(messagesPerRead)));
+            this.decompressorBuilder = decompressorBuilder;
+        }
+
+        @Override
+        protected void channelRead0(ChannelHandlerContext ctx, Object msg) {
+            if (BEGIN.equals(msg)) {
+                beginDecompression(ctx, decompressorBuilder);
+            } else if (msg instanceof WithTrailer) {
+                channelReadBytes(ctx, ((WithTrailer) msg).content);
+                fireFramingMessage(ctx, WithTrailer.TRAILER);
+            } else if (msg instanceof ByteBuf) {
+                channelReadBytes(ctx, (ByteBuf) msg);
+            } else {
+                fireFramingMessage(ctx, msg);
+            }
+        }
+
+        @Override
+        protected void fireEndOfOutput(ChannelHandlerContext ctx) {
+            ctx.fireUserEventTriggered(BackpressureDecompressionHandler.EndOfContentEvent.INSTANCE);
         }
     }
 
@@ -741,12 +1265,15 @@ class BackpressureDecompressionHandlerTest {
 
     private static final class MockDecompressor implements Decompressor {
         private final List<Status> events;
+        private final Set<Integer> emptyOutputs;
         private final int failStatusCall;
         private int index;
         private int statusCalls;
+        private boolean closed;
 
-        MockDecompressor(List<Status> events, int failStatusCall) {
+        MockDecompressor(List<Status> events, Set<Integer> emptyOutputs, int failStatusCall) {
             this.events = events;
+            this.emptyOutputs = emptyOutputs;
             this.failStatusCall = failStatusCall;
         }
 
@@ -774,15 +1301,21 @@ class BackpressureDecompressionHandlerTest {
         @Override
         public ByteBuf takeOutput() throws DecompressionException {
             assertEquals(NEED_OUTPUT, status());
-            return numberedBuffer(index++);
+            if (emptyOutputs.contains(index++)) {
+                return Unpooled.EMPTY_BUFFER;
+            }
+            return numberedBuffer(index - 1);
         }
 
         @Override
         public void close() throws DecompressionException {
+            closed = true;
         }
 
         static final class Builder extends AbstractDecompressorBuilder {
             private final List<Status> events = new ArrayList<>();
+            private final Set<Integer> emptyOutputs = new HashSet<>();
+            private final List<MockDecompressor> built = new ArrayList<>();
             private int failStatusCall = -1;
 
             Builder needInput() {
@@ -794,6 +1327,12 @@ class BackpressureDecompressionHandlerTest {
                 for (int i = 0; i < count; i++) {
                     events.add(NEED_OUTPUT);
                 }
+                return this;
+            }
+
+            Builder needEmptyOutput() {
+                emptyOutputs.add(events.size());
+                events.add(NEED_OUTPUT);
                 return this;
             }
 
@@ -809,7 +1348,9 @@ class BackpressureDecompressionHandlerTest {
 
             @Override
             public Decompressor build(ByteBufAllocator allocator) throws DecompressionException {
-                return new DefensiveDecompressor(new MockDecompressor(events, failStatusCall));
+                MockDecompressor decompressor = new MockDecompressor(events, emptyOutputs, failStatusCall);
+                built.add(decompressor);
+                return new DefensiveDecompressor(decompressor);
             }
         }
     }

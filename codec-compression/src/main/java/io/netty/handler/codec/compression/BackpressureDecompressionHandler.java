@@ -23,19 +23,36 @@ import io.netty.util.internal.UnstableApi;
 
 /**
  * A channel handler that decompresses incoming {@link ByteBuf}s using a {@link Decompressor}. This is designed as a
- * drop-in replacement for the various decompression decoders (e.g. {@link BrotliDecoder}), but properly handles
- * downstream backpressure.
+ * replacement for the various decompression decoders (e.g. {@link BrotliDecoder}) that properly handles downstream
+ * backpressure.
  * <p>
- * Disable auto-read on the channel to enforce the configured backpressure limits.
+ * Disable auto-read on the channel to enforce the configured {@link BackpressureGauge backpressure limits}. These
+ * limits, not the decompressor's own settings, bound the decompressed output per read: for example
+ * {@link JdkZlibDecompressor.Builder#maxAllocation(int)} only limits the size of each output buffer, and unlike
+ * {@link JdkZlibDecoder}, the decompressor does not fail when the total output exceeds it. With auto-read enabled, the
+ * output is not limited at all.
  * <p>
- * When the channel becomes inactive or its input is shut down after some input was received, but before the
- * compressed stream ended, the remaining output is forwarded regardless of backpressure, and the end of the input is
- * passed to the decompressor, which fails with a {@link DecompressionException} if the stream was truncated.
+ * When the input ends after some input was received, but before the compressed stream ended, the end of the input is
+ * passed to the decompressor, which fails with a {@link DecompressionException} if the stream was truncated:
+ * <ul>
+ *     <li>When the input is shut down ({@link ChannelInputShutdownEvent}), the remaining output is still forwarded
+ *     as downstream reads it, and the event is forwarded after that output.</li>
+ *     <li>When the channel becomes inactive, the remaining output is forwarded up to the limit of one more read. If
+ *     there is more output than that, decompression fails with a {@link DecompressionException} instead. The
+ *     {@code channelInactive} event is always forwarded.</li>
+ * </ul>
  * <p>
- * Messages that are not {@link ByteBuf}s are forwarded unchanged.
+ * Input that follows the end of the compressed stream fails with a {@link DecompressionException}. Messages that are
+ * not {@link ByteBuf}s are forwarded unchanged.
  */
 @UnstableApi
 public final class BackpressureDecompressionHandler extends AbstractBackpressureDecompressionHandler {
+    /**
+     * Marks the end of the input when the channel input ends, see {@link #channelInactive} and
+     * {@link #inputShutdown}.
+     */
+    private static final Object INPUT_ENDED = new Object();
+
     private final Decompressor.AbstractDecompressorBuilder decompressorBuilder;
     private boolean inputReceived;
     private boolean endOfOutput;
@@ -76,33 +93,47 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
             channelReadComplete(ctx);
             return;
         }
-        if (evt instanceof ChannelInputShutdownEvent) {
-            inputClosed(ctx);
+        if (evt instanceof ChannelInputShutdownEvent && inputReceived && !endOfOutput) {
+            inputShutdown(ctx, evt);
+            return;
         }
         super.userEventTriggered(ctx, evt);
     }
 
-    @Override
-    public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        inputClosed(ctx);
-        ctx.fireChannelInactive();
+    private void inputShutdown(ChannelHandlerContext ctx, Object evt) throws Exception {
+        // Like the ByteToMessageDecoder based decoders, treat the end of the input as the end of the compressed
+        // stream, so that a truncated stream fails instead of looking complete. The channel stays open, so keep
+        // the backpressure limits, and forward the event after the remaining output.
+        boolean startsReadCycle = !isReading();
+        try {
+            channelRead(ctx, INPUT_ENDED);
+        } finally {
+            fireUserEventInOrder(ctx, evt);
+        }
+        if (startsReadCycle) {
+            channelReadComplete(ctx);
+        }
     }
 
-    private void inputClosed(ChannelHandlerContext ctx) throws Exception {
-        // Like the ByteToMessageDecoder based decoders, treat the end of the connection as the end of the input, so
-        // that a truncated stream fails instead of looking complete. No input at all is not truncated.
-        if (inputReceived && !endOfOutput) {
-            ignoreBackpressure(ctx);
-            if (!endOfOutput) {
-                channelRead(ctx, EndOfContentEvent.INSTANCE);
-                channelReadComplete(ctx);
+    @Override
+    public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+        try {
+            // No input at all is not truncated.
+            if (inputReceived && !endOfOutput) {
+                channelReadEndOfInputWithFinalRead(ctx, INPUT_ENDED);
+                if (!endOfOutput) {
+                    abortDecompression(ctx, new DecompressionException(
+                            "Channel became inactive while decompressed output was held back by backpressure"));
+                }
             }
+        } finally {
+            ctx.fireChannelInactive();
         }
     }
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, Object msg) throws Exception {
-        if (msg == EndOfContentEvent.INSTANCE) {
+        if (msg == EndOfContentEvent.INSTANCE || msg == INPUT_ENDED) {
             channelReadEndOfInput(ctx);
         } else if (msg instanceof ByteBuf) {
             ByteBuf buf = (ByteBuf) msg;
@@ -112,6 +143,15 @@ public final class BackpressureDecompressionHandler extends AbstractBackpressure
             channelReadBytes(ctx, buf);
         } else {
             fireFramingMessage(ctx, msg);
+        }
+    }
+
+    @Override
+    protected void forwardHeldMessageOnRemoval(ChannelHandlerContext ctx, Object msg) {
+        if (msg == EndOfContentEvent.INSTANCE) {
+            ctx.fireUserEventTriggered(msg);
+        } else if (msg != INPUT_ENDED) {
+            super.forwardHeldMessageOnRemoval(ctx, msg);
         }
     }
 

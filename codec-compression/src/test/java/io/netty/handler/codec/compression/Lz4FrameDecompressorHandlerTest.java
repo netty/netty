@@ -27,4 +27,9 @@ public class Lz4FrameDecompressorHandlerTest extends Lz4FrameDecoderTest {
         return new EmbeddedChannel(BackpressureDecompressionHandler.create(
                 Lz4FrameDecompressor.builder().defaultChecksum()));
     }
+
+    @Override
+    protected EmbeddedChannel createChannelWithoutChecksum() {
+        return new EmbeddedChannel(BackpressureDecompressionHandler.create(Lz4FrameDecompressor.builder()));
+    }
 }

@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.compression;
 
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 
 public class ZstdDecompressorHandlerTest extends ZstdDecoderTest {
@@ -25,5 +26,15 @@ public class ZstdDecompressorHandlerTest extends ZstdDecoderTest {
     @Override
     public EmbeddedChannel createChannel() {
         return new EmbeddedChannel(BackpressureDecompressionHandler.create(ZstdDecompressor.builder()));
+    }
+
+    @Override
+    protected ChannelHandler createDecoder(int maxWindowLog) {
+        return BackpressureDecompressionHandler.create(ZstdDecompressor.builder().maxWindowLog(maxWindowLog));
+    }
+
+    @Override
+    protected ChannelHandler createUnlimitedDecoder() {
+        return BackpressureDecompressionHandler.create(ZstdDecompressor.builder());
     }
 }
