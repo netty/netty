@@ -1613,6 +1613,18 @@
                   <classQualifiedName>io.netty.handler.codec.quic.QuicCodecBuilder</classQualifiedName>
                   <justification>QuicCodecBuilder can't be extended outside of its package, as all its constructors are package-private.</justification>
                 </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.parameterTypeChanged</code>
+                  <new>parameter io.netty.handler.codec.compression.FastLzFrameDecompressor.Builder io.netty.handler.codec.compression.FastLzFrameDecompressor.Builder::checksum(===java.util.function.Supplier&lt;? extends java.util.zip.Checksum&gt;===)</new>
+                  <justification>Unstable API. Each decompressor needs its own checksum instance.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.parameterTypeChanged</code>
+                  <new>parameter io.netty.handler.codec.compression.Lz4FrameDecompressor.Builder io.netty.handler.codec.compression.Lz4FrameDecompressor.Builder::checksum(===java.util.function.Supplier&lt;? extends java.util.zip.Checksum&gt;===)</new>
+                  <justification>Unstable API. Each decompressor needs its own checksum instance.</justification>
+                </item>
               </differences>
             </revapi.differences>
           </analysisConfiguration>

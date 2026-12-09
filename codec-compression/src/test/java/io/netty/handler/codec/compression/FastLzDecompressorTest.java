@@ -23,6 +23,8 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.Adler32;
 import java.util.zip.Checksum;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,6 +77,20 @@ public class FastLzDecompressorTest extends AbstractDecompressorTest {
         try (Decompressor first = builder.build(ByteBufAllocator.DEFAULT);
              Decompressor second = builder.build(ByteBufAllocator.DEFAULT)) {
             // decompressors on different event loops must not share the checksum state
+            assertNotSame(checksumOf(first), checksumOf(second));
+        }
+    }
+
+    @Test
+    public void checksumSupplierIsCalledForEachDecompressor() throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        Decompressor.AbstractDecompressorBuilder builder = FastLzFrameDecompressor.builder().checksum(() -> {
+            created.incrementAndGet();
+            return new Adler32();
+        });
+        try (Decompressor first = builder.build(ByteBufAllocator.DEFAULT);
+             Decompressor second = builder.build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(2, created.get());
             assertNotSame(checksumOf(first), checksumOf(second));
         }
     }

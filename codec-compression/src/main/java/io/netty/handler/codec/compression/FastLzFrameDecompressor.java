@@ -19,6 +19,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.util.internal.UnstableApi;
 
+import java.util.function.Supplier;
 import java.util.zip.Adler32;
 import java.util.zip.Checksum;
 
@@ -82,7 +83,7 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
 
     FastLzFrameDecompressor(Builder builder, ByteBufAllocator allocator) {
         super(allocator);
-        Checksum checksum = builder.defaultChecksum ? new Adler32() : builder.checksum;
+        Checksum checksum = builder.checksum == null ? null : builder.checksum.get();
         this.checksum = checksum == null ? null : ByteBufChecksum.wrapChecksum(checksum);
     }
 
@@ -209,24 +210,21 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
 
     @UnstableApi
     public static final class Builder extends AbstractDecompressorBuilder {
-        private Checksum checksum;
-        private boolean defaultChecksum;
+        private Supplier<? extends Checksum> checksum;
 
         Builder() {
         }
 
         /**
-         * A checksum to use to validate each block. Defaults to no checksum validation. The checksum instance is
-         * shared by all decompressors this builder builds, so only use it for one decompressor at a time. Prefer
-         * {@link #defaultChecksum()}, which creates a new checksum for each decompressor.
+         * A checksum to use to validate each block. Each decompressor this builder builds gets its own checksum
+         * instance from the supplier. By default, or if {@code null}, no checksum validation is performed.
          *
-         * @param checksum The checksum to use for validation
+         * @param checksum Creates the checksum for each decompressor
          * @return This builder
          */
         @UnstableApi
-        public Builder checksum(Checksum checksum) {
+        public Builder checksum(Supplier<? extends Checksum> checksum) {
             this.checksum = checksum;
-            this.defaultChecksum = false;
             return this;
         }
 
@@ -237,9 +235,7 @@ public final class FastLzFrameDecompressor extends InputBufferingDecompressor {
          */
         @UnstableApi
         public Builder defaultChecksum() {
-            this.checksum = null;
-            this.defaultChecksum = true;
-            return this;
+            return checksum(Adler32::new);
         }
 
         @Override
