@@ -24,6 +24,7 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.UnsupportedMessageTypeException;
+import io.netty.handler.codec.compression.SnappyFrameEncoder;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpMethod;
@@ -70,6 +71,7 @@ import static io.netty.handler.codec.http2.Http2TestUtil.anyChannelPromise;
 import static io.netty.handler.codec.http2.Http2TestUtil.anyHttp2Settings;
 import static io.netty.handler.codec.http2.Http2TestUtil.assertEqualsAndRelease;
 import static io.netty.handler.codec.http2.Http2TestUtil.bb;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -332,6 +334,68 @@ public class Http2FrameCodecTest {
                 return super.newHttp2UnknownFrame(frameType, streamId, flags, payload);
             }
         };
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    public void decompressionWithDelayedConsumption(boolean endStream) throws Exception {
+        frameCodec.decoder().frameListener(new DelegatingDecompressorFrameListener(frameCodec.connection(),
+                frameCodec.decoder().frameListener(), 0));
+        request.set("content-encoding", "snappy");
+        frameInboundWriter.writeInboundHeaders(3, request, 0, false);
+        Http2HeadersFrame headers = inboundHandler.readInbound();
+        Http2Stream stream = frameCodec.connection().stream(3);
+        Http2LocalFlowController flow = frameCodec.connection().local().flowController();
+        EmbeddedChannel compressor = new EmbeddedChannel(new SnappyFrameEncoder());
+        try {
+            compressor.writeOutbound(bb("first"));
+            frameInboundWriter.writeInboundData(3, compressor.<ByteBuf>readOutbound(), 0, false);
+            Http2DataFrame first = inboundHandler.readInbound();
+            try {
+                assertThat(flow.unconsumedBytes(stream)).isPositive();
+                compressor.writeOutbound(bb("second"));
+                ByteBuf compressed = compressor.readOutbound();
+                try {
+                    // Keep the first output outstanding while a later frame only buffers compressed input.
+                    int unconsumedBefore = flow.unconsumedBytes(stream);
+                    frameInboundWriter.writeInboundData(3, compressed.readRetainedSlice(2), 10, false);
+                    assertThat(inboundHandler.<Object>readInbound()).isNull();
+                    // "first" is still held, so no credit may be released: 2 bytes of data plus 10 of padding.
+                    assertThat(flow.unconsumedBytes(stream)).isEqualTo(unconsumedBefore + 12);
+                    frameInboundWriter.writeInboundData(3, compressed.retain(), 3, endStream);
+                } finally {
+                    compressed.release();
+                }
+                Http2DataFrame second = inboundHandler.readInbound();
+                try {
+                    assertThat(first.content().toString(CharsetUtil.US_ASCII)).isEqualTo("first");
+                    assertThat(second.content().toString(CharsetUtil.US_ASCII)).isEqualTo("second");
+                    channel.writeOutbound(new DefaultHttp2WindowUpdateFrame(first.initialFlowControlledBytes())
+                            .stream(headers.stream()));
+                    channel.writeOutbound(new DefaultHttp2WindowUpdateFrame(second.initialFlowControlledBytes())
+                            .stream(headers.stream()));
+                } finally {
+                    second.release();
+                }
+                if (!endStream) {
+                    frameInboundWriter.writeInboundData(3, Unpooled.EMPTY_BUFFER, 0, true);
+                }
+                Http2DataFrame end = inboundHandler.readInbound();
+                try {
+                    assertThat(end.isEndStream()).isTrue();
+                    assertThat(end.content().isReadable()).isFalse();
+                } finally {
+                    end.release();
+                }
+                assertThat(flow.unconsumedBytes(stream)).isZero();
+                assertThat(flow.unconsumedBytes(frameCodec.connection().connectionStream())).isZero();
+                assertThat(inboundHandler.<Object>readInbound()).isNull();
+            } finally {
+                first.release();
+            }
+        } finally {
+            compressor.finishAndReleaseAll();
+        }
     }
 
     @Test
