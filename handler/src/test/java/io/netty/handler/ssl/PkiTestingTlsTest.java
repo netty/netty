@@ -19,6 +19,7 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -29,6 +30,9 @@ import io.netty.channel.local.LocalAddress;
 import io.netty.channel.local.LocalChannel;
 import io.netty.channel.local.LocalIoHandler;
 import io.netty.channel.local.LocalServerChannel;
+import io.netty.handler.ssl.util.SimpleKeyManagerFactory;
+import io.netty.internal.tcnative.SSL;
+import io.netty.internal.tcnative.SSLContext;
 import io.netty.pkitesting.CertificateBuilder;
 import io.netty.pkitesting.X509Bundle;
 import io.netty.util.ReferenceCountUtil;
@@ -56,7 +60,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import javax.net.ssl.ExtendedSSLSession;
+import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.ManagerFactoryParameters;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
@@ -264,6 +270,155 @@ public class PkiTestingTlsTest {
 
         assertThrows(SSLException.class, () -> testTlsConnection(
                 serverContext, clientContext, null, new String[] {"ecdsa_secp256r1_sha256"}));
+    }
+
+    static boolean isMlDsaVerifyAlgorithmPrefsAvailable() {
+        if (PlatformDependent.javaVersion() < 24 || !OpenSsl.isBoringSSL() || !OpenSsl.isTlsv13Supported()) {
+            return false;
+        }
+        try {
+            long ctx = SSLContext.make(SSL.SSL_PROTOCOL_ALL, SSL.SSL_MODE_CLIENT);
+            try {
+                long ssl = SSL.newSSL(ctx, false);
+                try {
+                    return SSL.setVerifyAlgorithmPrefs(ssl, new int[] {0x0905});
+                } finally {
+                    SSL.clearError();
+                    SSL.freeSSL(ssl);
+                }
+            } finally {
+                SSLContext.free(ctx);
+            }
+        } catch (Throwable ignore) {
+            // The native library or the tcnative classes are too old.
+            return false;
+        }
+    }
+
+    /**
+     * BoringSSL only accepts the ECDSA and RSA keys of its peer by default, so a server with an ML-DSA key has to be
+     * allowed with {@code SSLParameters#setSignatureSchemes(String[])}. Requires Java 19 for that method.
+     */
+    @EnabledForJreRange(min = JRE.JAVA_24)
+    @EnabledIf("isMlDsaVerifyAlgorithmPrefsAvailable")
+    @ParameterizedTest
+    @ValueSource(strings = { "mldsa44", "mldsa65", "mldsa87" })
+    void connectToServerWithMlDsaKey(String scheme) throws Exception {
+        CertificateBuilder.Algorithm algorithm = CertificateBuilder.Algorithm.valueOf(
+                "mlDsa" + scheme.substring("mldsa".length()));
+        X509Bundle cert = new CertificateBuilder()
+                .algorithm(algorithm)
+                .setIsCertificateAuthority(true)
+                .subject("CN=localhost")
+                .buildSelfSigned();
+
+        // testTlsConnection releases the contexts, so each connection needs its own.
+        // The client rejects the server by default ...
+        assertThrows(SSLException.class, () -> testTlsConnection(
+                mlDsaServerContext(cert), mlDsaClientContext(cert), null, null));
+        // ... and accepts it once the signature scheme is listed.
+        SSLSession session = testTlsConnection(mlDsaServerContext(cert), mlDsaClientContext(cert), null,
+                new String[] {scheme, "ecdsa_secp256r1_sha256"});
+        assertThat(session.getPeerCertificates()[0]).isEqualTo(cert.getCertificate());
+    }
+
+    private static SslContext mlDsaServerContext(X509Bundle cert) throws Exception {
+        // The server asks its key manager for an EC or RSA key, so one that only matches those can't serve an
+        // ML-DSA key. This one returns its single key for every key type.
+        final X509ExtendedKeyManager keyManager = new X509ExtendedKeyManager() {
+            @Override
+            public String[] getClientAliases(String keyType, Principal[] issuers) {
+                return null;
+            }
+
+            @Override
+            public String chooseClientAlias(String[] keyType, Principal[] issuers, Socket socket) {
+                return null;
+            }
+
+            @Override
+            public String[] getServerAliases(String keyType, Principal[] issuers) {
+                return new String[] {"server"};
+            }
+
+            @Override
+            public String chooseServerAlias(String keyType, Principal[] issuers, Socket socket) {
+                return "server";
+            }
+
+            @Override
+            public String chooseEngineServerAlias(String keyType, Principal[] issuers, SSLEngine engine) {
+                return "server";
+            }
+
+            @Override
+            public X509Certificate[] getCertificateChain(String alias) {
+                return cert.getCertificatePath();
+            }
+
+            @Override
+            public PrivateKey getPrivateKey(String alias) {
+                return cert.getKeyPair().getPrivate();
+            }
+        };
+        return SslContextBuilder.forServer(new SimpleKeyManagerFactory() {
+                    @Override
+                    protected void engineInit(KeyStore keyStore, char[] var2) {
+                    }
+
+                    @Override
+                    protected void engineInit(ManagerFactoryParameters managerFactoryParameters) {
+                    }
+
+                    @Override
+                    protected KeyManager[] engineGetKeyManagers() {
+                        return new KeyManager[] {keyManager};
+                    }
+                })
+                .sslProvider(SslProvider.OPENSSL)
+                .protocols("TLSv1.3")
+                .build();
+    }
+
+    private static SslContext mlDsaClientContext(X509Bundle cert) throws Exception {
+        return SslContextBuilder.forClient()
+                .trustManager(cert.toTrustManagerFactory())
+                .sslProvider(SslProvider.OPENSSL)
+                .serverName(new SNIHostName("localhost"))
+                .protocols("TLSv1.3")
+                .build();
+    }
+
+    @EnabledForJreRange(min = JRE.JAVA_19)
+    @EnabledIf("isBoringSSLAvailable")
+    @Test
+    void invalidSignatureSchemesAreRejected() throws Exception {
+        X509Bundle cert = new CertificateBuilder()
+                .algorithm(CertificateBuilder.Algorithm.ecp256)
+                .setIsCertificateAuthority(true)
+                .subject("CN=localhost")
+                .buildSelfSigned();
+        SslContext clientContext = SslContextBuilder.forClient()
+                .trustManager(cert.toTrustManagerFactory())
+                .sslProvider(SslProvider.OPENSSL)
+                .protocols("TLSv1.3")
+                .build();
+        SSLEngine engine = clientContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+        try {
+            SSLParameters parameters = engine.getSSLParameters();
+            for (String[] schemes : new String[][] {
+                    {}, {"unknown"}, {"ed25519", "ed25519"}}) {
+                setSignatureSchemes(parameters, schemes);
+                assertThrows(IllegalArgumentException.class, () -> engine.setSSLParameters(parameters));
+            }
+            // The engine is still usable after a rejected call.
+            setSignatureSchemes(parameters, new String[] {"ecdsa_secp256r1_sha256", "rsa_pss_rsae_sha256"});
+            engine.setSSLParameters(parameters);
+            assertThat(OpenSslParametersUtil.getSignatureSchemes(engine.getSSLParameters()))
+                    .containsExactly("ecdsa_secp256r1_sha256", "rsa_pss_rsae_sha256");
+        } finally {
+            ReferenceCountUtil.release(engine);
+        }
     }
 
     /**
