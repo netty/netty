@@ -20,13 +20,16 @@ import io.netty.channel.IoHandler;
 import io.netty.channel.IoHandlerContext;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.IoRegistration;
+import io.netty.channel.ManualIoEventLoop;
 import io.netty.util.concurrent.ThreadAwareExecutor;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIf;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -236,6 +239,46 @@ public class IoUringIoHandlerTest {
             handler.wakeup();
             handler.destroy();
             assertFalse(handler.isEventFdReadPending());
+        }
+    }
+
+    // A timeout of more than Integer.MAX_VALUE seconds (about 68 years) could produce a negative tv_nsec. The kernel
+    // rejected the timeout with EINVAL, so run() returned at once and the event loop busy-spun.
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    public void testVeryLongTimeoutBlocks() throws Exception {
+        ManualIoEventLoop loop = new ManualIoEventLoop(Thread.currentThread(), IoUringIoHandler.newFactory());
+        try {
+            // Let the loop submit its eventfd read first, so the task below can wake it up.
+            loop.runNow();
+            AtomicBoolean taskRan = new AtomicBoolean();
+            CountDownLatch aboutToBlock = new CountDownLatch(1);
+            Thread waker = new Thread(() -> {
+                try {
+                    aboutToBlock.await();
+                    // The fixed loop blocks until the task arrives whatever this delay is. It only gives the buggy
+                    // loop time to return early, so that the test can detect it.
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                loop.execute(() -> taskRan.set(true));
+            });
+            waker.start();
+
+            aboutToBlock.countDown();
+            // About 68 years. Without a scheduled task this is the exact timeout the handler gets. The seconds are
+            // capped at Integer.MAX_VALUE, which leaves a remainder of 2^31 ns that used to be truncated to a
+            // negative int.
+            loop.run(Integer.MAX_VALUE * 1000000000L + (1L << 31));
+            assertTrue(taskRan.get(), "run() returned before it was woken up");
+            waker.join();
+        } finally {
+            loop.shutdown();
+            while (!loop.isTerminated()) {
+                loop.runNow();
+            }
         }
     }
 

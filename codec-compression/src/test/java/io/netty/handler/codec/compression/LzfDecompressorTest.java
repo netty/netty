@@ -16,14 +16,22 @@
 package io.netty.handler.codec.compression;
 
 import io.netty.buffer.ByteBuf;
+import com.ning.compress.lzf.LZFChunk;
+import com.ning.compress.lzf.LZFEncoder;
+import io.netty.buffer.AbstractByteBufAllocator;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import static com.ning.compress.lzf.LZFChunk.BLOCK_TYPE_NON_COMPRESSED;
 import static com.ning.compress.lzf.LZFChunk.BYTE_V;
 import static com.ning.compress.lzf.LZFChunk.BYTE_Z;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -76,6 +84,47 @@ public class LzfDecompressorTest extends AbstractDecompressorTest {
             decompressor.addInput(in);
             assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
             assertThrows(DecompressionException.class, decompressor::endOfInput);
+        }
+    }
+
+    @Test
+    public void testStagingBufferReleasedWhenArrayAccessFails() throws Exception {
+        byte[] compressed = LZFEncoder.encode(new byte[1024]);
+        assertThat((int) compressed[2]).isEqualTo(LZFChunk.BLOCK_TYPE_COMPRESSED);
+
+        // An allocator whose "heap" buffers have no backing array, so that staging the direct input fails.
+        final List<ByteBuf> stagingBuffers = new ArrayList<ByteBuf>();
+        ByteBufAllocator allocator = new AbstractByteBufAllocator() {
+            @Override
+            protected ByteBuf newHeapBuffer(int initialCapacity, int maxCapacity) {
+                ByteBuf buf = Unpooled.directBuffer(initialCapacity, maxCapacity);
+                stagingBuffers.add(buf);
+                return buf;
+            }
+
+            @Override
+            protected ByteBuf newDirectBuffer(int initialCapacity, int maxCapacity) {
+                return Unpooled.directBuffer(initialCapacity, maxCapacity);
+            }
+
+            @Override
+            public boolean isDirectBufferPooled() {
+                return false;
+            }
+        };
+
+        try (Decompressor decompressor = createDecompressor().build(allocator)) {
+            assertThat(decompressor.status()).isEqualTo(Decompressor.Status.NEED_INPUT);
+            decompressor.addInput(Unpooled.directBuffer(compressed.length).writeBytes(compressed));
+            assertThat(decompressor.status()).isEqualTo(Decompressor.Status.NEED_OUTPUT);
+            assertThatThrownBy(() -> {
+                // Release the output if decompression unexpectedly succeeds, so it isn't reported as a leak.
+                decompressor.takeOutput().release();
+            }).isInstanceOf(UnsupportedOperationException.class);
+        }
+        assertThat(stagingBuffers).isNotEmpty();
+        for (ByteBuf buf : stagingBuffers) {
+            assertThat(buf.refCnt()).isZero();
         }
     }
 }
