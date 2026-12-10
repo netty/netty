@@ -275,7 +275,7 @@ public class IoUringIoHandlerTest {
             assertTrue(taskRan.get(), "run() returned before it was woken up");
             waker.join();
         } finally {
-            loop.shutdown();
+            loop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
             while (!loop.isTerminated()) {
                 loop.runNow();
             }
