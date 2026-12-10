@@ -82,6 +82,11 @@
 #endif /* !SOL_IP && IPPROTO_IP */
 #endif // IP_RECVORIGDSTADDR
 
+// IPV6_RECVORIGDSTADDR is defined in linux 4.12. We define this here so older kernels can compile.
+#ifndef IPV6_RECVORIGDSTADDR
+#define IPV6_RECVORIGDSTADDR 74
+#endif
+
 // optional
 extern int epoll_create1(int flags) __attribute__((weak));
 extern int epoll_pwait2(int epfd, struct epoll_event *events, int maxevents, const struct timespec *timeout, const sigset_t *sigmask) __attribute__((weak));
@@ -584,6 +589,9 @@ static void init_packet(JNIEnv* env, jobject packet, struct msghdr* msg, int len
            init_packet_address(env, packet, (struct sockaddr_storage*) CMSG_DATA(cmsg), packetRecipientAddrFieldId, packetRecipientAddrLenFieldId, packetRecipientScopeIdFieldId, packetRecipientPortFieldId);
        }
 #endif // IP_RECVORIGDSTADDR
+       else if (cmsg->cmsg_level == IPPROTO_IPV6 && cmsg->cmsg_type == IPV6_RECVORIGDSTADDR) {
+           init_packet_address(env, packet, (struct sockaddr_storage*) CMSG_DATA(cmsg), packetRecipientAddrFieldId, packetRecipientAddrLenFieldId, packetRecipientScopeIdFieldId, packetRecipientPortFieldId);
+       }
     }
     (*env)->SetIntField(env, packet, packetSegmentSizeFieldId, gso_size);
 }
@@ -592,7 +600,7 @@ static jint netty_epoll_native_recvmsg0(JNIEnv* env, jclass clazz, jint fd, jboo
     struct msghdr msg = { 0 };
     struct sockaddr_storage sock_address;
     int addrSize = sizeof(sock_address);
-    // Enough space for GRO and IP_RECVORIGDSTADDR
+    // Enough space for GRO and the original destination address (IPv4 or IPv6)
     char control[CMSG_SPACE(sizeof(int)) + sizeof(struct sockaddr_storage)] = { 0 };
     msg.msg_name = &sock_address;
     msg.msg_namelen = (socklen_t) addrSize;

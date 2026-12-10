@@ -28,6 +28,7 @@ import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.ConnectTimeoutException;
 import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.Native;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
 import io.netty.channel.socket.DatagramPacket;
 import io.netty.handler.codec.ByteToMessageDecoder;
@@ -63,8 +64,10 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.StandardProtocolFamily;
 import java.nio.channels.AlreadyConnectedException;
 import java.nio.channels.ClosedChannelException;
+import java.nio.channels.spi.SelectorProvider;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -2628,6 +2631,17 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
     @ParameterizedTest
     @MethodSource("newSslTaskExecutors")
     @Timeout(10)
+    public void testLocalSocketAddressWithWildcardBindIpv6(Executor executor) throws Throwable {
+        assumeTrue(Epoll.isAvailable());
+        assumeTrue(isIpv6Supported());
+        assumeTrue(isIpv6RecvOrigDstAddrSupported(), "IPV6_RECVORIGDSTADDR not supported");
+        testLocalSocketAddressWithWildcardBind(executor, new InetSocketAddress(InetAddress.getByName("::"), 0),
+                NetUtil.LOCALHOST6, NetUtil.LOCALHOST6);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
     public void testLocalSocketAddressWithWildcardBindCodecAddedAfterBind(Executor executor) throws Throwable {
         assumeTrue(Epoll.isAvailable());
         testLocalSocketAddressWithWildcardBind(executor, new InetSocketAddress(0),
@@ -2699,6 +2713,38 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             }
             server.close().sync();
             shutdown(executor);
+        }
+    }
+
+    private static boolean isIpv6Supported() {
+        try {
+            java.nio.channels.DatagramChannel channel =
+                    SelectorProvider.provider().openDatagramChannel(StandardProtocolFamily.INET6);
+            try {
+                channel.bind(new InetSocketAddress(NetUtil.LOCALHOST6, 0));
+                return true;
+            } finally {
+                channel.close();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isIpv6RecvOrigDstAddrSupported() {
+        // IPV6_RECVORIGDSTADDR was added in Linux 4.12.
+        String kernelVersion = Native.KERNEL_VERSION;
+        int index = kernelVersion.indexOf('-');
+        if (index > -1) {
+            kernelVersion = kernelVersion.substring(0, index);
+        }
+        String[] parts = kernelVersion.split("\\.");
+        try {
+            int major = Integer.parseInt(parts[0]);
+            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+            return major > 4 || (major == 4 && minor >= 12);
+        } catch (NumberFormatException e) {
+            return false;
         }
     }
 
