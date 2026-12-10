@@ -32,6 +32,7 @@ import io.netty.channel.local.LocalServerChannel;
 import io.netty.pkitesting.CertificateBuilder;
 import io.netty.pkitesting.X509Bundle;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.internal.EmptyArrays;
 import io.netty.util.internal.PlatformDependent;
@@ -343,8 +344,10 @@ public class PkiTestingTlsTest {
     static List<Arguments> caSignatureAlgorithms() {
         List<CertificateBuilder.Algorithm> algorithms = new ArrayList<>();
         algorithms.add(CertificateBuilder.Algorithm.ed25519);
-        // The JDK can verify ML-DSA signatures since Java 24.
-        if (PlatformDependent.javaVersion() >= 24) {
+        algorithms.add(CertificateBuilder.Algorithm.ed448);
+        // The JDK can verify ML-DSA signatures since Java 24. OpenSSL before 3.5 can't load certificates they sign.
+        if (PlatformDependent.javaVersion() >= 24 &&
+                (OpenSsl.isBoringSSL() || OpenSsl.isAWSLC() || OpenSsl.version() >= 0x30500000L)) {
             algorithms.add(CertificateBuilder.Algorithm.mlDsa44);
             algorithms.add(CertificateBuilder.Algorithm.mlDsa65);
             algorithms.add(CertificateBuilder.Algorithm.mlDsa87);
@@ -367,6 +370,9 @@ public class PkiTestingTlsTest {
      * The OPENSSL provider passes its session to the JDK trust manager, which only trusts a certificate chain that is
      * signed with the session's local supported signature algorithms. Certificates with a classical key that are
      * signed by an Ed25519 or ML-DSA CA must be trusted on both sides of a mutually authenticated connection.
+     * <p>
+     * On JDK 26+ with BoringSSL this relies on {@code -Djdk.tls.SunX509KeyManager.certChecking=false}, which the
+     * java26/java27 profiles set: BoringSSL doesn't advertise Ed25519 or ML-DSA, so SunX509 would drop the alias.
      */
     @EnabledForJreRange(min = JRE.JAVA_15)
     @EnabledIf("isOpenSslAvailable")
@@ -654,6 +660,7 @@ public class PkiTestingTlsTest {
 
         Channel serverChannel = null;
         Channel clientChannel = null;
+        final AtomicReference<Future<Channel>> serverHandshake = new AtomicReference<>();
         try {
             serverChannel = new ServerBootstrap()
                     .channel(LocalServerChannel.class)
@@ -661,6 +668,7 @@ public class PkiTestingTlsTest {
                         @Override
                         protected void initChannel(Channel ch) throws Exception {
                             SslHandler handler = serverContext.newHandler(ch.alloc());
+                            serverHandshake.set(handler.handshakeFuture());
                             if (groups != null) {
                                 SSLParameters parameters = handler.engine().getSSLParameters();
                                 OpenSslParametersUtil.setNamesGroups(parameters, groups);
@@ -731,7 +739,10 @@ public class PkiTestingTlsTest {
                     .sync()
                     .channel();
 
-            return promise.sync().getNow();
+            SSLSession session = promise.sync().getNow();
+            // In TLSv1.3 the client completes before the server has validated the client's certificate.
+            serverHandshake.get().sync();
+            return session;
         } finally {
             if (clientChannel != null) {
                 clientChannel.close();
