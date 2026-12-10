@@ -388,7 +388,9 @@ public final class IoUringIoHandler implements IoHandler {
                 nanoSeconds = 0;
             } else {
                 seconds = (int) min(timeoutNanoSeconds / 1000000000L, Integer.MAX_VALUE);
-                nanoSeconds = (int) max(timeoutNanoSeconds - seconds * 1000000000L, 0);
+                // Clamp before the cast: once seconds is capped, the remainder can be far more than a second and
+                // must not overflow, as the kernel rejects a tv_nsec outside [0, 999999999] with EINVAL.
+                nanoSeconds = (int) min(max(timeoutNanoSeconds - seconds * 1000000000L, 0), 999999999L);
             }
 
             timeoutMemory.putLong(KERNEL_TIMESPEC_TV_SEC_FIELD, seconds);
