@@ -711,7 +711,10 @@ static jlong netty_quiche_conn_new_scid(JNIEnv* env, jclass clazz, jlong conn, j
     // Needs to be declared outside of the if block as seq may point to it when calling quiche_conn_new_scid(...).
     uint64_t tmp;
     uint64_t* seq;
-    if (sequenceAddr < 0) {
+    // -1 means no address was given. Don't check for < 0 instead, as a valid address might be negative when used as
+    // jlong: for example on Android arm64 heap pointers are tagged in the top byte (0xB4), which sets the sign bit.
+    // -1 itself can never be a valid address for an uint64_t, as it would not be correctly aligned.
+    if (sequenceAddr == -1) {
         seq = &tmp;
     } else {
         seq = (uint64_t *) sequenceAddr;
@@ -737,6 +740,10 @@ static jbyteArray netty_quiche_conn_retired_scid_next(JNIEnv* env, jclass clazz,
 static jlong netty_quiche_conn_path_event_next(JNIEnv* env, jclass clazz, jlong conn) {
     const struct quiche_path_event *ev = quiche_conn_path_event_next((quiche_conn *) conn);
     if (ev == NULL) {
+        // Use -1 to signal that there is no event, the Java side must only compare with -1.
+        // The address of a valid event might be negative when used as jlong: for example on Android arm64 heap
+        // pointers are tagged in the top byte (0xB4), which sets the sign bit. -1 itself can never be the address of an
+        // event, as events are allocated via malloc(...) and so are at least 8 byte aligned, while -1 has all bits set.
         return -1;
     }
     return (jlong) ev;
