@@ -28,6 +28,8 @@ final class OpenSslParametersUtil {
 
     private static final MethodHandle GET_NAMED_GROUPS;
     private static final MethodHandle SET_NAMED_GROUPS;
+    private static final MethodHandle GET_SIGNATURE_SCHEMES;
+    private static final MethodHandle SET_SIGNATURE_SCHEMES;
 
     static {
         MethodHandle getNamedGroups = null;
@@ -41,6 +43,18 @@ final class OpenSslParametersUtil {
         }
         GET_NAMED_GROUPS = getNamedGroups;
         SET_NAMED_GROUPS = setNamedGroups;
+
+        MethodHandle getSignatureSchemes = null;
+        MethodHandle setSignatureSchemes = null;
+        if (PlatformDependent.javaVersion() >= 19) {
+            final MethodHandles.Lookup lookup = MethodHandles.lookup();
+            getSignatureSchemes = obtainHandle(lookup, "getSignatureSchemes",
+                    MethodType.methodType(String[].class));
+            setSignatureSchemes = obtainHandle(lookup, "setSignatureSchemes",
+                    MethodType.methodType(void.class, String[].class));
+        }
+        GET_SIGNATURE_SCHEMES = getSignatureSchemes;
+        SET_SIGNATURE_SCHEMES = setSignatureSchemes;
     }
 
     private static MethodHandle obtainHandle(final MethodHandles.Lookup lookup,
@@ -74,6 +88,29 @@ final class OpenSslParametersUtil {
         }
         try {
             SET_NAMED_GROUPS.invoke(parameters, names);
+        } catch (Throwable ignore) {
+            // Ignore
+        }
+    }
+
+    static String[] getSignatureSchemes(SSLParameters parameters) {
+        if (GET_SIGNATURE_SCHEMES == null) {
+            return null;
+        }
+        try {
+            return (String[]) GET_SIGNATURE_SCHEMES.invoke(parameters);
+        } catch (Throwable t) {
+            // Just ignore it.
+            return null;
+        }
+    }
+
+    static void setSignatureSchemes(SSLParameters parameters, String[] names) {
+        if (SET_SIGNATURE_SCHEMES == null) {
+            return;
+        }
+        try {
+            SET_SIGNATURE_SCHEMES.invoke(parameters, names);
         } catch (Throwable ignore) {
             // Ignore
         }
