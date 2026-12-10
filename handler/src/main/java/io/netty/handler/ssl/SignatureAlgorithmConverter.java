@@ -106,6 +106,18 @@ final class SignatureAlgorithmConverter {
             case "Ed448":
             case "eD448":
                 return "Ed448";
+            // ML-DSA names carry no hash either.
+            // BoringSSL, see SSL_get_signature_algorithm_name(...).
+            case "mldsa44":
+            // OpenSSL, see OBJ_nid2ln(...).
+            case "ML-DSA-44":
+                return "ML-DSA-44";
+            case "mldsa65":
+            case "ML-DSA-65":
+                return "ML-DSA-65";
+            case "mldsa87":
+            case "ML-DSA-87":
+                return "ML-DSA-87";
             // OpenSSL reports these for RSA-PSS, DSA and algorithms it has no name for. There is no Java name
             // for them.
             case "rsassaPss":

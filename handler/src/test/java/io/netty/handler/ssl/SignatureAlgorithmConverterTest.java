@@ -83,6 +83,20 @@ public class SignatureAlgorithmConverterTest {
     }
 
     @Test
+    public void testBoringSSLMlDsa() {
+        assertEquals("ML-DSA-44", SignatureAlgorithmConverter.toJavaName("mldsa44"));
+        assertEquals("ML-DSA-65", SignatureAlgorithmConverter.toJavaName("mldsa65"));
+        assertEquals("ML-DSA-87", SignatureAlgorithmConverter.toJavaName("mldsa87"));
+    }
+
+    @Test
+    public void testOpenSslMlDsa() {
+        assertEquals("ML-DSA-44", SignatureAlgorithmConverter.toJavaName("ML-DSA-44"));
+        assertEquals("ML-DSA-65", SignatureAlgorithmConverter.toJavaName("ML-DSA-65"));
+        assertEquals("ML-DSA-87", SignatureAlgorithmConverter.toJavaName("ML-DSA-87"));
+    }
+
+    @Test
     public void testNamesWithoutJavaName() {
         assertNull(SignatureAlgorithmConverter.toJavaName("rsassaPss"));
         assertNull(SignatureAlgorithmConverter.toJavaName("dsaEncryption"));
