@@ -15,8 +15,9 @@
  */
 package io.netty.util.internal;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -27,10 +28,8 @@ import java.net.URLClassLoader;
 import java.security.Permission;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES;
 
-@ResourceLock(SYSTEM_PROPERTIES)
+@Isolated
 class PlatformDependent0JavaVersionTest {
     private static final String IMAGE_CODE = "org.graalvm.nativeimage.imagecode";
 
@@ -125,7 +124,7 @@ class PlatformDependent0JavaVersionTest {
             System.setSecurityManager(manager);
         } catch (UnsupportedOperationException e) {
             // The Security Manager is permanently disabled on JDK 24 and later (JEP 486).
-            assumeTrue(false, "Setting a SecurityManager is not supported");
+            Assumptions.abort("Setting a SecurityManager is not supported");
         }
     }
 
