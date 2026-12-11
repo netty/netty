@@ -27,6 +27,7 @@ import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.ConnectTimeoutException;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
+import io.netty.channel.socket.DatagramPacket;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import io.netty.handler.ssl.ClientAuth;
 import io.netty.handler.ssl.SniCompletionEvent;
@@ -145,7 +146,36 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
         });
     }
 
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
+    public void testConnectAndQLogWithSupplementaryCharacters(Executor executor) throws Throwable {
+        // JNI uses modified UTF-8, which is not valid UTF-8 for supplementary characters. quiche requires valid
+        // UTF-8 and so would panic (and abort the JVM) if these were not converted correctly.
+        String title = "testTitle-\uD83D\uDE00";
+        String description = "test-\u00e9-\uD83D\uDE80";
+        Path path = Files.createTempFile("qlog", ".quic");
+        assertTrue(path.toFile().delete());
+        testQLog(executor, path, title, description, p -> {
+            try {
+                // Some log should have been written at some point.
+                while (Files.readAllLines(p).isEmpty()) {
+                    Thread.sleep(100);
+                }
+                String content = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+                assertThat(content).contains(title).contains(description);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
     private void testQLog(Executor executor, Path path, Consumer<Path> consumer) throws Throwable {
+        testQLog(executor, path, "testTitle", "test", consumer);
+    }
+
+    private void testQLog(Executor executor, Path path, String title, String description,
+                          Consumer<Path> consumer) throws Throwable {
         QuicChannelValidationHandler serverValidationHandler = new QuicChannelValidationHandler();
         QuicChannelValidationHandler clientValidationHandler = new QuicChannelValidationHandler();
         Channel server = QuicTestUtils.newServer(executor, serverValidationHandler,
@@ -156,7 +186,7 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
                     .handler(clientValidationHandler)
                     .option(QuicChannelOption.QLOG,
-                            new QLogConfiguration(path.toString(), "testTitle", "test"))
+                            new QLogConfiguration(path.toString(), title, description))
                     .streamHandler(new ChannelInboundHandlerAdapter())
                     .remoteAddress(address)
                     .connect()
@@ -203,6 +233,19 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             called.set(true);
         });
         assertTrue(called.get());
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testCustomKeylogThrows(Executor executor) throws Throwable {
+        // The keylog is called multiple times during the handshake. An exception thrown by it must neither break the
+        // handshake nor prevent it from being called again for the following keys.
+        AtomicInteger called = new AtomicInteger();
+        testKeylog(executor, (BoringSSLKeylog) (engine, log) -> {
+            called.incrementAndGet();
+            throw new IllegalStateException("keylog failed");
+        });
+        assertThat(called.get()).isGreaterThan(1);
     }
 
     private static void testKeylog(Executor sslTaskExecutor, Object keylog) throws Throwable {
@@ -2380,6 +2423,83 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             server.close().sync();
             channel.close().sync();
             shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
+    public void testCloseDoesNotWriteZeroLengthDatagrams(Executor executor) throws Throwable {
+        AtomicInteger serverZeroLengthDatagrams = new AtomicInteger();
+        AtomicInteger clientZeroLengthDatagrams = new AtomicInteger();
+        LinkedBlockingQueue<QuicChannel> serverConnections = new LinkedBlockingQueue<>();
+
+        Channel server = QuicTestUtils.newServer(executor, new ChannelInboundHandlerAdapter() {
+            @Override
+            public boolean isSharable() {
+                return true;
+            }
+
+            @Override
+            public void channelActive(ChannelHandlerContext ctx) {
+                serverConnections.add((QuicChannel) ctx.channel());
+                ctx.fireChannelActive();
+            }
+        }, new ChannelInboundHandlerAdapter() {
+            @Override
+            public boolean isSharable() {
+                return true;
+            }
+        });
+        server.pipeline().addFirst(new ZeroLengthDatagramCounter(serverZeroLengthDatagrams));
+        InetSocketAddress address = (InetSocketAddress) server.localAddress();
+        Channel channel = QuicTestUtils.newClient(executor);
+        channel.pipeline().addFirst(new ZeroLengthDatagramCounter(clientZeroLengthDatagrams));
+
+        try {
+            // a connection closed by the client: the close promise is only notified once the writes are done
+            QuicChannel client = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(address)
+                    .connect()
+                    .get();
+            assertNotNull(serverConnections.poll(5, TimeUnit.SECONDS));
+            client.close().sync();
+
+            // a connection closed by the server
+            client = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(address)
+                    .connect()
+                    .get();
+            QuicChannel serverConnection = serverConnections.poll(5, TimeUnit.SECONDS);
+            assertNotNull(serverConnection);
+            serverConnection.close().sync();
+
+            assertEquals(0, clientZeroLengthDatagrams.get(), "Client wrote zero-length datagrams");
+            assertEquals(0, serverZeroLengthDatagrams.get(), "Server wrote zero-length datagrams");
+        } finally {
+            server.close().sync();
+            channel.close().sync();
+            shutdown(executor);
+        }
+    }
+
+    private static final class ZeroLengthDatagramCounter extends ChannelOutboundHandlerAdapter {
+        private final AtomicInteger count;
+
+        ZeroLengthDatagramCounter(AtomicInteger count) {
+            this.count = count;
+        }
+
+        @Override
+        public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+            if (msg instanceof DatagramPacket && !((DatagramPacket) msg).content().isReadable()) {
+                count.incrementAndGet();
+            }
+            ctx.write(msg, promise);
         }
     }
 

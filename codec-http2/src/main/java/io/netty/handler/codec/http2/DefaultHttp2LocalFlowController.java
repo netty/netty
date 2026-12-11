@@ -432,22 +432,30 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
         public void receiveFlowControlledFrame(int dataLength) throws Http2Exception {
             assert dataLength >= 0;
 
-            // Apply the delta. Even if we throw an exception we want to have taken this delta into account.
-            window -= dataLength;
+            // Calculate in long so the subtraction can never wrap around. The window may legally be as low as
+            // -(2^31 - 1) after a SETTINGS frame that reduces the initial window size, so subtracting in int
+            // arithmetic could turn a violation into a large positive window.
+            long newWindow = (long) window - dataLength;
+            if (newWindow >= Integer.MIN_VALUE) {
+                // Apply the delta. Even if we throw an exception below we want to have taken this delta into
+                // account.
+                window = (int) newWindow;
+            }
 
             // Window size can become negative if we sent a SETTINGS frame that reduces the
             // size of the transfer window after the peer has written data frames.
             // The value is bounded by the length that SETTINGS frame decrease the window.
             // This difference is stored for the connection when writing the SETTINGS frame
             // and is cleared once we send a WINDOW_UPDATE frame.
-            if (window < lowerBound) {
+            // Values that can't be represented as int are always below the lower bound and so are rejected as well.
+            if (newWindow < lowerBound) {
                 throw streamError(stream.id(), FLOW_CONTROL_ERROR,
                         "Flow control window exceeded for stream: %d", stream.id());
             }
         }
 
         private void returnProcessedBytes(int delta) throws Http2Exception {
-            if (processedWindow - delta < window) {
+            if ((long) processedWindow - delta < window) {
                 throw streamError(stream.id(), INTERNAL_ERROR,
                         "Attempting to return too many bytes for stream %d", stream.id());
             }

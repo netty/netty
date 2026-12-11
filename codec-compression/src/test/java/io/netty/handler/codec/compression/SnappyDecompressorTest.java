@@ -17,12 +17,15 @@ package io.netty.handler.codec.compression;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
+import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -119,6 +122,52 @@ public class SnappyDecompressorTest extends AbstractDecompressorTest {
         }));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            // preamble declares 5 bytes, chunk has no tag
+            "false, 05, ''", "true, 05, ''",
+            // preamble declares 5 bytes, literal tag for 5 bytes with only 2 bytes of payload
+            "false, 05106e65, ''", "true, 05106e65, ''",
+            // preamble declares 1 byte, chunk contains two 1-byte literals
+            "false, 0100610062, ab", "true, 0100610062, ab",
+            // preamble declares 0 bytes, but the chunk has trailing data
+            "false, 00006100, ''", "true, 00006100, ''",
+            // preamble declares 1 byte, chunk contains a 1-byte literal followed by an incomplete literal tag
+            "false, 01006100, a", "true, 01006100, a",
+            // ... followed by a 1-byte-offset copy tag without its offset
+            "false, 01006101, a", "true, 01006101, a",
+            // ... followed by a literal tag without its length byte
+            "false, 010061f0, a", "true, 010061f0, a",
+            // preamble is not terminated before the end of the chunk
+            "false, 80, ''", "true, 80, ''",
+            "false, 85, ''", "true, 85, ''",
+            "false, 808080, ''", "true, 808080, ''",
+    })
+    public void testCompressedDataNotMatchingPreambleThrowsException(
+            boolean validateChecksums, String chunkHex, String decodedPrefix) throws Exception {
+        byte[] chunk = ByteBufUtil.decodeHexDump(chunkHex);
+        // Use a checksum matching what the snappy decoder outputs, so that only the length validation can
+        // reject the chunk.
+        ByteBuf decoded = Unpooled.copiedBuffer(decodedPrefix, CharsetUtil.US_ASCII);
+        int checksum = Snappy.calculateChecksum(decoded);
+        decoded.release();
+
+        ByteBuf in = Unpooled.buffer();
+        in.writeByte(0xff);
+        in.writeMediumLE(6);
+        in.writeBytes(new byte[] { 's', 'N', 'a', 'P', 'p', 'Y' });
+        in.writeByte(0x00);
+        in.writeMediumLE(4 + chunk.length);
+        in.writeIntLE(checksum);
+        in.writeBytes(chunk);
+
+        try (Decompressor decompressor = SnappyFrameDecompressor.builder()
+                .validateChecksums(validateChecksums).build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            assertThatThrownBy(() -> decompressor.addInput(in)).isInstanceOf(DecompressionException.class);
+        }
+    }
+
     private static void assertInvalidChunkLength(boolean validateChecksums, byte chunkType, int chunkLength)
             throws Exception {
         try (Decompressor decompressor = SnappyFrameDecompressor.builder()
@@ -176,6 +225,47 @@ public class SnappyDecompressorTest extends AbstractDecompressorTest {
             decompressor.addInput(in);
             assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
             assertThrows(DecompressionException.class, decompressor::endOfInput);
+        }
+    }
+
+    @Test
+    public void rejectsCompressedChunkLargerThanAnyValidChunk() throws Exception {
+        // Only the chunk header is sent, the declared length alone must be rejected.
+        ByteBuf in = Unpooled.wrappedBuffer(new byte[] {
+                (byte) 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59,
+                0x00, 0x0a, 0x00, 0x06 // 4 + 5 + 6 * 65536 + 1
+        });
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            assertThrows(DecompressionException.class, () -> decompressor.addInput(in));
+        }
+    }
+
+    @Test
+    public void decodesLeastEfficientCompressedChunk() throws Exception {
+        ByteBuf in = Unpooled.buffer();
+        in.writeBytes(new byte[] { (byte) 0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59 });
+        in.writeByte(0x00);
+        in.writeMediumLE(4 + 3 + 6 * 65536);
+        in.writeInt(0); // checksum, not validated
+        in.writeBytes(new byte[] { (byte) 0x80, (byte) 0x80, 0x04 }); // preamble length: 65536
+        for (int i = 0; i < 65536; i++) {
+            in.writeByte(63 << 2); // literal tag, length in the next 4 bytes
+            in.writeIntLE(0); // length - 1
+            in.writeByte('a');
+        }
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(in);
+            int total = 0;
+            while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                ByteBuf output = decompressor.takeOutput();
+                total += output.readableBytes();
+                output.release();
+            }
+            assertEquals(65536, total);
         }
     }
 }
