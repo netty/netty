@@ -36,8 +36,8 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * e.g. an algorithm that isn't safe from cryptographically relevant quantum computers.
  * <p>
  * Handshakes are not logged individually. Instead, they are counted, and a uniformly random sample of at most
- * {@value #DEFAULT_SAMPLE_SIZE} of them is logged in a single message, at most once every 5 minutes.
- * The message is logged by the thread that reports the first handshake after the 5 minutes have passed, so handshakes
+ * {@value #DEFAULT_SAMPLE_SIZE} of them is logged in a single message, at most once every 4 hours.
+ * The message is logged by the thread that reports the first handshake after the 4 hours have passed, so handshakes
  * reported before a quiet period are only logged once the next handshake is reported.
  * <p>
  * The messages are logged through a logger named after this class, at {@link LogLevel#WARN} by default. This can be
@@ -56,7 +56,7 @@ public final class KeyExchangeLogger {
 
     static final String PROP_ENABLED = "io.netty.handler.ssl.keyExchangeLogEnabled";
     static final String PROP_LEVEL = "io.netty.handler.ssl.keyExchangeLogLevel";
-    static final long DEFAULT_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(5);
+    static final long DEFAULT_INTERVAL_NANOS = TimeUnit.HOURS.toNanos(4);
     static final int DEFAULT_SAMPLE_SIZE = 25;
 
     private static volatile boolean loggingEnabled = SystemPropertyUtil.getBoolean(PROP_ENABLED, true);
