@@ -80,6 +80,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.netty.handler.codec.http.HttpMethod.POST;
@@ -174,7 +175,9 @@ final class OcspClient {
                     // Once the outcome is known, no matter if it was decided by the response or by the caller giving
                     // up, stop the remaining work: cancel the DNS resolution and close the connection to the
                     // responder. Otherwise this would keep running (and may even send the request) after the fact.
-                    responsePromise.addListener(f -> ocspResponsePromise.cancel(false));
+                    // Promises can't be cancelled in 5.0, so fail it instead.
+                    responsePromise.addListener(f -> ocspResponsePromise.tryFailure(
+                            new CancellationException("OCSP query completed")));
 
                     // Validate OCSP response
                     ocspResponsePromise.addListener(future -> {
