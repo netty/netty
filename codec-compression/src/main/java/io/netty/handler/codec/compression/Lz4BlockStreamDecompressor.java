@@ -35,15 +35,15 @@ import static io.netty.handler.codec.compression.Lz4Constants.MAGIC_NUMBER;
 import static io.netty.handler.codec.compression.Lz4Constants.MAX_BLOCK_SIZE;
 
 /**
- * Uncompresses a {@link ByteBuf} encoded with the LZ4 format.
- *
- * See original <a href="https://github.com/Cyan4973/lz4">LZ4 Github project</a>
- * and <a href="https://fastcompression.blogspot.ru/2011/05/lz4-explained.html">LZ4 block format</a>
- * for full description.
- *
- * Since the original LZ4 block format does not contains size of compressed block and size of original data
- * this encoder uses format like <a href="https://github.com/idelpivnitskiy/lz4-java">LZ4 Java</a> library
- * written by Adrien Grand and approved by Yann Collet (author of original LZ4 library).
+ * Uncompresses a {@link ByteBuf} encoded with the {@code LZ4Block} stream format of the
+ * <a href="https://github.com/yawkat/lz4-java">lz4-java</a> library ({@code LZ4BlockOutputStream}), as written by
+ * {@link Lz4FrameEncoder}. This is <b>not</b> the standard
+ * <a href="https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md">LZ4 frame format</a> produced by the
+ * {@code lz4} command line tool; use {@link Lz4FrameDecompressor} for that.
+ * <p>
+ * Each block of the stream carries a header with the {@code "LZ4Block"} magic, a token, the compressed and
+ * decompressed lengths and a checksum, followed by the
+ * <a href="https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md">LZ4 block</a>:
  *
  *  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *     * * * * * * * * * *
  *  * Magic * Token *  Compressed *  Decompressed *  Checksum *  +  *  LZ4 compressed *
@@ -51,7 +51,7 @@ import static io.netty.handler.codec.compression.Lz4Constants.MAX_BLOCK_SIZE;
  *  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *     * * * * * * * * * *
  */
 @UnstableApi
-public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
+public final class Lz4BlockStreamDecompressor extends InputBufferingDecompressor {
     private static final int DEFAULT_MAX_DECOMPRESSED_LENGTH = 256 * 1024;
 
     /**
@@ -97,7 +97,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
      */
     private int currentChecksum;
 
-    Lz4FrameDecompressor(Builder builder, ByteBufAllocator allocator) {
+    Lz4BlockStreamDecompressor(Builder builder, ByteBufAllocator allocator) {
         super(allocator);
         this.decompressor = builder.factory.safeDecompressor();
         this.checksum = builder.checksum == null ? null : ByteBufChecksum.wrapChecksum(builder.checksum);
@@ -310,7 +310,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
 
         @Override
         public Decompressor build(ByteBufAllocator allocator) throws DecompressionException {
-            return new DefensiveDecompressor(new Lz4FrameDecompressor(this, allocator));
+            return new DefensiveDecompressor(new Lz4BlockStreamDecompressor(this, allocator));
         }
     }
 }
