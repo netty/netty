@@ -165,10 +165,11 @@ static void netty_kqueue_bsdsocket_setAcceptFilter(JNIEnv* env, jclass clazz, ji
 #ifdef SO_ACCEPTFILTER
     struct accept_filter_arg af;
     const char* tmpString = NULL;
-    af.af_name[0] = af.af_arg[0] ='\0';
+    memset(&af, 0, sizeof(af));
 
     jsize len = (*env)->GetStringUTFLength(env, afName);
-    if (len > sizeof(af.af_name)) {
+    // We need space for the terminating NUL as well.
+    if (len >= sizeof(af.af_name)) {
          // Too large and so can't be stored
         netty_unix_errors_throwChannelExceptionErrorNo(env, "setsockopt() failed: ", EOVERFLOW);
         return;
@@ -184,7 +185,8 @@ static void netty_kqueue_bsdsocket_setAcceptFilter(JNIEnv* env, jclass clazz, ji
     (*env)->ReleaseStringUTFChars(env, afName, tmpString);
 
     len = (*env)->GetStringUTFLength(env, afArg);
-    if (len > sizeof(af.af_arg)) {
+    // We need space for the terminating NUL as well.
+    if (len >= sizeof(af.af_arg)) {
          // Too large and so can't be stored
         netty_unix_errors_throwChannelExceptionErrorNo(env, "setsockopt() failed: ", EOVERFLOW);
         return;
@@ -208,10 +210,14 @@ static void netty_kqueue_bsdsocket_setAcceptFilter(JNIEnv* env, jclass clazz, ji
 static jobjectArray netty_kqueue_bsdsocket_getAcceptFilter(JNIEnv* env, jclass clazz, jint fd) {
 #ifdef SO_ACCEPTFILTER
     struct accept_filter_arg af;
+    memset(&af, 0, sizeof(af));
     if (netty_unix_socket_getOption(env, fd, SOL_SOCKET, SO_ACCEPTFILTER, &af, sizeof(af)) == -1) {
-        netty_unix_errors_throwChannelExceptionErrorNo(env, "getsockopt() failed: ", errno);
+        // netty_unix_socket_getOption(...) already did throw an exception.
         return NULL;
     }
+    // Ensure the strings are always NUL-terminated.
+    af.af_name[sizeof(af.af_name) - 1] = '\0';
+    af.af_arg[sizeof(af.af_arg) - 1] = '\0';
     jobjectArray resultArray = (*env)->NewObjectArray(env, 2, stringClass, NULL);
     if (resultArray == NULL) {
         return NULL;
@@ -264,7 +270,7 @@ static jint netty_kqueue_bsdsocket_getSndLowAt(JNIEnv* env, jclass clazz, jint f
 static jint netty_kqueue_bsdsocket_isTcpFastOpen(JNIEnv* env, jclass clazz, jint fd) {
     int optval = 0;
     if (netty_unix_socket_getOption(env, fd, IPPROTO_TCP, TCP_FASTOPEN, &optval, sizeof(optval)) == -1) {
-        netty_unix_socket_getOptionHandleError(env, errno);
+        // netty_unix_socket_getOption(...) already did throw an exception.
         return 0;
     }
     return optval;
