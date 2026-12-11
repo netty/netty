@@ -27,7 +27,6 @@ import net.jpountz.xxhash.XXHash32;
 import net.jpountz.xxhash.XXHashFactory;
 
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 
 import static io.netty.handler.codec.compression.Lz4StandardFrameConstants.BD_BLOCK_MAX_SIZE_MASK;
 import static io.netty.handler.codec.compression.Lz4StandardFrameConstants.BD_BLOCK_MAX_SIZE_SHIFT;
@@ -66,7 +65,7 @@ import static io.netty.handler.codec.compression.Lz4StandardFrameConstants.block
  * {@link Lz4BlockStreamDecompressor} instead.
  * <p>
  * Concatenated frames, skippable frames and linked blocks are supported. For a frame with linked blocks (block
- * independence flag not set), the decompressor keeps a copy of the last 64 KiB of decompressed data, in an array
+ * independence flag not set), the decompressor keeps a copy of the last 64 KiB of decompressed data, in a buffer
  * of up to 128 KiB, until the frame ends. Linked blocks need lz4-java 1.16.0 or newer. The following are not
  * supported and are rejected with a {@link DecompressionException}:
  * <ul>
@@ -82,7 +81,6 @@ import static io.netty.handler.codec.compression.Lz4StandardFrameConstants.block
 public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     private static final XXHash32 XXHASH32 = XXHashFactory.fastestInstance().hash32();
     private static final int CONTENT_CHECKSUM_SCRATCH_SIZE = 8192;
-    private static final int MIN_HISTORY_CAPACITY = 1024;
     private static final int HISTORY_CAPACITY = 2 * LINKED_BLOCK_HISTORY_SIZE;
     /**
      * First four bytes of the {@code LZ4Block} format magic number, as read in little endian.
@@ -160,13 +158,13 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     private byte[] contentHashScratch;
 
     /**
-     * For a frame with linked blocks: the data decompressed in the current frame is appended to this array, and the
-     * last {@link #LINKED_BLOCK_HISTORY_SIZE} bytes before {@link #historyLength} are the history that the next block
-     * may reference. The array grows as needed up to {@link #HISTORY_CAPACITY}. When it is full, the history is
-     * moved to its start, so appending is amortized constant time per byte. It is dropped at the end of the frame.
+     * For a frame with linked blocks: the readable bytes are the last (up to {@link #LINKED_BLOCK_HISTORY_SIZE})
+     * bytes decompressed in the current frame, which the next block may reference. Decompressed data is appended at
+     * the writer index, and the buffer grows as needed up to {@link #HISTORY_CAPACITY}. When it is full, the read
+     * bytes are discarded, so appending is amortized constant time per byte. Allocated at the first non-empty block
+     * of the frame and released at its end.
      */
-    private byte[] history;
-    private int historyLength;
+    private ByteBuf history;
 
     Lz4FrameDecompressor(Builder builder, ByteBufAllocator allocator) {
         super(allocator);
@@ -313,7 +311,6 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
         this.contentSizeFlag = contentSize != 0;
         this.blockMaxSize = blockMaxSize;
         this.linkedBlocks = (flg & FLG_BLOCK_INDEPENDENCE) == 0;
-        this.historyLength = 0;
         this.decompressedSize = 0;
         this.verifyContentChecksum = contentChecksumFlag && verifyChecksums;
         if (verifyContentChecksum) {
@@ -353,9 +350,9 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
                     "stream corrupted: LZ4 frame content size mismatch: %d (expected: %s)",
                     decompressedSize, Long.toUnsignedString(contentSize)));
         }
-        // Don't keep the scratch arrays while the decompressor is idle between frames.
+        // Don't keep the scratch buffers while the decompressor is idle between frames.
         contentHashScratch = null;
-        history = null;
+        releaseHistory();
         state = State.MAGIC;
     }
 
@@ -452,12 +449,12 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
         // before the block in the same buffer, so we copy it to the start of the output buffer. Small blocks are
         // decompressed into the history instead, so this 64 KiB copy happens only for blocks that may decompress
         // to more than 64 KiB, i.e. for at least 258 bytes of compressed input.
-        int prefixLength = linkedBlocks ? historyPrefixLength() : 0;
+        int prefixLength = linkedBlocks && history != null ? history.readableBytes() : 0;
         int capacity = prefixLength + maxDecompressedSize;
         ByteBuf out = allocator.buffer(capacity, capacity);
         try {
             if (prefixLength != 0) {
-                out.setBytes(0, history, historyLength - prefixLength, prefixLength);
+                out.setBytes(0, history, history.readerIndex(), prefixLength);
             }
             ByteBuffer dst = out.internalNioBuffer(0, capacity);
             int decompressed = decompress(src, dst, dst.position() + prefixLength, maxDecompressedSize, prefixLength,
@@ -491,16 +488,19 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     private ByteBuf decompressIntoHistory(ByteBuffer src, int maxDecompressedSize, boolean boundedByContentSize)
             throws DecompressionException {
         prepareHistoryAppend(maxDecompressedSize);
-        int decompressed = decompress(src, ByteBuffer.wrap(history), historyLength, maxDecompressedSize,
-                historyPrefixLength(), boundedByContentSize);
+        int prefixLength = history.readableBytes();
+        ByteBuffer dst = history.internalNioBuffer(history.readerIndex(), prefixLength + maxDecompressedSize);
+        int decompressed = decompress(src, dst, dst.position() + prefixLength, maxDecompressedSize, prefixLength,
+                boundedByContentSize);
         ByteBuf out = allocator.buffer(decompressed, decompressed);
         try {
-            out.writeBytes(history, historyLength, decompressed);
+            out.writeBytes(history, history.writerIndex(), decompressed);
         } catch (Throwable t) {
             out.release();
             throw t;
         }
-        historyLength += decompressed;
+        history.writerIndex(history.writerIndex() + decompressed);
+        trimHistory();
         return out;
     }
 
@@ -523,33 +523,22 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     }
 
     /**
-     * @return the number of bytes before {@link #historyLength} that the next linked block may reference
-     */
-    private int historyPrefixLength() {
-        return Math.min(historyLength, LINKED_BLOCK_HISTORY_SIZE);
-    }
-
-    /**
-     * Make room in {@link #history} for appending {@code length} bytes after {@link #historyLength}, keeping the
-     * history before it.
+     * Make room in {@link #history} for appending {@code length} bytes at its writer index, allocating it if needed.
      *
      * @param length at most {@link #LINKED_BLOCK_HISTORY_SIZE}
      */
     private void prepareHistoryAppend(int length) {
         assert length <= LINKED_BLOCK_HISTORY_SIZE;
-        if (historyLength + length > HISTORY_CAPACITY) {
-            // Only the last 64 KiB are still needed. This leaves at least 64 KiB of room, so this copy happens at
-            // most once per 64 KiB appended.
-            int keep = historyPrefixLength();
-            System.arraycopy(history, historyLength - keep, history, 0, keep);
-            historyLength = keep;
-        }
-        int needed = historyLength + length;
         if (history == null) {
-            history = new byte[Math.max(needed, MIN_HISTORY_CAPACITY)];
-        } else if (history.length < needed) {
-            history = Arrays.copyOf(history, Math.min(HISTORY_CAPACITY, Math.max(needed, history.length * 2)));
+            history = allocator.buffer(length, HISTORY_CAPACITY);
+            return;
         }
+        if (history.maxWritableBytes() < length) {
+            // The history has at most 64 KiB readable bytes, so this leaves at least 64 KiB of room, and the copy
+            // happens at most once per 64 KiB appended.
+            history.discardReadBytes();
+        }
+        history.ensureWritable(length);
     }
 
     /**
@@ -562,14 +551,33 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
             // Only the last 64 KiB of the block are needed.
             index += length - LINKED_BLOCK_HISTORY_SIZE;
             length = LINKED_BLOCK_HISTORY_SIZE;
-            historyLength = 0;
+            if (history != null) {
+                history.clear();
+            }
         }
         if (length == 0) {
             return;
         }
         prepareHistoryAppend(length);
-        buf.getBytes(index, history, historyLength, length);
-        historyLength += length;
+        history.writeBytes(buf, index, length);
+        trimHistory();
+    }
+
+    /**
+     * Mark the data that is too far back for any match to reference as read.
+     */
+    private void trimHistory() {
+        int excess = history.readableBytes() - LINKED_BLOCK_HISTORY_SIZE;
+        if (excess > 0) {
+            history.skipBytes(excess);
+        }
+    }
+
+    private void releaseHistory() {
+        if (history != null) {
+            history.release();
+            history = null;
+        }
     }
 
     private void updateContentHash(ByteBuf buf) {
@@ -610,7 +618,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
             contentHash.close();
             contentHash = null;
         }
-        history = null;
+        releaseHistory();
     }
 
     /**

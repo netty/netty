@@ -278,7 +278,8 @@ public class Lz4FrameDecompressorTest extends AbstractDecompressorTest {
             assertThat(decompress(Lz4FrameDecompressor.builder(), frame, 1000, direct))
                     .isEqualTo(expected.toByteArray());
         }
-        // Small linked blocks are decompressed into the history and then copied into exactly sized buffers.
+        // Small linked blocks are decompressed into the history and then copied into exactly sized buffers, and the
+        // history starts small.
         assertThat(allocator.maxCapacity).isLessThanOrEqualTo(1000);
     }
 
