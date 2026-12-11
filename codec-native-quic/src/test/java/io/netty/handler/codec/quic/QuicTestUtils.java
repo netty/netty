@@ -100,10 +100,14 @@ final class QuicTestUtils {
     }
 
     static Channel newClient(QuicClientCodecBuilder builder) throws Exception {
+        return newClient(builder, new InetSocketAddress(NetUtil.LOCALHOST4, 0));
+    }
+
+    static Channel newClient(QuicClientCodecBuilder builder, InetSocketAddress localAddress) throws Exception {
         return newBootstrap()
                 // We don't want any special handling of the channel so just use a dummy handler.
                 .handler(builder.build())
-                .bind(new InetSocketAddress(NetUtil.LOCALHOST4, 0)).sync().channel();
+                .bind(localAddress).sync().channel();
     }
 
     static QuicChannelBootstrap newQuicChannelBootstrap(Channel channel) {
@@ -172,8 +176,12 @@ final class QuicTestUtils {
     }
 
     static Bootstrap newServerBootstrap() {
+        return newServerBootstrap(new InetSocketAddress(NetUtil.LOCALHOST4, 0));
+    }
+
+    static Bootstrap newServerBootstrap(InetSocketAddress localAddress) {
         return newBootstrap()
-                .localAddress(new InetSocketAddress(NetUtil.LOCALHOST4, 0));
+                .localAddress(localAddress);
     }
 
     static Channel newServer(QuicServerCodecBuilder serverBuilder, QuicTokenHandler tokenHandler,

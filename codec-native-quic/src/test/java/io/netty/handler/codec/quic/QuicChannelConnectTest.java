@@ -20,12 +20,15 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.ConnectTimeoutException;
+import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.Native;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
 import io.netty.channel.socket.DatagramPacket;
 import io.netty.handler.codec.ByteToMessageDecoder;
@@ -38,6 +41,7 @@ import io.netty.pkitesting.CertificateBuilder;
 import io.netty.pkitesting.X509Bundle;
 import io.netty.util.AttributeKey;
 import io.netty.util.DomainWildcardMappingBuilder;
+import io.netty.util.NetUtil;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.ImmediateEventExecutor;
@@ -56,11 +60,14 @@ import javax.net.ssl.X509ExtendedTrustManager;
 import javax.net.ssl.X509TrustManager;
 import java.io.File;
 import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.StandardProtocolFamily;
 import java.nio.channels.AlreadyConnectedException;
 import java.nio.channels.ClosedChannelException;
+import java.nio.channels.spi.SelectorProvider;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -94,6 +101,7 @@ import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -2637,6 +2645,135 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             }
             assertNull(states.poll());
             super.assertState();
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
+    public void testLocalSocketAddressWithWildcardBind(Executor executor) throws Throwable {
+        assumeTrue(Epoll.isAvailable());
+        testLocalSocketAddressWithWildcardBind(executor, new InetSocketAddress(0),
+                NetUtil.LOCALHOST4, NetUtil.LOCALHOST4);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
+    public void testLocalSocketAddressWithWildcardBindIpv6(Executor executor) throws Throwable {
+        assumeTrue(Epoll.isAvailable());
+        assumeTrue(isIpv6Supported());
+        assumeTrue(isIpv6RecvOrigDstAddrSupported(), "IPV6_RECVORIGDSTADDR not supported");
+        testLocalSocketAddressWithWildcardBind(executor, new InetSocketAddress(InetAddress.getByName("::"), 0),
+                NetUtil.LOCALHOST6, NetUtil.LOCALHOST6);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
+    public void testLocalSocketAddressWithWildcardBindCodecAddedAfterBind(Executor executor) throws Throwable {
+        assumeTrue(Epoll.isAvailable());
+        testLocalSocketAddressWithWildcardBind(executor, new InetSocketAddress(0),
+                NetUtil.LOCALHOST4, NetUtil.LOCALHOST4, true);
+    }
+
+    private void testLocalSocketAddressWithWildcardBind(Executor executor, InetSocketAddress bindAddress,
+                                                         InetAddress clientAddress, InetAddress connectAddress)
+            throws Throwable {
+        testLocalSocketAddressWithWildcardBind(executor, bindAddress, clientAddress, connectAddress, false);
+    }
+
+    private void testLocalSocketAddressWithWildcardBind(Executor executor, InetSocketAddress bindAddress,
+                                                         InetAddress clientAddress, InetAddress connectAddress,
+                                                         boolean addCodecAfterBind) throws Throwable {
+        final CountDownLatch channelActiveLatch = new CountDownLatch(1);
+        final AtomicReference<InetSocketAddress> localSocketAddress = new AtomicReference<>();
+        ChannelInboundHandlerAdapter serverHandler = new ChannelInboundHandlerAdapter() {
+            @Override
+            public boolean isSharable() {
+                return true;
+            }
+
+            @Override
+            public void channelActive(ChannelHandlerContext ctx) {
+                localSocketAddress.set((InetSocketAddress) ((QuicChannel) ctx.channel()).localSocketAddress());
+                channelActiveLatch.countDown();
+                ctx.fireChannelActive();
+            }
+        };
+
+        ChannelHandler codec = QuicTestUtils.newQuicServerBuilder(executor)
+                .tokenHandler(InsecureQuicTokenHandler.INSTANCE)
+                .handler(serverHandler)
+                .streamHandler(new ChannelInboundHandlerAdapter())
+                .build();
+        Channel server;
+        if (addCodecAfterBind) {
+            server = QuicTestUtils.newServerBootstrap(bindAddress)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .bind().sync().channel();
+            // Ensure the codec is installed before we connect so no packets are dropped.
+            server.eventLoop().submit(() -> server.pipeline().addLast(codec)).sync();
+        } else {
+            server = QuicTestUtils.newServerBootstrap(bindAddress)
+                    .handler(codec)
+                    .bind().sync().channel();
+        }
+        int port = ((InetSocketAddress) server.localAddress()).getPort();
+        Channel clientChannel = null;
+        QuicChannel quicChannel = null;
+        try {
+            clientChannel = QuicTestUtils.newClient(QuicTestUtils.newQuicClientBuilder(executor),
+                    new InetSocketAddress(clientAddress, 0));
+            quicChannel = QuicTestUtils.newQuicChannelBootstrap(clientChannel)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .streamHandler(new ChannelInboundHandlerAdapter())
+                    .remoteAddress(new InetSocketAddress(connectAddress, port))
+                    .connect().get();
+
+            assertThat(channelActiveLatch.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(localSocketAddress.get()).isEqualTo(new InetSocketAddress(connectAddress, port));
+        } finally {
+            if (quicChannel != null) {
+                quicChannel.close().sync();
+            }
+            if (clientChannel != null) {
+                clientChannel.close().sync();
+            }
+            server.close().sync();
+            shutdown(executor);
+        }
+    }
+
+    private static boolean isIpv6Supported() {
+        try {
+            java.nio.channels.DatagramChannel channel =
+                    SelectorProvider.provider().openDatagramChannel(StandardProtocolFamily.INET6);
+            try {
+                channel.bind(new InetSocketAddress(NetUtil.LOCALHOST6, 0));
+                return true;
+            } finally {
+                channel.close();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isIpv6RecvOrigDstAddrSupported() {
+        // IPV6_RECVORIGDSTADDR was added in Linux 4.12.
+        String kernelVersion = Native.KERNEL_VERSION;
+        int index = kernelVersion.indexOf('-');
+        if (index > -1) {
+            kernelVersion = kernelVersion.substring(0, index);
+        }
+        String[] parts = kernelVersion.split("\\.");
+        try {
+            int major = Integer.parseInt(parts[0]);
+            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+            return major > 4 || (major == 4 && minor >= 12);
+        } catch (NumberFormatException e) {
+            return false;
         }
     }
 
