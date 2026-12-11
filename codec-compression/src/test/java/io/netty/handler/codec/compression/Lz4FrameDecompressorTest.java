@@ -56,12 +56,17 @@ public class Lz4FrameDecompressorTest extends AbstractDecompressorTest {
      * FLG of a frame with version 01 and independent blocks, without optional fields.
      */
     private static final int FLG_BASE = 0x60;
+    /**
+     * FLG of a frame with version 01 and linked blocks, without optional fields.
+     */
+    private static final int FLG_LINKED = 0x40;
     private static final int BD_64K = 0x40;
     private static final int BD_4M = 0x70;
 
     private static final byte[] TEXT = text();
     private static final byte[] BIG = big();
     private static final byte[] RANDOM = resource("random.bin");
+    private static final byte[] RANDOM_REPEAT = randomRepeat();
 
     private RecordingAllocator allocator;
 
@@ -103,6 +108,15 @@ public class Lz4FrameDecompressorTest extends AbstractDecompressorTest {
     private static byte[] big() {
         byte[][] copies = new byte[40][];
         Arrays.fill(copies, Arrays.copyOf(TEXT, indexOfLine(TEXT, 1000)));
+        return concat(copies);
+    }
+
+    /**
+     * Same as {@code random-repeat.bin} in {@code generate.sh}.
+     */
+    private static byte[] randomRepeat() {
+        byte[][] copies = new byte[300][];
+        Arrays.fill(copies, RANDOM);
         return concat(copies);
     }
 
@@ -152,7 +166,9 @@ public class Lz4FrameDecompressorTest extends AbstractDecompressorTest {
                 Arguments.of("random.lz4", RANDOM),
                 Arguments.of("empty.lz4", new byte[0]),
                 Arguments.of("concatenated.lz4", concat(TEXT, RANDOM)),
-                Arguments.of("skippable.lz4", RANDOM));
+                Arguments.of("skippable.lz4", RANDOM),
+                Arguments.of("text-B4-linked.lz4", TEXT),
+                Arguments.of("random-repeat-B4-linked.lz4", RANDOM_REPEAT));
     }
 
     @ParameterizedTest
@@ -176,8 +192,114 @@ public class Lz4FrameDecompressorTest extends AbstractDecompressorTest {
     }
 
     @Test
-    public void testLinkedBlocksRejected() {
-        assertRejected(resource("text-B4-linked.lz4"), "linked blocks");
+    public void testLinkedVectorsReferencePreviousBlocks() {
+        // Make sure the linked vectors test the history: decoded as independent blocks, they fail.
+        byte[] text = resource("text-B4-linked.lz4");
+        text[4] |= 0x20;
+        fixHeaderChecksum(text, 4, 2);
+        assertRejected(text, "invalid LZ4 block");
+        byte[] random = resource("random-repeat-B4-linked.lz4");
+        random[4] |= 0x20;
+        fixHeaderChecksum(random, 4, 10);
+        assertRejected(random, "invalid LZ4 block");
+    }
+
+    @Test
+    public void testLinkedBlocksWithJavaDecompressors() throws Exception {
+        // The default factory uses liblz4; also check the Java implementations of the prefix support.
+        for (LZ4Factory factory : new LZ4Factory[] {LZ4Factory.safeInstance(), LZ4Factory.fastestJavaInstance()}) {
+            for (boolean direct : new boolean[] {false, true}) {
+                assertThat(decompress(Lz4FrameDecompressor.builder().factory(factory),
+                        resource("text-B4-linked.lz4"), 1000, direct)).isEqualTo(TEXT);
+                assertThat(decompress(Lz4FrameDecompressor.builder().factory(factory),
+                        resource("random-repeat-B4-linked.lz4"), Integer.MAX_VALUE, direct))
+                        .isEqualTo(RANDOM_REPEAT);
+            }
+        }
+    }
+
+    @Test
+    public void testLinkedBlockReferencesSeveralPreviousBlocks() throws Exception {
+        byte[] first = "abcdefghijklmnopqrst".getBytes(StandardCharsets.US_ASCII);
+        byte[] second = "0123456789".getBytes(StandardCharsets.US_ASCII);
+        // The match starts 30 bytes back, at the start of the first block.
+        byte[] frame = frame(FLG_LINKED, BD_64K, new byte[0],
+                uncompressedBlock(first), uncompressedBlock(second), compressedBlock(matchBlock(30)), endMark());
+        byte[] expected = concat(first, second, first, VWXYZ);
+        for (boolean direct : new boolean[] {false, true}) {
+            for (int chunkSize : new int[] {Integer.MAX_VALUE, 1}) {
+                assertThat(decompress(Lz4FrameDecompressor.builder(), frame, chunkSize, direct))
+                        .isEqualTo(expected);
+            }
+        }
+        // The output buffer of the compressed block holds the history and at most 255 bytes per compressed byte.
+        assertThat(allocator.maxCapacity).isLessThanOrEqualTo(30 + 10 * 255);
+    }
+
+    @Test
+    public void testLinkedBlockReferencesLast64KiB() throws Exception {
+        byte[] first = new byte[70000];
+        for (int i = 0; i < first.length; i++) {
+            first[i] = (byte) (i * 31 + (i >> 8));
+        }
+        // 65535 is the largest match offset: the match starts at the oldest byte of the history.
+        byte[] frame = frame(FLG_LINKED, BD_4M, new byte[0],
+                uncompressedBlock(first), compressedBlock(matchBlock(65535)), endMark());
+        byte[] expected = concat(first, Arrays.copyOfRange(first, first.length - 65535, first.length - 65535 + 20),
+                VWXYZ);
+        for (boolean direct : new boolean[] {false, true}) {
+            assertThat(decompress(Lz4FrameDecompressor.builder(), frame, Integer.MAX_VALUE, direct))
+                    .isEqualTo(expected);
+        }
+    }
+
+    @Test
+    public void testManySmallLinkedBlocks() throws Exception {
+        // Enough small blocks for the history to grow and to be compacted several times, each followed by a block
+        // that references data up to 64 KiB back.
+        ByteArrayOutputStream expected = new ByteArrayOutputStream();
+        List<byte[]> blocks = new ArrayList<>();
+        for (int i = 0; i < 400; i++) {
+            byte[] data = Arrays.copyOf(RANDOM, 100 + i % 900);
+            data[0] = (byte) i;
+            blocks.add(uncompressedBlock(data));
+            expected.write(data);
+            byte[] soFar = expected.toByteArray();
+            int offset = Math.min(soFar.length, 20 + i * 7919 % 65535);
+            blocks.add(compressedBlock(matchBlock(offset)));
+            expected.write(soFar, soFar.length - offset, 20);
+            expected.write(VWXYZ);
+            // an empty block does not change the history
+            blocks.add(uncompressedBlock(new byte[0]));
+        }
+        blocks.add(endMark());
+        byte[] frame = frame(FLG_LINKED, BD_64K, new byte[0], blocks.toArray(new byte[0][]));
+        for (boolean direct : new boolean[] {false, true}) {
+            assertThat(decompress(Lz4FrameDecompressor.builder(), frame, 1000, direct))
+                    .isEqualTo(expected.toByteArray());
+        }
+        // Small linked blocks are decompressed into the history and then copied into exactly sized buffers.
+        assertThat(allocator.maxCapacity).isLessThanOrEqualTo(1000);
+    }
+
+    @Test
+    public void testIndependentBlockCannotReferencePreviousBlock() {
+        byte[] first = "abcdefghijklmnopqrst".getBytes(StandardCharsets.US_ASCII);
+        byte[] frame = frame(FLG_BASE, BD_64K, new byte[0],
+                uncompressedBlock(first), compressedBlock(matchBlock(20)), endMark());
+        assertRejected(frame, "invalid LZ4 block");
+    }
+
+    @Test
+    public void testLinkedMatchBeforeFrameStartRejected() {
+        byte[] first = "abcdefghijklmnopqrst".getBytes(StandardCharsets.US_ASCII);
+        // The match reaches one byte before the start of the frame.
+        assertRejected(frame(FLG_LINKED, BD_64K, new byte[0],
+                uncompressedBlock(first), compressedBlock(matchBlock(21)), endMark()), "invalid LZ4 block");
+        // The history of a frame is not visible to the next frame.
+        byte[] previousFrame = frame(FLG_LINKED, BD_64K, new byte[0], uncompressedBlock(first), endMark());
+        assertRejected(concat(previousFrame, frame(FLG_LINKED, BD_64K, new byte[0],
+                compressedBlock(matchBlock(20)), endMark())), "invalid LZ4 block");
     }
 
     @Test
@@ -549,6 +671,20 @@ public class Lz4FrameDecompressorTest extends AbstractDecompressorTest {
 
     private static byte[] compressedBlock(byte[] data) {
         return concat(intLE(data.length), data);
+    }
+
+    private static final byte[] VWXYZ = "VWXYZ".getBytes(StandardCharsets.US_ASCII);
+
+    /**
+     * An LZ4 block that copies 20 bytes from {@code offset} bytes back, followed by the literals "VWXYZ".
+     */
+    private static byte[] matchBlock(int offset) {
+        return new byte[] {
+                // no literals, the offset, then match length 4 + 15 + 1
+                0x0F, (byte) offset, (byte) (offset >> 8), 0x01,
+                // last sequence: 5 literals
+                0x50, 'V', 'W', 'X', 'Y', 'Z'
+        };
     }
 
     private static byte[] uncompressedBlock(byte[] data) {

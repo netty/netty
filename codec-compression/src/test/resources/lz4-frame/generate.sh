@@ -26,16 +26,20 @@
 #   big.txt    - not checked in; Lz4FrameDecompressorTest regenerates it: BIG_REPEAT copies of the first 1000
 #                lines of text.txt. Larger than 1 MiB, but compresses well.
 #   random.bin - checked in; 1000 random bytes, which lz4 stores as an uncompressed block.
+#   random-repeat.bin - not checked in; Lz4FrameDecompressorTest regenerates it: RANDOM_REPEAT copies of
+#                random.bin. With linked blocks, each block starts with matches into the block before it.
 set -euo pipefail
 
 TEXT_LINES=3000
 BIG_REPEAT=40
+RANDOM_REPEAT=300
 
 seq 1 "$TEXT_LINES" | awk '{ print $1 " netty lz4 frame test line" }' > text.txt
 for _ in $(seq 1 "$BIG_REPEAT"); do head -n 1000 text.txt; done > big.txt
 if [ ! -e random.bin ]; then
   head -c 1000 /dev/urandom > random.bin
 fi
+for _ in $(seq 1 "$RANDOM_REPEAT"); do cat random.bin; done > random-repeat.bin
 
 c() { lz4 -q -f -1 "$@"; }
 
@@ -63,8 +67,10 @@ cat text-B4.lz4 random.lz4 > concatenated.lz4
   cat random.lz4
   printf '\x5f\x2a\x4d\x18\x00\x00\x00\x00'
 } > skippable.lz4
-# Linked blocks, not supported yet.
+# Linked blocks: blocks may reference the data of the blocks before them.
 c -B4 -BD text.txt text-B4-linked.lz4
+# lz4 only links blocks of the 64 KiB block maximum size, so all linked vectors use -B4.
+c -B4 -BD -BX --content-size random-repeat.bin random-repeat-B4-linked.lz4
 # Legacy format, not supported.
 c -l text.txt text-legacy.lz4
 
@@ -77,8 +83,9 @@ for f in text-B4 text-B4-content-size text-B4-block-checksum text-B4-no-frame-cr
   lz4 -q -d -c "$f.lz4" | cmp - text.txt
 done
 lz4 -q -d -c random.lz4 | cmp - random.bin
+lz4 -q -d -c random-repeat-B4-linked.lz4 | cmp - random-repeat.bin
 lz4 -q -d -c skippable.lz4 | cmp - random.bin
 cat text.txt random.bin | cmp - <(lz4 -q -d -c concatenated.lz4)
 lz4 -q -d -c empty.lz4 | cmp - empty.txt
 
-rm text.txt big.txt empty.txt
+rm text.txt big.txt random-repeat.bin empty.txt

@@ -114,6 +114,12 @@ final class Lz4StandardFrameConstants {
     static final int FLG_BD_LENGTH = 2;
 
     /**
+     * LZ4 matches reach back at most 65535 bytes, so a linked block depends on at most this many bytes of the data
+     * decompressed before it.
+     */
+    static final int LINKED_BLOCK_HISTORY_SIZE = 64 * 1024;
+
+    /**
      * Seed for all xxHash32 checksums of the format.
      */
     static final int XXHASH_SEED = 0;
