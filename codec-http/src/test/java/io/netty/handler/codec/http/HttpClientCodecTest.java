@@ -64,6 +64,31 @@ public class HttpClientCodecTest {
     private static final String CHUNKED_RESPONSE = INCOMPLETE_CHUNKED_RESPONSE + "\r\n";
 
     @Test
+    public void testPathlessAbsoluteOptionsRequestTarget() {
+        assertEncodedOptionsRequest(new HttpClientCodec(), "OPTIONS http://example.com/ HTTP/1.1\r\n");
+        assertEncodedOptionsRequest(new HttpClientCodec(new HttpDecoderConfig(),
+                HttpClientCodec.DEFAULT_PARSE_HTTP_AFTER_CONNECT_REQUEST,
+                HttpClientCodec.DEFAULT_FAIL_ON_MISSING_RESPONSE, true), "OPTIONS http://example.com HTTP/1.1\r\n");
+    }
+
+    private static void assertEncodedOptionsRequest(HttpClientCodec codec, String expectedLine) {
+        EmbeddedChannel ch = new EmbeddedChannel(codec);
+        ByteBuf buffer = null;
+        try {
+            FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.OPTIONS,
+                    "http://example.com");
+            request.headers().set(HttpHeaderNames.HOST, "example.com");
+            assertTrue(ch.writeOutbound(request));
+            buffer = ch.readOutbound();
+            assertNotNull(buffer);
+            assertThat(buffer.toString(CharsetUtil.US_ASCII)).startsWith(expectedLine);
+        } finally {
+            release(buffer);
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void testConnectWithResponseContent() {
         HttpClientCodec codec = new HttpClientCodec(4096, 8192, 8192, true);
         EmbeddedChannel ch = new EmbeddedChannel(codec);
