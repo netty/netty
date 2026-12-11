@@ -30,6 +30,7 @@ import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 
 import static io.netty.handler.codec.quic.QuicheError.STREAM_RESET;
 
@@ -353,7 +354,14 @@ final class Quiche {
      * See <a href="https://github.com/cloudflare/quiche/blob/master/include/quiche.h#L248">
      *     quiche_conn_set_qlog_path</a>.
      */
-    static native boolean quiche_conn_set_qlog_path(long connAddr, String path, String logTitle, String logDescription);
+    static boolean quiche_conn_set_qlog_path(long connAddr, String path, String logTitle, String logDescription) {
+        // quiche requires valid UTF-8, so we can not let JNI convert the strings as it uses modified UTF-8.
+        return quiche_conn_set_qlog_path0(connAddr, path.getBytes(StandardCharsets.UTF_8),
+                logTitle.getBytes(StandardCharsets.UTF_8), logDescription.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static native boolean quiche_conn_set_qlog_path0(
+            long connAddr, byte[] path, byte[] logTitle, byte[] logDescription);
 
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L249">quiche_conn_recv</a>.

@@ -297,6 +297,18 @@ static netty_boringssl_ssl_task_t* netty_boringssl_ssl_task_new(JNIEnv* e, jobje
     return sslTask;
 }
 
+// Clears a pending exception (if any) and returns 1 if there was one.
+// The callbacks below are called by BoringSSL while it processes the handshake, so we must not return to BoringSSL
+// (and so later call into Java again) with a pending exception, as JNI does not allow calling most JNI functions while
+// an exception is pending.
+static int netty_boringssl_clear_exception(JNIEnv* e) {
+    if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+        (*e)->ExceptionClear(e);
+        return 1;
+    }
+    return 0;
+}
+
 static void netty_boringssl_ssl_task_free(JNIEnv* e, netty_boringssl_ssl_task_t* sslTask) {
     if (sslTask == NULL) {
         return;
@@ -305,6 +317,7 @@ static void netty_boringssl_ssl_task_free(JNIEnv* e, netty_boringssl_ssl_task_t*
     if (sslTask->task != NULL) {
         // Execute the destroy method
         (*e)->CallVoidMethod(e, sslTask->task, sslTaskDestroyMethod);
+        netty_boringssl_clear_exception(e);
 
         // As we created a Global reference before we need to delete the reference as otherwise we will leak memory.
         (*e)->DeleteGlobalRef(e, sslTask->task);
@@ -888,9 +901,13 @@ void quic_SSL_info_callback(const SSL *ssl, int type, int value) {
         jbyteArray alpnSelected = netty_boringssl_SSL_getAlpnSelected(e, ssl);
         jboolean sessionReused = SSL_session_reused((SSL *) ssl) == 1 ? JNI_TRUE : JNI_FALSE;
 
-        // Execute the java callback
-        (*e)->CallVoidMethod(e, handshakeCompleteCallback, handshakeCompleteCallbackMethod,
-                 (jlong) ssl, session_id, cipher, version, peerCert, certChain, creationTime, timeout, alpnSelected, sessionReused);
+        // Creating the arguments might have failed (e.g. OOME), in this case we must not call into Java.
+        if (netty_boringssl_clear_exception(e) == 0) {
+            // Execute the java callback
+            (*e)->CallVoidMethod(e, handshakeCompleteCallback, handshakeCompleteCallbackMethod,
+                     (jlong) ssl, session_id, cipher, version, peerCert, certChain, creationTime, timeout, alpnSelected, sessionReused);
+            netty_boringssl_clear_exception(e);
+        }
 
         NETTY_JNI_UTIL_DELETE_LOCAL(e, session_id);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, cipher);
@@ -980,12 +997,14 @@ void keylog_callback(const SSL* ssl, const char* line) {
     if (line != NULL) {
         keyString = (*e)->NewStringUTF(e, line);
         if (keyString == NULL) {
+            netty_boringssl_clear_exception(e);
             return;
         }
     }
 
     // Execute the java callback
     (*e)->CallVoidMethod(e, keylogCallback, keylogCallbackMethod, (jlong) ssl, keyString);
+    netty_boringssl_clear_exception(e);
 
     NETTY_JNI_UTIL_DELETE_LOCAL(e, keyString);
 }
@@ -1021,6 +1040,7 @@ int new_session_callback(SSL *ssl, SSL_SESSION *session) {
     OPENSSL_free((void *)session_data);
     if (sessionBytes == NULL) {
         // Get session error
+        netty_boringssl_clear_exception(e);
         return 0;
     }
 
@@ -1036,8 +1056,12 @@ int new_session_callback(SSL *ssl, SSL_SESSION *session) {
 
     jboolean singleUse = SSL_SESSION_should_be_single_use(session) == 1 ? JNI_TRUE : JNI_FALSE;
 
-    // Execute the java callback
-    (*e)->CallVoidMethod(e, sessionCallback, sessionCallbackMethod, (jlong) ssl, (jlong) SSL_SESSION_get_time(session), (jlong) SSL_SESSION_get_timeout(session), sessionBytes, singleUse, peerParamsBytes);
+    // Creating the peer params might have failed (e.g. OOME), in this case we must not call into Java.
+    if (netty_boringssl_clear_exception(e) == 0) {
+        // Execute the java callback
+        (*e)->CallVoidMethod(e, sessionCallback, sessionCallbackMethod, (jlong) ssl, (jlong) SSL_SESSION_get_time(session), (jlong) SSL_SESSION_get_timeout(session), sessionBytes, singleUse, peerParamsBytes);
+        netty_boringssl_clear_exception(e);
+    }
 
     NETTY_JNI_UTIL_DELETE_LOCAL(e, sessionBytes);
     NETTY_JNI_UTIL_DELETE_LOCAL(e, peerParamsBytes);
@@ -1445,6 +1469,11 @@ static int netty_boringssl_tlsext_ticket_key_cb(SSL *s, unsigned char key_name[1
 
     if (enc) { /* create new session */
         jbyteArray key = (jbyteArray) (*env)->CallObjectMethod(env, sessionTicketCallback, sessionTicketCallbackMethod, NULL);
+        if (netty_boringssl_clear_exception(env)) {
+            // Treat it as if no ticket key is configured, so no ticket is issued.
+            NETTY_JNI_UTIL_DELETE_LOCAL(env, key);
+            return 0;
+        }
         if (key != NULL) {
             int keyLen = (*env)->GetArrayLength(env, key);
             if (keyLen != SSL_SESSION_TICKET_KEY_LEN) {
@@ -1472,9 +1501,19 @@ static int netty_boringssl_tlsext_ticket_key_cb(SSL *s, unsigned char key_name[1
         return 0;
     } else { /* retrieve session */
         jbyteArray name = to_byte_array(env, (uint8_t*) key_name, 16);
+        if (name == NULL) {
+            // Treat it as if we could not decrypt the ticket, which will result in a full handshake.
+            netty_boringssl_clear_exception(env);
+            return 0;
+        }
         jbyteArray key = (jbyteArray) (*env)->CallObjectMethod(env, sessionTicketCallback, sessionTicketCallbackMethod, name);
 
         NETTY_JNI_UTIL_DELETE_LOCAL(env, name);
+        if (netty_boringssl_clear_exception(env)) {
+            // Treat it as if we could not decrypt the ticket, which will result in a full handshake.
+            NETTY_JNI_UTIL_DELETE_LOCAL(env, key);
+            return 0;
+        }
 
         if (key != NULL) {
             int keyLen = (*env)->GetArrayLength(env, key);

@@ -17,12 +17,15 @@ package io.netty.handler.codec.compression;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
+import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -117,6 +120,52 @@ public class SnappyDecompressorTest extends AbstractDecompressorTest {
                 (byte) 0xff, 0x06, 0x00, 0x00, 's', 'N', 'a', 'P', 'p', 'Y',
                 (byte) 0x81, 0x05, 0x00, 0x00, 'n', 'e'
         }));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // preamble declares 5 bytes, chunk has no tag
+            "false, 05, ''", "true, 05, ''",
+            // preamble declares 5 bytes, literal tag for 5 bytes with only 2 bytes of payload
+            "false, 05106e65, ''", "true, 05106e65, ''",
+            // preamble declares 1 byte, chunk contains two 1-byte literals
+            "false, 0100610062, ab", "true, 0100610062, ab",
+            // preamble declares 0 bytes, but the chunk has trailing data
+            "false, 00006100, ''", "true, 00006100, ''",
+            // preamble declares 1 byte, chunk contains a 1-byte literal followed by an incomplete literal tag
+            "false, 01006100, a", "true, 01006100, a",
+            // ... followed by a 1-byte-offset copy tag without its offset
+            "false, 01006101, a", "true, 01006101, a",
+            // ... followed by a literal tag without its length byte
+            "false, 010061f0, a", "true, 010061f0, a",
+            // preamble is not terminated before the end of the chunk
+            "false, 80, ''", "true, 80, ''",
+            "false, 85, ''", "true, 85, ''",
+            "false, 808080, ''", "true, 808080, ''",
+    })
+    public void testCompressedDataNotMatchingPreambleThrowsException(
+            boolean validateChecksums, String chunkHex, String decodedPrefix) throws Exception {
+        byte[] chunk = ByteBufUtil.decodeHexDump(chunkHex);
+        // Use a checksum matching what the snappy decoder outputs, so that only the length validation can
+        // reject the chunk.
+        ByteBuf decoded = Unpooled.copiedBuffer(decodedPrefix, CharsetUtil.US_ASCII);
+        int checksum = Snappy.calculateChecksum(decoded);
+        decoded.release();
+
+        ByteBuf in = Unpooled.buffer();
+        in.writeByte(0xff);
+        in.writeMediumLE(6);
+        in.writeBytes(new byte[] { 's', 'N', 'a', 'P', 'p', 'Y' });
+        in.writeByte(0x00);
+        in.writeMediumLE(4 + chunk.length);
+        in.writeIntLE(checksum);
+        in.writeBytes(chunk);
+
+        try (Decompressor decompressor = SnappyFrameDecompressor.builder()
+                .validateChecksums(validateChecksums).build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            assertThatThrownBy(() -> decompressor.addInput(in)).isInstanceOf(DecompressionException.class);
+        }
     }
 
     private static void assertInvalidChunkLength(boolean validateChecksums, byte chunkType, int chunkLength)

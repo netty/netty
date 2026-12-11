@@ -36,13 +36,16 @@ import javax.security.cert.X509Certificate;
  */
 abstract class ExtendedOpenSslSession extends ExtendedSSLSession implements OpenSslInternalSession {
 
-    // TODO: use OpenSSL API to actually fetch the real data but for now just do what Conscrypt does:
+    // This is the list the JDK trust manager checks certificate chains against, not what the native library verifies,
+    // so it can't be fetched from OpenSSL. It started as a copy of what Conscrypt does:
     // https://github.com/google/conscrypt/blob/1.2.0/common/
     // src/main/java/org/conscrypt/Java7ExtendedSSLSession.java#L32
     private static final String[] LOCAL_SUPPORTED_SIGNATURE_ALGORITHMS = {
             "SHA512withRSA", "SHA512withECDSA", "SHA384withRSA", "SHA384withECDSA", "SHA256withRSA",
             "SHA256withECDSA", "SHA224withRSA", "SHA224withECDSA", "SHA1withRSA", "SHA1withECDSA",
             "RSASSA-PSS",
+            // Not in Conscrypt's list. The JDK trust manager rejects certificates signed with anything missing here.
+            "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
     };
 
     private final OpenSslInternalSession wrapped;
