@@ -112,18 +112,34 @@ public abstract class QuicCodecDispatcher implements ChannelInboundHandler {
 
     @Override
     public final void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-        DatagramPacket packet = (DatagramPacket) msg;
-        ByteBuf connectionId = getDestinationConnectionId(packet.content(), localConnectionIdLength);
-        if (connectionId != null) {
-            int idx = decodeIndex(connectionId);
-            // decodeIndex(...) returns -1 if decoding was not successful.
-            if (idx >= 0 && contextList.size() > idx) {
-                ChannelHandlerContextDispatcher selectedCtx = contextList.get(idx);
-                if (selectedCtx != null) {
-                    selectedCtx.fireChannelRead(msg);
-                    return;
+        ChannelHandlerContextDispatcher selectedCtx = null;
+        try {
+            DatagramPacket packet = (DatagramPacket) msg;
+            ByteBuf connectionId = getDestinationConnectionId(packet.content(), localConnectionIdLength);
+            if (connectionId != null) {
+                int idx = decodeIndex(connectionId);
+                // decodeIndex(...) returns -1 if decoding was not successful.
+                if (idx >= 0 && contextList.size() > idx) {
+                    selectedCtx = contextList.get(idx);
                 }
             }
+        } catch (Exception ignore) {
+            // The datagram is malformed (or a subclass was not able to decode the index).
+            //
+            // We must not let the exception propagate out of channelRead(...): nothing would release the
+            // DatagramPacket in that case, so every such datagram would leak its (direct) receive buffer.
+            //
+            // We also deliberately do NOT release the packet and rethrow. The exception would end up at the tail of
+            // the pipeline and be logged as a WARN with a stacktrace for every bad datagram, which a remote peer
+            // can trigger at will with tiny UDP packets (log flooding). Instead we just fall through and forward the
+            // packet to the Quic*Codec, exactly as we do for any other packet we can not dispatch. The codec owns
+            // the packet from there on, releases it and treats malformed packets as routine (it only logs them at
+            // DEBUG level), so there is a single place that deals with invalid packets and a single owner that
+            // releases them.
+        }
+        if (selectedCtx != null) {
+            selectedCtx.fireChannelRead(msg);
+            return;
         }
         // We were not be-able to dispatch to a specific ChannelHandlerContext, just forward and let the
         // Quic*Codec handle it directly.
@@ -190,7 +206,10 @@ public abstract class QuicCodecDispatcher implements ChannelInboundHandler {
     // Package-private for testing
     @Nullable
     static ByteBuf getDestinationConnectionId(ByteBuf buffer, int localConnectionIdLength) throws QuicException {
-        if (buffer.readableBytes() > Byte.BYTES) {
+        // We need the first byte and the full connection id. If the datagram is shorter we return null (instead of
+        // letting QuicHeaderParser.sliceCid(...) throw) so the caller just forwards it to the Quic*Codec, which
+        // will reject it. Malformed packets are expected input from the network and not an exceptional case.
+        if (buffer.readableBytes() > Byte.BYTES + localConnectionIdLength - 1) {
             int offset = buffer.readerIndex();
             boolean shortHeader = hasShortHeader(buffer);
             offset += Byte.BYTES;
