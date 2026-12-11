@@ -1026,7 +1026,7 @@
       <dependency>
         <groupId>at.yawk.lz4</groupId>
         <artifactId>lz4-java</artifactId>
-        <version>1.13.0</version>
+        <version>1.16.0</version>
       </dependency>
       <dependency>
         <groupId>com.github.jponge</groupId>
@@ -1612,6 +1612,24 @@
                   <code>java.method.finalMethodAddedToNonFinalClass</code>
                   <classQualifiedName>io.netty.handler.codec.quic.QuicCodecBuilder</classQualifiedName>
                   <justification>QuicCodecBuilder can't be extended outside of its package, as all its constructors are package-private.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.removed</code>
+                  <old>method io.netty.handler.codec.compression.Lz4FrameDecompressor.Builder io.netty.handler.codec.compression.Lz4FrameDecompressor.Builder::checksum(java.util.zip.Checksum)</old>
+                  <justification>@UnstableApi: the LZ4Block stream decompressor was renamed to Lz4BlockStreamDecompressor, and Lz4FrameDecompressor now reads the standard LZ4 frame format.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.removed</code>
+                  <old>method io.netty.handler.codec.compression.Lz4FrameDecompressor.Builder io.netty.handler.codec.compression.Lz4FrameDecompressor.Builder::defaultChecksum()</old>
+                  <justification>@UnstableApi: the LZ4Block stream decompressor was renamed to Lz4BlockStreamDecompressor, and Lz4FrameDecompressor now reads the standard LZ4 frame format.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.method.removed</code>
+                  <old>method io.netty.handler.codec.compression.Lz4FrameDecompressor.Builder io.netty.handler.codec.compression.Lz4FrameDecompressor.Builder::maxDecompressedLength(int)</old>
+                  <justification>@UnstableApi: the LZ4Block stream decompressor was renamed to Lz4BlockStreamDecompressor, and Lz4FrameDecompressor now reads the standard LZ4 frame format.</justification>
                 </item>
               </differences>
             </revapi.differences>
