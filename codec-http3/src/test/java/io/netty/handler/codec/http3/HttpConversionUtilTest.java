@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.http3;
 
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.HttpHeaders;
@@ -133,6 +134,135 @@ public class HttpConversionUtilTest {
         regularConnect.add(HttpConversionUtil.ExtensionHeaderNames.PROTOCOL.text(), "websocket");
         HttpRequest regularConnectRequest = HttpConversionUtil.toHttpRequest(0, regularConnect, true);
         assertFalse(regularConnectRequest.headers().contains(HttpConversionUtil.ExtensionHeaderNames.PROTOCOL.text()));
+    }
+
+    @Test
+    public void toHttpRequestRejectsAuthorityUserinfoForHttpsScheme() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("https");
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestRejectsAuthorityUserinfoForHttpScheme() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("http");
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestAllowsAuthorityWithoutUserinfoForHttpsScheme() throws Exception {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("https");
+        headers.path("/admin");
+        headers.authority("trusted.example");
+
+        HttpRequest request = HttpConversionUtil.toHttpRequest(0, headers, true);
+        assertEquals("trusted.example", request.headers().get(HOST));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https", "HTTPS", " https", "https\t",
+            "http", "HTTP", " http", "http\t", "ftp", "foo"})
+    public void toHttpRequestRejectsAuthorityUserinfoForAnyScheme(String scheme) {
+        // The HTTP/1.x Host header has no userinfo component for any scheme
+        // (https://www.rfc-editor.org/rfc/rfc9110#section-7.2), and the peer controls ":scheme",
+        // so the check must not depend on it.
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(scheme);
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestRejectsAuthorityUserinfoWithoutScheme() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestRejectsHostHeaderWithUserinfo() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("http");
+        headers.path("/admin");
+        headers.add(HOST, "trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestRejectsAuthorityUserinfoForConnect() {
+        // CONNECT requests do not carry ":scheme", but ":authority" still becomes the Host header
+        // (and the request-target), which is "uri-host [ ':' port ]" and so cannot contain '@'.
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.CONNECT.asciiName());
+        headers.authority("trusted.example@attacker.example:443");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toFullHttpRequestRejectsAuthorityUserinfoForConnect() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.CONNECT.asciiName());
+        headers.authority("trusted.example@attacker.example:443");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toFullHttpRequest(0, headers,
+                UnpooledByteBufAllocator.DEFAULT, true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toFullHttpRequestRejectsAuthorityUserinfoForNonHttpScheme() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("ftp");
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toFullHttpRequest(0, headers,
+                UnpooledByteBufAllocator.DEFAULT, true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void addHttp3ToHttpHeadersRejectsAuthorityUserinfo() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.scheme("foo");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.addHttp3ToHttpHeaders(0,
+                headers, new DefaultHttpHeaders(), HttpVersion.HTTP_1_1, false, true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
     }
 
     @Test
