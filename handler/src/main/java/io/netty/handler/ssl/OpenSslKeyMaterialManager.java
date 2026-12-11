@@ -25,6 +25,7 @@ import javax.net.ssl.X509ExtendedKeyManager;
 import javax.net.ssl.X509KeyManager;
 import javax.security.auth.x500.X500Principal;
 import java.security.PrivateKey;
+import java.security.PublicKey;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -51,6 +52,8 @@ final class OpenSslKeyMaterialManager {
     static final String KEY_TYPE_EC_EC = "EC_EC";
     static final String KEY_TYPE_EC_RSA = "EC_RSA";
     static final String KEY_TYPE_EDDSA = "EdDSA";
+    // The JDK's key algorithm name for all ML-DSA parameter sets
+    static final String KEY_TYPE_ML_DSA = "ML-DSA";
 
     // key type mappings for types.
     private static final Map<String, String> KEY_TYPES = new HashMap<String, String>();
@@ -64,12 +67,25 @@ final class OpenSslKeyMaterialManager {
         KEY_TYPES.put("DH_RSA", KEY_TYPE_DH_RSA);
     }
 
-    private static final int TYPE_RSA     = 1;      // 00001
-    private static final int TYPE_DH_RSA  = 1 << 1; // 00010
-    private static final int TYPE_EC      = 1 << 2; // 00100
-    private static final int TYPE_EC_EC   = 1 << 3; // 01000
-    private static final int TYPE_EC_RSA  = 1 << 4; // 10000
-    private static final int TYPE_EDDSA   = 1 << 5; // 100000
+    private static final int TYPE_RSA     = 1;        // 000000001
+    private static final int TYPE_DH_RSA  = 1 << 1;   // 000000010
+    private static final int TYPE_EC      = 1 << 2;   // 000000100
+    private static final int TYPE_EC_EC   = 1 << 3;   // 000001000
+    private static final int TYPE_EC_RSA  = 1 << 4;   // 000010000
+    private static final int TYPE_EDDSA   = 1 << 5;   // 000100000
+    private static final int TYPE_ML_DSA_44 = 1 << 6; // 001000000
+    private static final int TYPE_ML_DSA_65 = 1 << 7; // 010000000
+    private static final int TYPE_ML_DSA_87 = 1 << 8; // 100000000
+    private static final int TYPES_ML_DSA = TYPE_ML_DSA_44 | TYPE_ML_DSA_65 | TYPE_ML_DSA_87;
+
+    // The DER encoding of the ML-DSA object identifiers (2.16.840.1.101.3.4.3.17-19) without their last byte, which
+    // identifies the parameter set. See RFC 9881.
+    private static final byte[] ML_DSA_OID_PREFIX = {
+            0x06, 0x09, 0x60, (byte) 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03
+    };
+    private static final byte ML_DSA_44_OID_LAST_BYTE = 0x11;
+    private static final byte ML_DSA_65_OID_LAST_BYTE = 0x12;
+    private static final byte ML_DSA_87_OID_LAST_BYTE = 0x13;
 
     private final OpenSslKeyMaterialProvider provider;
     private final boolean hasTmpDhKeys;
@@ -132,6 +148,11 @@ final class OpenSslKeyMaterialManager {
                 seenTypes |= typeBit; // mark as seen
 
                 String alias = chooseServerAlias(engine, keyTypeString(typeBit));
+                // Key managers can only be asked for an ML-DSA key, not for one with a specific parameter set, so
+                // skip a key with a parameter set the peer didn't ask for
+                if (alias != null && (typeBit & TYPES_ML_DSA) != 0 && mlDsaKeyTypeBit(alias) != typeBit) {
+                    alias = null;
+                }
                 if (alias != null) {
                     setKeyMaterial(engine, alias);
                     return true;
@@ -151,7 +172,64 @@ final class OpenSslKeyMaterialManager {
         if (algorithm.endsWith("withRSA")) {
             return TYPE_RSA;
         }
+        switch (algorithm) {
+            case "ML-DSA-44":
+                return TYPE_ML_DSA_44;
+            case "ML-DSA-65":
+                return TYPE_ML_DSA_65;
+            case "ML-DSA-87":
+                return TYPE_ML_DSA_87;
+            default:
+                return 0;
+        }
+    }
+
+    /**
+     * Returns the ML-DSA key type bit for the parameter set of the given alias's public key, or {@code 0} if it isn't
+     * an ML-DSA key.
+     */
+    private int mlDsaKeyTypeBit(String alias) {
+        X509Certificate[] chain = provider.keyManager().getCertificateChain(alias);
+        if (chain == null || chain.length == 0) {
+            return 0;
+        }
+        return mlDsaKeyTypeBit(chain[0].getPublicKey());
+    }
+
+    // Package-private for testing
+    static int mlDsaKeyTypeBit(PublicKey publicKey) {
+        byte[] encoded = publicKey.getEncoded();
+        if (encoded == null) {
+            return 0;
+        }
+        // SubjectPublicKeyInfo ::= SEQUENCE { algorithm AlgorithmIdentifier, subjectPublicKey BIT STRING }
+        // The AlgorithmIdentifier's OID follows the two SEQUENCE headers, which take at most 6 bytes for keys of this
+        // size, so it's enough to look for it near the start.
+        int searchLimit = Math.min(encoded.length - ML_DSA_OID_PREFIX.length - 1, 8);
+        for (int offset = 0; offset <= searchLimit; offset++) {
+            if (startsWith(encoded, offset, ML_DSA_OID_PREFIX)) {
+                switch (encoded[offset + ML_DSA_OID_PREFIX.length]) {
+                    case ML_DSA_44_OID_LAST_BYTE:
+                        return TYPE_ML_DSA_44;
+                    case ML_DSA_65_OID_LAST_BYTE:
+                        return TYPE_ML_DSA_65;
+                    case ML_DSA_87_OID_LAST_BYTE:
+                        return TYPE_ML_DSA_87;
+                    default:
+                        return 0;
+                }
+            }
+        }
         return 0;
+    }
+
+    private static boolean startsWith(byte[] bytes, int offset, byte[] prefix) {
+        for (int i = 0; i < prefix.length; i++) {
+            if (bytes[offset + i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String keyTypeString(int typeBit) {
@@ -162,6 +240,10 @@ final class OpenSslKeyMaterialManager {
             case TYPE_EC_EC: return KEY_TYPE_EC_EC;
             case TYPE_EC_RSA: return KEY_TYPE_EC_RSA;
             case TYPE_EDDSA: return KEY_TYPE_EDDSA;
+            case TYPE_ML_DSA_44:
+            case TYPE_ML_DSA_65:
+            case TYPE_ML_DSA_87:
+                return KEY_TYPE_ML_DSA;
             default: return null;
         }
     }
