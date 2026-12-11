@@ -16,8 +16,6 @@
 package io.netty.handler.codec.http3;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.netty.handler.codec.http3.QpackUtil.MAX_HEADER_TABLE_SIZE;
 import static java.lang.Math.toIntExact;
@@ -25,6 +23,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.lessThan;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -49,37 +48,6 @@ public class QpackEncoderDynamicTableTest {
     public void maxCapacityIsAllowed() throws Exception {
         final QpackEncoderDynamicTable table = newDynamicTable(MAX_HEADER_TABLE_SIZE);
         addAndValidateHeader(table, emptyHeader);
-    }
-
-    @ParameterizedTest
-    @ValueSource(longs = { 0, 31, 32, 128, 4095, 4096, 4097, 100_000_000L, MAX_HEADER_TABLE_SIZE })
-    public void capacityIsLocallyBounded(long peerCapacity) throws Exception {
-        QpackEncoderDynamicTable table = newDynamicTable(peerCapacity);
-        assertEquals(Math.min(peerCapacity, 4096), table.capacity());
-        int maxEntries = (int) (Math.min(peerCapacity, 4096) / emptyHeader.size());
-        for (int i = 0; i < maxEntries; i++) {
-            addAndValidateHeader(table, emptyHeader);
-        }
-        assertEquals(-1, addHeader(table, emptyHeader));
-        assertEquals(maxEntries, table.insertCount());
-    }
-
-    @Test
-    public void entryLargerThanLocalCapacityIsNotInserted() throws Exception {
-        QpackEncoderDynamicTable table = newDynamicTable(MAX_HEADER_TABLE_SIZE);
-        QpackHeaderField header = new QpackHeaderField("foo", new String(new char[4096]));
-        assertEquals(-1, addHeader(table, header));
-        assertEquals(0, table.insertCount());
-    }
-
-    @Test
-    public void requiredInsertCountUsesPeerMaximumCapacity() throws Exception {
-        // maxIndex = 2 * maxEntries = 2 * 8192/32 = 512, the local capacity of 4096 would give 256
-        QpackEncoderDynamicTable table = newDynamicTable(8192);
-        assertEquals(257, table.encodedRequiredInsertCount(256));
-        assertEquals(512, table.encodedRequiredInsertCount(511));
-        assertEquals(1, table.encodedRequiredInsertCount(512));
-        assertEquals(2, table.encodedRequiredInsertCount(513));
     }
 
     @Test
@@ -236,8 +204,9 @@ public class QpackEncoderDynamicTableTest {
     }
 
     private void verifyTableEmpty(QpackEncoderDynamicTable table) {
-        assertThat(table.insertCount(), is(0));
-        insertCount = 0;
+        assertThat(table.size(), is(0L));
+        // The insert count must never be reset, as the decoder keeps counting.
+        assertThat(table.insertCount(), is(insertCount));
     }
 
     private int getEntryIndex(QpackEncoderDynamicTable table, QpackHeaderField emptyHeader) {
@@ -266,6 +235,68 @@ public class QpackEncoderDynamicTableTest {
         return addedIdx;
     }
 
+    @Test
+    public void capacityLowerThanMaxTableCapacity() throws Exception {
+        QpackEncoderDynamicTable table = newDynamicTable(1024, 128);
+        assertThat(table.capacity(), is(128L));
+        // An entry that fits the advertised maximum but not the local capacity is not added.
+        assertThat(table.add("foo", "bar", 129), is(-1));
+        for (int i = 0; i < 10; i++) {
+            // Validates the required insert count, which is encoded with MaxEntries derived from the advertised
+            // maximum and not from the capacity in use.
+            addValidateAndAckHeader(table, new QpackHeaderField("foo" + i, "bar"));
+            assertThat(table.size(), lessThanOrEqualTo(128L));
+        }
+    }
+
+    @Test
+    public void insertCountIsNotResetWhenTableIsEmptied() throws Exception {
+        QpackEncoderDynamicTable table = newDynamicTable(128);
+        // Larger than 90% of the capacity, so it is drained and evicted once acknowledged.
+        addValidateAndAckHeader(table, new QpackHeaderField("big", new String(new char[90]).replace('\0', 'b')));
+        verifyTableEmpty(table);
+        assertThat(table.insertCount(), is(1));
+        assertThat(addAndValidateHeader(table, fooBarHeader), is(1));
+        assertThat(table.relativeIndexForEncoderInstructions(1), is(0));
+    }
+
+    @Test
+    public void evictsToMakeRoomForEntryBelowDrainThreshold() throws Exception {
+        QpackEncoderDynamicTable table = newDynamicTable(4096);
+        // Three of these (3129 bytes) stay below the 90% drain threshold, but leave too little room for a fourth.
+        String value = new String(new char[1001]).replace('\0', 'v');
+        for (int i = 0; i < 10; i++) {
+            QpackHeaderField header = new QpackHeaderField("x-header-" + i, value);
+            assertThat(header.size(), is(1043L));
+            addValidateAndAckHeader(table, header);
+            assertThat(table.size(), lessThanOrEqualTo(4096L));
+        }
+        assertThat(table.insertCount(), is(10));
+    }
+
+    @Test
+    public void doesNotEvictUnacknowledgedEntriesToMakeRoom() throws Exception {
+        QpackEncoderDynamicTable table = newDynamicTable(4096);
+        String value = new String(new char[1001]).replace('\0', 'v');
+        QpackHeaderField[] headers = new QpackHeaderField[3];
+        for (int i = 0; i < headers.length; i++) {
+            headers[i] = new QpackHeaderField("x-header-" + i, value);
+            addAndValidateHeader(table, headers[i]);
+        }
+        assertThat(addHeader(table, new QpackHeaderField("x-header-3", value)), is(-1));
+        assertThat(table.insertCount(), is(3));
+        assertThat(table.size(), is(3 * 1043L));
+        for (int i = 0; i < headers.length; i++) {
+            assertThat(getEntryIndex(table, headers[i]), is(i));
+        }
+    }
+
+    @Test
+    public void capacityHigherThanMaxTableCapacity() {
+        QpackEncoderDynamicTable table = new QpackEncoderDynamicTable();
+        assertThrows(QpackException.class, () -> table.maxTableCapacity(128, 129));
+    }
+
     private QpackEncoderDynamicTable newDynamicTable(int arraySizeHint, int expectedFreeCapacityPercentage,
                                                      long maxCapacity) throws Exception {
         return setMaxTableCapacity(maxCapacity,
@@ -276,9 +307,18 @@ public class QpackEncoderDynamicTableTest {
         return setMaxTableCapacity(maxCapacity, new QpackEncoderDynamicTable());
     }
 
+    private QpackEncoderDynamicTable newDynamicTable(long maxCapacity, long capacity) throws Exception {
+        return setMaxTableCapacity(maxCapacity, capacity, new QpackEncoderDynamicTable());
+    }
+
     private QpackEncoderDynamicTable setMaxTableCapacity(long maxCapacity, QpackEncoderDynamicTable table)
             throws Exception {
-        table.maxTableCapacity(maxCapacity);
+        return setMaxTableCapacity(maxCapacity, maxCapacity, table);
+    }
+
+    private QpackEncoderDynamicTable setMaxTableCapacity(long maxCapacity, long capacity,
+                                                         QpackEncoderDynamicTable table) throws Exception {
+        table.maxTableCapacity(maxCapacity, capacity);
         this.maxCapacity = maxCapacity;
         return table;
     }

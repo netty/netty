@@ -51,6 +51,11 @@ final class QpackDecoderDynamicTable {
         return insertCount;
     }
 
+    // Visible for tests
+    long capacity() {
+        return capacity;
+    }
+
     QpackHeaderField getEntry(int index) throws QpackException {
         if (index < 0 || fields == null || index >= fields.length) {
             throw GET_ENTRY_ILLEGAL_INDEX_VALUE;
@@ -64,13 +69,21 @@ final class QpackDecoderDynamicTable {
 
     QpackHeaderField getEntryRelativeEncodedField(int index) throws QpackException {
         // https://www.rfc-editor.org/rfc/rfc9204.html#name-relative-indexing
+        // The index is the absolute index of the entry, computed from the base of the field section. Only entries
+        // that are still in the table can be referenced.
+        if (index < insertCount - length() || index >= insertCount) {
+            throw GET_ENTRY_ILLEGAL_INDEX_VALUE;
+        }
         return getEntry(moduloIndex(index));
     }
 
     QpackHeaderField getEntryRelativeEncoderInstructions(int index) throws QpackException {
         // https://www.rfc-editor.org/rfc/rfc9204.html#name-relative-indexing
-        // Name index is the relative index, relative to the last added entry.
-        return getEntry(index > tail ? fields.length - index + tail : tail - index);
+        // In encoder instructions, relative index 0 refers to the most recently inserted entry.
+        if (index < 0 || index >= length()) {
+            throw GET_ENTRY_ILLEGAL_INDEX_VALUE;
+        }
+        return getEntryRelativeEncodedField(insertCount - 1 - index);
     }
 
     void add(QpackHeaderField header) throws QpackException {
@@ -99,8 +112,9 @@ final class QpackDecoderDynamicTable {
         if (fields != null) {
             Arrays.fill(fields, null);
         }
-        head = 0;
-        tail = 0;
+        // Entries are stored at their absolute index modulo the array length, and the insert count is never reset.
+        head = moduloIndex(insertCount);
+        tail = head;
         size = 0;
     }
 
@@ -132,20 +146,18 @@ final class QpackDecoderDynamicTable {
 
         QpackHeaderField[] tmp = new QpackHeaderField[maxEntries];
 
-        // initially length will be 0 so there will be no copy
-        int len = length();
-        if (fields != null && tail != head) {
-            if (head > tail) {
-                System.arraycopy(fields, tail, tmp, 0, head - tail);
-            } else {
-                System.arraycopy(fields, 0, tmp, 0, head);
-                System.arraycopy(fields, tail, tmp, head, fields.length - tail);
-            }
+        // Entries must stay at their absolute index modulo the array length, as lookups rely on it.
+        // Initially length will be 0 so there will be no copy.
+        int len = fields == null ? 0 : length();
+        int firstIndex = insertCount - len;
+        for (int i = 0; i < len; i++) {
+            int absoluteIndex = firstIndex + i;
+            tmp[absoluteIndex % maxEntries] = fields[absoluteIndex % fields.length];
         }
 
-        tail = 0;
-        head = tail + len;
         fields = tmp;
+        tail = moduloIndex(firstIndex);
+        head = moduloIndex(insertCount);
     }
 
     private int getAndIncrementHead() {
@@ -165,6 +177,6 @@ final class QpackDecoderDynamicTable {
     }
 
     private int moduloIndex(int index) {
-        return fields == null ? index : index % fields.length;
+        return fields == null || fields.length == 0 ? index : index % fields.length;
     }
 }
