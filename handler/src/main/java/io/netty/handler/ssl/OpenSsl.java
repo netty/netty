@@ -819,7 +819,9 @@ public final class OpenSsl {
     static boolean isOptionSupported(SslContextOption<?> option) {
         if (isAvailable()) {
             if (option == OpenSslContextOption.USE_TASKS ||
-                    option == OpenSslContextOption.TMP_DH_KEYLENGTH) {
+                    option == OpenSslContextOption.TMP_DH_KEYLENGTH ||
+                    option == OpenSslContextOption.GROUPS ||
+                    option == OpenSslContextOption.MAX_CERTIFICATE_LIST_BYTES) {
                 return true;
             }
             // Check for options that are only supported by BoringSSL atm.
@@ -828,7 +830,7 @@ public final class OpenSsl {
                         option == OpenSslContextOption.PRIVATE_KEY_METHOD ||
                         option == OpenSslContextOption.CERTIFICATE_COMPRESSION_ALGORITHMS ||
                         option == OpenSslContextOption.TLS_FALSE_START ||
-                        option == OpenSslContextOption.MAX_CERTIFICATE_LIST_BYTES;
+                        option == OpenSslContextOption.USE_JDK_PROVIDER_SIGNATURES;
             }
         }
         return false;

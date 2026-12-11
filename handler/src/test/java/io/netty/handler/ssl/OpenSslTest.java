@@ -18,6 +18,8 @@ package io.netty.handler.ssl;
 import io.netty.internal.tcnative.SSL;
 import io.netty.internal.tcnative.SSLContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Arrays;
 import java.util.List;
@@ -30,6 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 final class OpenSslTest {
+
+    @ParameterizedTest
+    @EnumSource(value = SslProvider.class, names = { "OPENSSL", "OPENSSL_REFCNT" })
+    void implementedOptionsAreAdvertised(SslProvider provider) {
+        assertThat(SslProvider.isOptionSupported(provider, OpenSslContextOption.GROUPS))
+                .isEqualTo(OpenSsl.isAvailable());
+        assertThat(SslProvider.isOptionSupported(provider, OpenSslContextOption.MAX_CERTIFICATE_LIST_BYTES))
+                .isEqualTo(OpenSsl.isAvailable());
+        assertThat(SslProvider.isOptionSupported(provider, OpenSslContextOption.USE_JDK_PROVIDER_SIGNATURES))
+                .isEqualTo(OpenSsl.isAvailable() && (OpenSsl.isBoringSSL() || OpenSsl.isAWSLC()));
+    }
 
     @Test
     void renegotiationRequiresAvailableOpenSsl() {
