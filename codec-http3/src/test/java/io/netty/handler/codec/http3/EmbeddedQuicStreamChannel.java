@@ -50,6 +50,17 @@ final class EmbeddedQuicStreamChannel extends EmbeddedChannel implements QuicStr
     private ChannelConfig config;
     private Integer inputShutdown;
     private Integer outputShutdown;
+    // Allows tests to make the channel report that it is not writable.
+    private volatile boolean forceUnwritable;
+
+    void forceUnwritable(boolean forceUnwritable) {
+        this.forceUnwritable = forceUnwritable;
+    }
+
+    @Override
+    public boolean isWritable() {
+        return !forceUnwritable && super.isWritable();
+    }
 
     EmbeddedQuicStreamChannel(ChannelHandler... handlers) {
         this(null, false, QuicStreamType.BIDIRECTIONAL, 0, handlers);
