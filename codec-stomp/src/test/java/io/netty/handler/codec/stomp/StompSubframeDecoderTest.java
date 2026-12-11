@@ -17,6 +17,7 @@ package io.netty.handler.codec.stomp;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.TooLongFrameException;
 import org.junit.jupiter.api.AfterEach;
@@ -25,6 +26,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.Arrays;
+import java.util.List;
 
 import static io.netty.handler.codec.stomp.StompTestConstants.*;
 import static io.netty.util.CharsetUtil.*;
@@ -620,5 +624,143 @@ public class StompSubframeDecoderTest {
         // rather than producing any (partial) content subframes.
         assertNull(channel.readInbound());
         assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    void testIncompleteHeaderBlockIsNotParsedAgain() throws Exception {
+        final int maxLineLength = 1024;
+        final int numHeaders = 126;
+        StringBuilder frame = new StringBuilder("SEND\ndestination:/queue/a\n");
+        char[] value = new char[maxLineLength - 1 - "h000:".length()];
+        Arrays.fill(value, 'E');
+        for (int i = 0; i < numHeaders; i++) {
+            frame.append(String.format("h%03d:", i)).append(value).append('\n');
+        }
+        byte[] bytes = frame.append("\nbody\0").toString().getBytes(UTF_8);
+
+        final int[] maxUnconsumed = new int[1];
+        EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(maxLineLength, 1024, 128, true) {
+            @Override
+            protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+                // Everything that is readable here is parsed again if more bytes are needed. It must not grow with
+                // the number of completed headers, otherwise parsing a header block that arrives in small reads
+                // takes quadratic time.
+                maxUnconsumed[0] = Math.max(maxUnconsumed[0], actualReadableBytes());
+                super.decode(ctx, in, out);
+            }
+        });
+        for (byte b : bytes) {
+            channel.writeInbound(Unpooled.wrappedBuffer(new byte[] { b }));
+        }
+
+        StompHeadersSubframe headers = channel.readInbound();
+        assertNotNull(headers);
+        assertTrue(headers.decoderResult().isSuccess(), String.valueOf(headers.decoderResult()));
+        assertEquals(numHeaders + 1, headers.headers().size());
+        assertThat(bytes.length).isGreaterThan(numHeaders * maxLineLength);
+        assertThat(maxUnconsumed[0]).isLessThanOrEqualTo(maxLineLength + 1);
+        assertTrue(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    void testSkippedControlCharactersAreNotParsedAgain() throws Exception {
+        final int[] maxUnconsumed = new int[1];
+        EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder() {
+            @Override
+            protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+                // Everything that is readable here is parsed again if more bytes are needed.
+                maxUnconsumed[0] = Math.max(maxUnconsumed[0], actualReadableBytes());
+                super.decode(ctx, in, out);
+            }
+        });
+        byte[] heartbeats = new byte[4096];
+        Arrays.fill(heartbeats, (byte) '\n');
+        for (byte b : heartbeats) {
+            channel.writeInbound(Unpooled.wrappedBuffer(new byte[] { b }));
+        }
+        assertThat(maxUnconsumed[0]).isLessThanOrEqualTo(1);
+        assertNull(channel.readInbound());
+
+        channel.writeInbound(Unpooled.copiedBuffer("SEND\ndestination:/queue/a\n\n\0", UTF_8));
+        StompHeadersSubframe headers = channel.readInbound();
+        assertNotNull(headers);
+        assertTrue(headers.decoderResult().isSuccess(), String.valueOf(headers.decoderResult()));
+        assertEquals(StompCommand.SEND, headers.command());
+        assertTrue(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    void testHeaderLineOfOnlyCarriageReturnsIsLimited() throws Exception {
+        final int maxLineLength = 16;
+        EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(maxLineLength, 1024, 128, false));
+        byte[] line = new byte[maxLineLength * 4];
+        Arrays.fill(line, (byte) '\r');
+        channel.writeInbound(Unpooled.copiedBuffer("SEND\n", UTF_8));
+        channel.writeInbound(Unpooled.wrappedBuffer(line));
+
+        StompHeadersSubframe headers = channel.readInbound();
+        assertNotNull(headers);
+        assertTrue(headers.decoderResult().isFailure());
+        assertInstanceOf(TooLongFrameException.class, headers.decoderResult().cause());
+        assertFalse(channel.finish());
+    }
+
+    @ParameterizedTest(name = "read size {0}")
+    @ValueSource(ints = { 1, 2, 5, 13, 64 })
+    void testHeadersAndContentIdenticalWhenSplitAcrossReads(int readSize) throws Exception {
+        byte[] frame = ("MESSAGE\ndestination:/queue/a\nescaped:a\\cb\\nc\nmessage-id:7\ndestination:/queue/b\n"
+                + "content-length:5\n\nhello\0\n").getBytes(UTF_8);
+        EmbeddedChannel whole = new EmbeddedChannel(new StompSubframeDecoder());
+        whole.writeInbound(Unpooled.wrappedBuffer(frame));
+        EmbeddedChannel split = new EmbeddedChannel(new StompSubframeDecoder());
+        for (int i = 0; i < frame.length; i += readSize) {
+            split.writeInbound(Unpooled.wrappedBuffer(frame, i, Math.min(readSize, frame.length - i)));
+        }
+
+        StompHeadersSubframe expected = whole.readInbound();
+        StompHeadersSubframe actual = split.readInbound();
+        assertTrue(actual.decoderResult().isSuccess(), String.valueOf(actual.decoderResult()));
+        assertEquals(expected.command(), actual.command());
+        assertEquals(expected.headers(), actual.headers());
+        assertEquals(Arrays.asList("/queue/a", "/queue/b"), actual.headers().getAll(StompHeaders.DESTINATION));
+        assertEquals("a:b\nc", actual.headers().getAsString("escaped"));
+
+        // The content is delivered in as many chunks as the reads allow, so collect it until the last one.
+        assertEquals("hello", readContent(whole));
+        assertEquals("hello", readContent(split));
+        assertNull(split.readInbound());
+        assertFalse(whole.finish());
+        assertFalse(split.finish());
+    }
+
+    private static String readContent(EmbeddedChannel channel) {
+        StringBuilder content = new StringBuilder();
+        for (;;) {
+            StompContentSubframe chunk = channel.readInbound();
+            assertNotNull(chunk);
+            try {
+                content.append(chunk.content().toString(UTF_8));
+            } finally {
+                chunk.release();
+            }
+            if (chunk instanceof LastStompContentSubframe) {
+                return content.toString();
+            }
+        }
+    }
+
+    @Test
+    void testInvalidHeaderSplitAcrossReadsFailsOnce() throws Exception {
+        byte[] frame = "SEND\ndestination:/queue/a\nbad:a\\xb\nother:1\n\nbody\0".getBytes(UTF_8);
+        EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder());
+        for (byte b : frame) {
+            channel.writeInbound(Unpooled.wrappedBuffer(new byte[] { b }));
+        }
+        StompHeadersSubframe headers = channel.readInbound();
+        assertNotNull(headers);
+        assertTrue(headers.decoderResult().isFailure());
+        assertEquals("/queue/a", headers.headers().getAsString(StompHeaders.DESTINATION));
+        assertNull(channel.readInbound());
+        assertFalse(channel.finish());
     }
 }
