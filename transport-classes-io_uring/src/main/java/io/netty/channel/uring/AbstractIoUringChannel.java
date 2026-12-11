@@ -700,9 +700,10 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         } else if ((ioState & POLL_OUT_SCHEDULED) != 0 && data == POLL_OUT_DATA) {
             pollOut(res);
         } else if ((ioState & POLL_RDHUP_SCHEDULED) != 0 && data == POLL_RDHUP_DATA) {
-            if (res > 0 && watchingForReset && (res & (Native.POLLOUT | Native.POLLIN | Native.POLLRDHUP)) == 0) {
-                // The poll that watches for a reset is armed without any events, so it only reports the events poll
-                // always reports (POLLERR and POLLHUP).
+            if (watchingForReset) {
+                // The poll that watches for a reset is in the slot of the POLLRDHUP poll. It is armed without any
+                // events, but io_uring always reports POLLERR, POLLHUP and POLLRDHUP, so it reports POLLRDHUP as
+                // long as the input is shut down. It may be a multishot poll that is still armed after a completion.
                 pollResetWatch(res, flags);
                 return;
             }
@@ -844,13 +845,18 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             pollRdhupId = 0;
             watchingForReset = false;
         }
+        // Only a positive result is a mask of events, this skips -ECANCELED and any other error.
+        if (res <= 0) {
+            return;
+        }
         if ((res & Native.POLLERR) != 0) {
             // The connection was reset after the half-closure, nothing else would ever notice. Close the
             // Channel to not leak it.
             close(CompletionHandler.ignore());
         } else if (!armed && (res & Native.POLLHUP) == 0) {
-            // The poll is gone and it was not because the connection is shut down in both directions. Arming it
-            // again right now may complete it directly again, so wait a bit.
+            // The poll is gone and it was not because the connection is shut down in both directions. The kernel
+            // completed it for a state that lasts (POLLRDHUP), which it will do again directly if we arm it again
+            // right now. Wait a bit.
             scheduleResetWatchRetry();
         }
         // Otherwise it was a POLLHUP, which means that both directions are shut down, or the poll is still
@@ -982,8 +988,6 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
     private void pollRdHup(int res) {
         ioState &= ~POLL_RDHUP_SCHEDULED;
         pollRdhupId = 0;
-        final boolean wasWatchingForReset = watchingForReset;
-        watchingForReset = false;
         // Only a positive result is a mask of events. This is the same check as for a POLLRDHUP that another poll
         // reported, and it skips -ECANCELED and any other error.
         if (res <= 0) {
@@ -995,7 +999,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                 // The connection was reset after the half-closure, nothing else would ever notice. Close the
                 // Channel to not leak it.
                 close(CompletionHandler.ignore());
-            } else if ((res & Native.POLLHUP) == 0 && !wasWatchingForReset) {
+            } else if ((res & Native.POLLHUP) == 0) {
                 // This was the POLLRDHUP poll that fired for the FIN, but the FIN was handled already. Arm the poll
                 // that watches for a reset.
                 watchForReset();
