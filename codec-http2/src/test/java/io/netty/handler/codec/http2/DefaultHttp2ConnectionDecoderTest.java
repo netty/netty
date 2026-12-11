@@ -1382,6 +1382,35 @@ public class DefaultHttp2ConnectionDecoderTest {
                                        eq(DEFAULT_PRIORITY_WEIGHT), eq(false), eq(0), eq(true));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"100", "101", "103"})
+    public void clientRejectsInformationalHeadersWithEOS(String status) throws Exception {
+        when(connection.isServer()).thenReturn(false);
+        Http2Headers headers = new DefaultHttp2Headers().status(status);
+        Http2Exception exception =
+                assertThrows(Http2Exception.class, () -> decode().onHeadersRead(ctx, STREAM_ID, headers, 0, true));
+        assertEquals(PROTOCOL_ERROR, exception.error());
+        assertTrue(Http2Exception.isStreamError(exception));
+        verify(listener, never()).onHeadersRead(eq(ctx), anyInt(), any(Http2Headers.class), anyInt(), anyShort(),
+                                                anyBoolean(), anyInt(), anyBoolean());
+        verify(lifecycleManager, never()).closeStreamRemote(eq(stream), any(ChannelFuture.class));
+    }
+
+    @Test
+    public void clientAcceptsInformationalHeadersFollowedByFinalResponseWithEOS() throws Exception {
+        when(connection.isServer()).thenReturn(false);
+        Http2Headers infoHeaders = new DefaultHttp2Headers().status("103");
+        Http2Headers finalHeaders = new DefaultHttp2Headers().status("200");
+
+        decode().onHeadersRead(ctx, STREAM_ID, infoHeaders, 0, false);
+        decode().onHeadersRead(ctx, STREAM_ID, finalHeaders, 0, true);
+
+        verify(listener).onHeadersRead(eq(ctx), eq(STREAM_ID), eq(infoHeaders), eq(0),
+                                       eq(DEFAULT_PRIORITY_WEIGHT), eq(false), eq(0), eq(false));
+        verify(listener).onHeadersRead(eq(ctx), eq(STREAM_ID), eq(finalHeaders), eq(0),
+                                       eq(DEFAULT_PRIORITY_WEIGHT), eq(false), eq(0), eq(true));
+    }
+
     private static ByteBuf dummyData() {
         // The buffer is purposely 8 bytes so it will even work for a ping frame.
         return wrappedBuffer("abcdefgh".getBytes(UTF_8));
