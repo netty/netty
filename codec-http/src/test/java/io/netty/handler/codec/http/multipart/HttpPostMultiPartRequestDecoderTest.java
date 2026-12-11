@@ -34,6 +34,7 @@ import org.junit.jupiter.api.function.Executable;
 import java.io.IOException;
 import java.util.Arrays;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -547,6 +548,43 @@ public class HttpPostMultiPartRequestDecoderTest {
         HttpDataFactory factory = new DefaultHttpDataFactory(10000);
 
         commonTestFileDelimiterLFLastChunk(factory, false);
+    }
+
+    // Issues #12729 and #14532: a CR at the end of a chunk must not be added to a part without Content-Length
+    @Test
+    public void testCRAtChunkEndWithoutPartContentLength() throws IOException {
+        assertArrayEquals(new byte[] {1, 2}, decodeFileUpload("\u0001\u0002\r"));
+        assertArrayEquals(new byte[] {1, '\r', 2}, decodeFileUpload("\u0001\r", "\u0002\r"));
+    }
+
+    private static byte[] decodeFileUpload(String... chunks) throws IOException {
+        String boundary = "861fbeab-cd20-470c-9609-d40a0f704466";
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
+        request.headers().set(HttpHeaderNames.CONTENT_TYPE, "multipart/form-data; boundary=" + boundary);
+        HttpPostMultipartRequestDecoder decoder =
+                new HttpPostMultipartRequestDecoder(new DefaultHttpDataFactory(false), request);
+        try {
+            offer(decoder, "--" + boundary + "\r\n" +
+                    "Content-Disposition: form-data; name=\"file\"; filename=\"file\"\r\n\r\n");
+            for (String chunk : chunks) {
+                offer(decoder, chunk);
+            }
+            offer(decoder, "\n--" + boundary + "--\r\n");
+            decoder.offer(new DefaultLastHttpContent());
+            return ((FileUpload) decoder.getBodyHttpData("file")).get();
+        } finally {
+            decoder.destroy();
+        }
+    }
+
+    private static void offer(HttpPostMultipartRequestDecoder decoder, String chunk) {
+        DefaultHttpContent content = new DefaultHttpContent(
+                Unpooled.copiedBuffer(chunk, CharsetUtil.ISO_8859_1));
+        try {
+            decoder.offer(content);
+        } finally {
+            content.release();
+        }
     }
 
     private static String repeat(char c, int length) {
