@@ -99,6 +99,53 @@ jobs:
         uses: ./.github/actions/thread-dump-jvms
         if: ${{ cancelled() }}
 
+  # The wrapper (and so every other job) uses Maven 3. This job makes sure the build keeps working with Maven 4 too.
+  verify-pr-maven4:
+    runs-on: ubuntu-22.04
+    env:
+      # When bumping, take the checksum from the .sha512 file next to the zip on Maven Central.
+      MAVEN4_VERSION: 4.0.0-rc-7
+      MAVEN4_SHA512: 7eda14fa057d673a8866affeecb4296d2f50c2acb91b6a46e8ac993446ebe4d7236d70f418bd4eb5f344dc86ef403bb6d2bb3f02ca4da9261ba3657fd3a12753
+    steps:
+      # Pinned to v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      # Maven 4 needs Java 17 or newer to run, it still compiles for Java 8 like the other jobs.
+      # Pinned to v5.7.0
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      # Cache .m2/repository
+      # Pinned to v5.1.0
+      - name: Cache local Maven repository
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-maven-${{ hashFiles('**/pom.xml') }}
+            cache-maven-
+
+      - name: Install Maven ${{ env.MAVEN4_VERSION }}
+        run: |
+          set -eu
+          curl --fail --silent --show-error --location --retry 5 --retry-delay 10 --retry-all-errors \
+            --output "$RUNNER_TEMP/maven4.zip" \
+            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN4_VERSION}/apache-maven-${MAVEN4_VERSION}-bin.zip"
+          echo "${MAVEN4_SHA512}  $RUNNER_TEMP/maven4.zip" | sha512sum --check -
+          unzip -q "$RUNNER_TEMP/maven4.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/apache-maven-${MAVEN4_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Verify with Maven 4
+        run: mvn -V -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true
+
+      - name: print JVM thread dumps when cancelled
+        uses: ./.github/actions/thread-dump-jvms
+        if: ${{ cancelled() }}
+
   build-pr-windows:
     runs-on: windows-2022
     name: windows-x86_64-java11-boringssl
