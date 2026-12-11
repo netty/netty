@@ -177,11 +177,11 @@ public final class PlatformDependent {
     static {
         // Here is how the system property is used:
         //
-        // * <  0  - Don't use cleaner, and inherit max direct memory from java. In this case the
-        //           "practical max direct memory" would be 2 * max memory as defined by the JDK.
-        // * == 0  - Use cleaner, Netty will not enforce max memory, and instead will defer to JDK.
-        // * >  0  - Don't use cleaner. This will limit Netty's total direct memory
-        //           (note: that JDK's direct memory limit is independent of this).
+        // * <  0  - Use Netty's estimate of the JDK's direct memory limit as the Netty limit.
+        // * == 0  - Disable Netty's direct memory accounting and limit. ByteBuffer.allocateDirect() is still
+        //           subject to the JDK's limit. FFM cleaners allocate outside that limit and can free memory
+        //           explicitly, subject to the expensive-clean policy in allocateDirect(int, boolean).
+        // * >  0  - Set Netty's direct memory limit in bytes, independently of the JDK's limit.
         long maxDirectMemory = SystemPropertyUtil.getLong("io.netty.maxDirectMemory", -1);
 
         // Initialize the direct memory counter independently of Unsafe availability,
@@ -629,7 +629,8 @@ public final class PlatformDependent {
      * @param permitExpensiveClean Whether to allow expensive clean operations or not. If expensive clean operations
      * are not permitted ({@code false}), then the buffer cleaning may instead be delegated to the GC and reference
      * processing. Pooling allocators would typically permit expensive clean operations, while unpooled buffers
-     * would not.
+     * would not. Setting {@code io.netty.ignoreExpensiveClean} to {@code true} allows expensive cleaning even
+     * when this parameter is {@code false}.
      * @return The {@link CleanableDirectBuffer} instance that contain the buffer and its deallocation mechanism.
      */
     public static CleanableDirectBuffer allocateDirect(int capacity, boolean permitExpensiveClean) {
