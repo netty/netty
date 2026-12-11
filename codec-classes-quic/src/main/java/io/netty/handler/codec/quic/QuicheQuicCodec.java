@@ -301,6 +301,24 @@ abstract class QuicheQuicCodec extends ChannelDuplexHandler {
     }
 
     @Override
+    public final void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+        try {
+            if (QuicheQuicChannel.BATCH_STREAM_SENDS) {
+                // A stream write listener may close the UDP channel before the queued send task runs.
+                // Sending can call user handlers and change the set of connections.
+                for (QuicheQuicChannel channel : channels.toArray(new QuicheQuicChannel[0])) {
+                    channel.sendPendingStreamDataBeforeClose();
+                }
+                if (pendingPackets > 0) {
+                    flushNow(ctx);
+                }
+            }
+        } finally {
+            ctx.close(promise);
+        }
+    }
+
+    @Override
     public void connect(ChannelHandlerContext ctx, SocketAddress remoteAddress, SocketAddress localAddress,
                         ChannelPromise promise) throws Exception {
         if (remoteAddress instanceof QuicheQuicChannelAddress) {

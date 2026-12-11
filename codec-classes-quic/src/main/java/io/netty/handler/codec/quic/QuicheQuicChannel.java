@@ -44,6 +44,7 @@ import io.netty.util.concurrent.ImmediateEventExecutor;
 import io.netty.util.concurrent.ImmediateExecutor;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.internal.StringUtil;
+import io.netty.util.internal.SystemPropertyUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 import org.jetbrains.annotations.Nullable;
@@ -67,6 +68,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
@@ -79,6 +81,8 @@ import java.util.function.Function;
 final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(QuicheQuicChannel.class);
     private static final String QLOG_FILE_EXTENSION = ".qlog";
+    static final boolean BATCH_STREAM_SENDS =
+            SystemPropertyUtil.getBoolean("io.netty.quic.batchStreamSends", false);
     // If the next packet should be sent within this time we send it right away. Waiting for such short times is not
     // worth a timer, and is also below what we can expect the timers of all transports to support.
     private static final long PACING_GRANULARITY_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
@@ -148,6 +152,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
     private Consumer<QuicheQuicChannel> freeTask;
     private Executor sslTaskExecutor;
+    private final Runnable sendPendingStreamDataTask = BATCH_STREAM_SENDS ? this::sendPendingStreamData : null;
+    private boolean streamSendPending;
     private boolean inFireChannelReadCompleteQueue;
     private boolean fireChannelReadCompletePending;
     private ByteBuf finBuffer;
@@ -1016,6 +1022,44 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             res += localRes;
         }
         return res;
+    }
+
+    void connectionSendAfterStreamWrite() {
+        assert eventLoop().inEventLoop();
+        if (!BATCH_STREAM_SENDS || !isActive()) {
+            connectionSendAndFlush();
+            return;
+        }
+        if (streamSendPending || inFireChannelReadCompleteQueue ||
+                (reantranceGuard & IN_HANDLE_WRITABLE_STREAMS) != 0) {
+            return;
+        }
+
+        streamSendPending = true;
+        try {
+            eventLoop().execute(sendPendingStreamDataTask);
+        } catch (RejectedExecutionException ignore) {
+            // We are already on the event loop.
+            sendPendingStreamData();
+        }
+    }
+
+    private void sendPendingStreamData() {
+        if (!streamSendPending) {
+            return;
+        }
+        streamSendPending = false;
+        if (isActive()) {
+            connectionSendAndFlush();
+        }
+    }
+
+    void sendPendingStreamDataBeforeClose() {
+        if (streamSendPending && isActive()) {
+            streamSendPending = false;
+            // The UDP codec will flush all connections before it forwards close.
+            connectionSend(connection);
+        }
     }
 
     void connectionSendAndFlush() {
