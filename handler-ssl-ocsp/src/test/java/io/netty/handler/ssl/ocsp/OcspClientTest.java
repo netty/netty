@@ -75,6 +75,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.Date;
 import java.util.concurrent.TimeUnit;
 
@@ -265,6 +268,120 @@ class OcspClientTest extends AbstractOcspTest {
         assertThrows(OCSPException.class, () ->
                 OcspClient.validateSignature(resp, issuerBundle.getCertificate())
         );
+    }
+
+    @Test
+    void findIssuerReturnsTrustAnchorThatIssuedLeaf() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+
+        assertThat(OcspClient.findIssuer(leaf.getCertificatePathWithRoot(), anchors(root)))
+            .isEqualTo(root.getCertificate());
+        assertThat(OcspClient.findIssuer(new Certificate[] { leaf.getCertificate() }, anchors(root)))
+            .isEqualTo(root.getCertificate());
+    }
+
+    @Test
+    void findIssuerReturnsIntermediateThatIssuedLeaf() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle intermediate = new CertificateBuilder()
+            .algorithm(CertificateBuilder.Algorithm.ecp256)
+            .subject("CN=IntermediateCA")
+            .setIsCertificateAuthority(true)
+            .buildIssuedBy(root);
+        X509Bundle leaf = ecLeaf("CN=Leaf", intermediate);
+
+        assertThat(OcspClient.findIssuer(leaf.getCertificatePath(), anchors(root)))
+            .isEqualTo(intermediate.getCertificate());
+    }
+
+    @Test
+    void findIssuerRejectsIntermediateThatWasNotSent() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle intermediate = new CertificateBuilder()
+            .algorithm(CertificateBuilder.Algorithm.ecp256)
+            .subject("CN=IntermediateCA")
+            .setIsCertificateAuthority(true)
+            .buildIssuedBy(root);
+        X509Bundle leaf = ecLeaf("CN=Leaf", intermediate);
+
+        assertThatThrownBy(() -> OcspClient.findIssuer(
+            new Certificate[] { leaf.getCertificate() }, anchors(root)))
+            .isInstanceOf(CertificateException.class);
+    }
+
+    @Test
+    void findIssuerIgnoresUnrelatedCertificateAtPositionOne() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+        X509Bundle forged = ecRoot("CN=ForgedCA");
+
+        assertThat(OcspClient.findIssuer(
+            new Certificate[] { leaf.getCertificate(), forged.getCertificate() }, anchors(root)))
+            .isEqualTo(root.getCertificate());
+    }
+
+    @Test
+    void findIssuerIgnoresCertificateWithSameNameButDifferentKey() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+        // Same subject as the real issuer, but not the key that signed the leaf.
+        X509Bundle impostor = ecRoot("CN=TrustedRootCA");
+
+        assertThat(OcspClient.findIssuer(
+            new Certificate[] { leaf.getCertificate(), impostor.getCertificate() }, anchors(root)))
+            .isEqualTo(root.getCertificate());
+    }
+
+    @Test
+    void findIssuerRejectsIssuerThatIsNotTrusted() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+        X509Bundle otherRoot = ecRoot("CN=OtherRootCA");
+
+        // The chain contains the real issuer, but it is not what the trust manager trusts.
+        assertThatThrownBy(() -> OcspClient.findIssuer(leaf.getCertificatePathWithRoot(), anchors(otherRoot)))
+            .isInstanceOf(CertificateException.class);
+    }
+
+    @Test
+    void findIssuerRejectsMissingTrustAnchors() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+
+        assertThatThrownBy(() -> OcspClient.findIssuer(leaf.getCertificatePathWithRoot(), new X509Certificate[0]))
+            .isInstanceOf(CertificateException.class);
+    }
+
+    @Test
+    void findIssuerRejectsTrustAnchorAsEndEntityCertificate() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+
+        assertThatThrownBy(() -> OcspClient.findIssuer(new Certificate[] { root.getCertificate() }, anchors(root)))
+            .isInstanceOf(CertificateException.class);
+    }
+
+    private static X509Bundle ecRoot(String subject) throws Exception {
+        return new CertificateBuilder()
+            .algorithm(CertificateBuilder.Algorithm.ecp256)
+            .subject(subject)
+            .setIsCertificateAuthority(true)
+            .buildSelfSigned();
+    }
+
+    private static X509Bundle ecLeaf(String subject, X509Bundle issuer) throws Exception {
+        return new CertificateBuilder()
+            .algorithm(CertificateBuilder.Algorithm.ecp256)
+            .subject(subject)
+            .buildIssuedBy(issuer);
+    }
+
+    private static X509Certificate[] anchors(X509Bundle... roots) {
+        X509Certificate[] anchors = new X509Certificate[roots.length];
+        for (int i = 0; i < roots.length; i++) {
+            anchors[i] = roots[i].getCertificate();
+        }
+        return anchors;
     }
 
     @Test
