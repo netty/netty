@@ -35,6 +35,7 @@ import io.netty.util.internal.CleanableDirectBuffer;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
@@ -284,8 +285,7 @@ public final class IoUringServerSocketChannel extends AbstractIoUringChannel imp
         } else {
             allocHandle.readComplete();
             pipeline.fireChannelReadComplete();
-            // Check if we did fail because there was nothing to accept atm.
-            if (res != ERRNO_EAGAIN_NEGATIVE && res != ERRNO_EWOULDBLOCK_NEGATIVE) {
+            if (!isTransientAcceptError(res)) {
                 // Something bad happened. Convert to an exception.
                 pipeline.fireExceptionCaught(Errors.newIOException("io_uring accept", res));
             }
@@ -323,23 +323,54 @@ public final class IoUringServerSocketChannel extends AbstractIoUringChannel imp
         return config;
     }
 
+    /**
+     * Returns {@code true} if the given (negative) result of an accept is not a failure of the server channel itself,
+     * and so must not be propagated through the pipeline:
+     * <ul>
+     *     <li>{@code EAGAIN} / {@code EWOULDBLOCK}: there was nothing to accept at the moment.</li>
+     *     <li>{@code ECONNABORTED}: the pending connection was aborted by the peer before we could accept it. This
+     *     only concerns that one connection, so we must not fail (and so pause) the server channel.</li>
+     * </ul>
+     */
+    static boolean isTransientAcceptError(int res) {
+        return res == ERRNO_EAGAIN_NEGATIVE || res == ERRNO_EWOULDBLOCK_NEGATIVE ||
+                res == Native.ERRNO_ECONNABORTED_NEGATIVE;
+    }
+
     private Channel newChildChannel(EventLoop eventLoop, int fd, ByteBuffer acceptedAddressMemory) {
-        IoUringIoHandler handler = registration().attachment();
+        // Wrap the fd exactly once so we can close it if anything below fails.
         LinuxSocket socket = new LinuxSocket(fd, this.socket.protocolFamily());
-        if (socket.protocolFamily() != SocketProtocolFamily.UNIX && acceptedAddressMemory != null) {
-            // We didn't use ACCEPT_MULTISHOT And so can depend on the addresses.
-            final InetSocketAddress address;
-            if (socket.protocolFamily() == SocketProtocolFamily.INET6) {
-                byte[] ipv6Array = handler.inet6AddressArray();
-                byte[] ipv4Array = handler.inet4AddressArray();
-                address = SockaddrIn.getIPv6(acceptedAddressMemory, ipv6Array, ipv4Array);
+        boolean success = false;
+        try {
+            Channel channel;
+            if (socket.protocolFamily() != SocketProtocolFamily.UNIX && acceptedAddressMemory != null) {
+                IoUringIoHandler handler = registration().attachment();
+                // We didn't use ACCEPT_MULTISHOT And so can depend on the addresses.
+                final InetSocketAddress address;
+                if (socket.protocolFamily() == SocketProtocolFamily.INET6) {
+                    byte[] ipv6Array = handler.inet6AddressArray();
+                    byte[] ipv4Array = handler.inet4AddressArray();
+                    address = SockaddrIn.getIPv6(acceptedAddressMemory, ipv6Array, ipv4Array);
+                } else {
+                    byte[] addressArray = handler.inet4AddressArray();
+                    address = SockaddrIn.getIPv4(acceptedAddressMemory, addressArray);
+                }
+                channel = new IoUringSocketChannel(eventLoop, this, socket, address);
             } else {
-                byte[] addressArray = handler.inet4AddressArray();
-                address = SockaddrIn.getIPv4(acceptedAddressMemory, addressArray);
+                channel = new IoUringSocketChannel(eventLoop, this, socket);
             }
-            return new IoUringSocketChannel(eventLoop, this, socket, address);
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    socket.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
         }
-        return new IoUringSocketChannel(eventLoop, this, socket);
     }
 
     @Override

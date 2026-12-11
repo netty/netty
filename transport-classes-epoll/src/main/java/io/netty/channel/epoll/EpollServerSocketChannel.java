@@ -220,11 +220,27 @@ public final class EpollServerSocketChannel extends AbstractEpollChannel impleme
     }
 
     private Channel newChildChannel(EventLoop eventLoop, int fd, byte[] address, int offset, int len) {
-        if (socket.protocolFamily() ==  SocketProtocolFamily.UNIX) {
-            return new EpollSocketChannel(eventLoop, this, new LinuxSocket(fd, SocketProtocolFamily.UNIX));
+        LinuxSocket accepted = new LinuxSocket(fd, socket.protocolFamily());
+        boolean success = false;
+        try {
+            Channel channel;
+            if (socket.protocolFamily() == SocketProtocolFamily.UNIX) {
+                channel = new EpollSocketChannel(eventLoop, this, accepted);
+            } else {
+                channel = new EpollSocketChannel(eventLoop, this, accepted, address(address, offset, len));
+            }
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    accepted.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
         }
-        return new EpollSocketChannel(eventLoop, this,
-                new LinuxSocket(fd, socket.protocolFamily()), address(address, offset, len));
     }
 
     Collection<InetAddress> tcpMd5SigAddresses() {

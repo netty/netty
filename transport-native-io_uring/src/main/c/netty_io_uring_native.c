@@ -751,6 +751,10 @@ static jint netty_io_uring_ecanceled(JNIEnv* env, jclass clazz) {
     return ECANCELED;
 }
 
+static jint netty_io_uring_econnaborted(JNIEnv* env, jclass clazz) {
+    return ECONNABORTED;
+}
+
 static jint netty_io_uring_enobufs(JNIEnv* env, jclass clazz) {
     return ENOBUFS;
 }
@@ -881,6 +885,7 @@ static const JNINativeMethod statically_referenced_fixed_method_table[] = {
   { "msghdrOffsetofMsgFlags", "()I", (void *) netty_io_uring_msghdrOffsetofMsgFlags },
   { "etime", "()I", (void *) netty_io_uring_etime },
   { "ecanceled", "()I", (void *) netty_io_uring_ecanceled },
+  { "econnaborted", "()I", (void *) netty_io_uring_econnaborted },
   { "enobufs", "()I", (void*) netty_io_uring_enobufs},
   { "pollin", "()I", (void *) netty_io_uring_pollin },
   { "pollout", "()I", (void *) netty_io_uring_pollout },

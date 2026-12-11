@@ -47,9 +47,16 @@ final class EpollSocketChannelConfig extends EpollChannelConfig {
     EpollSocketChannelConfig(AbstractEpollChannel channel) {
         super(channel);
 
+        // Enable TCP_NODELAY by default if possible. This is only a default, so it must not fail the construction of
+        // the channel: setsockopt(...) can fail on a socket whose connection was already reset by the peer (for
+        // example with EINVAL on BSD / macOS). In that case the channel will notice the reset on its first read.
         if (channel.socket.protocolFamily() != SocketProtocolFamily.UNIX &&
                 PlatformDependent.canEnableTcpNoDelayByDefault()) {
-            setTcpNoDelay(true);
+            try {
+                setTcpNoDelay(true);
+            } catch (Exception ignore) {
+                // Ignore.
+            }
         }
         calculateMaxBytesPerGatheringWrite();
     }
