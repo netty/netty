@@ -550,7 +550,9 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
                 }
                 break;
             case AF_IPv6:
-                if (!NetUtil.isValidIpV6Address(address)) {
+                // V1 is text-based and its IPv6 addresses cannot carry a zone id.
+                if (!NetUtil.isValidIpV6Address(address) ||
+                        version == HAProxyProtocolVersion.V1 && address.indexOf('%') >= 0) {
                     throw new IllegalArgumentException("invalid IPv6 address: " + address);
                 }
                 break;
