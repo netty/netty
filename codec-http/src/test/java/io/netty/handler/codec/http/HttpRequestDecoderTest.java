@@ -411,6 +411,65 @@ public class HttpRequestDecoderTest {
     }
 
     @Test
+    public void testExpectationFailedAfterPartialFixedLengthBodyDoesNotSmuggleBody() throws Exception {
+        String smuggled = "GET /admin HTTP/1.1\r\nHost: target\r\n\r\n";
+        String prefix = "XXXX";
+        assertExpectationFailedAfterPartialBodyDoesNotSmuggleBody(
+                "POST / HTTP/1.1\r\nHost: target\r\nExpect: 100-continue\r\n" +
+                "Content-Length: " + (prefix.length() + smuggled.length()) + "\r\n\r\n" + prefix,
+                smuggled);
+    }
+
+    @Test
+    public void testExpectationFailedAfterFirstChunkDoesNotSmuggleBody() throws Exception {
+        assertExpectationFailedAfterPartialBodyDoesNotSmuggleBody(
+                "POST / HTTP/1.1\r\nHost: target\r\nExpect: 100-continue\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "4\r\nXXXX\r\n",
+                "GET /admin HTTP/1.1\r\nHost: target\r\n\r\n");
+    }
+
+    /**
+     * The {@link HttpExpectationFailedEvent} may reach the decoder after it already consumed part of the body, for
+     * example when the handler that fires it runs on a different executor. Resetting the decoder at that point
+     * would make it parse the remainder of the body as a new request.
+     */
+    private static void assertExpectationFailedAfterPartialBodyDoesNotSmuggleBody(String headAndPartialBody,
+                                                                                  String remainingBody)
+            throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(headAndPartialBody, CharsetUtil.US_ASCII)));
+        HttpRequest request = channel.readInbound();
+        assertTrue(request.decoderResult().isSuccess());
+        HttpContent partial = channel.readInbound();
+        assertEquals("XXXX", partial.content().toString(CharsetUtil.US_ASCII));
+        partial.release();
+        assertNull(channel.readInbound());
+
+        // The expectation is rejected only now, after the decoder consumed part of the body.
+        channel.pipeline().fireUserEventTriggered(HttpExpectationFailedEvent.INSTANCE);
+
+        channel.writeInbound(Unpooled.copiedBuffer(remainingBody, CharsetUtil.US_ASCII));
+        List<Object> decoded = new ArrayList<Object>();
+        for (;;) {
+            Object msg = channel.readInbound();
+            if (msg == null) {
+                break;
+            }
+            decoded.add(msg);
+        }
+        try {
+            assertThat(decoded).as("Body must not be decoded as a new request")
+                    .doesNotHaveAnyElementsOfTypes(HttpRequest.class);
+        } finally {
+            for (Object msg : decoded) {
+                ReferenceCountUtil.release(msg);
+            }
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void testMessagesSplitBetweenMultipleBuffers() throws Exception {
         EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
         String crlf = "\r\n";
