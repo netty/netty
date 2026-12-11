@@ -1239,6 +1239,13 @@ public class Http3FrameToHttpObjectCodecTest {
                                                         public void channelRead(ChannelHandlerContext ctx,
                                                                                 Object msg) {
                                                             received.add(msg);
+                                                            if (msg instanceof HttpRequest) {
+                                                                // Answer, so the client can cancel the request
+                                                                // from within its read, see below.
+                                                                ctx.writeAndFlush(new DefaultHttpResponse(
+                                                                        HttpVersion.HTTP_1_1,
+                                                                        HttpResponseStatus.OK));
+                                                            }
                                                         }
 
                                                         @Override
@@ -1278,7 +1285,21 @@ public class Http3FrameToHttpObjectCodecTest {
             QuicStreamChannel stream = Http3.newRequestStream(quicChannel, new Http3RequestStreamInitializer() {
                 @Override
                 protected void initRequestStream(QuicStreamChannel ch) {
-                    ch.pipeline().addLast(new Http3FrameToHttpObjectCodec(false));
+                    ch.pipeline().addLast(new Http3FrameToHttpObjectCodec(false))
+                            .addLast(new ChannelInboundHandler() {
+                                @Override
+                                public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                                    if (msg instanceof HttpResponse) {
+                                        // The client cancels the request. This is done from within the read of the
+                                        // client, so the FIN that is sent by QuicheQuicStreamChannel.shutdown(...) and
+                                        // the RESET_STREAM that follows it are flushed together. Otherwise the server
+                                        // might already have seen the FIN, and so the end of the request, when the
+                                        // RESET_STREAM arrives, and would never see the reset.
+                                        ctx.channel().shutdown(ChannelShutdownType.newOutbound(
+                                                (int) Http3ErrorCode.H3_REQUEST_CANCELLED.code()));
+                                    }
+                                }
+                            });
                 }
             }).get();
             // The request is not ended, so the server waits for its body.
@@ -1287,8 +1308,6 @@ public class Http3FrameToHttpObjectCodecTest {
             stream.writeAndFlush(request).get();
             assertThat(received.poll(20, TimeUnit.SECONDS), instanceOf(HttpRequest.class));
 
-            // The client cancels the request.
-            stream.shutdown(ChannelShutdownType.newOutbound((int) Http3ErrorCode.H3_REQUEST_CANCELLED.code())).get();
             Object reset = received.poll(20, TimeUnit.SECONDS);
             assertThat(reset, instanceOf(QuicStreamResetException.class));
             assertEquals(Http3ErrorCode.H3_REQUEST_CANCELLED.code(),
