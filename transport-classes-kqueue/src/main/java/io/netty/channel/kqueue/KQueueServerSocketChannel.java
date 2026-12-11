@@ -30,6 +30,7 @@ import io.netty.util.concurrent.Promise;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
+import java.io.IOException;
 import java.net.SocketAddress;
 
 import static io.netty.channel.kqueue.BsdSocket.newSocket;
@@ -193,11 +194,26 @@ public final class KQueueServerSocketChannel extends AbstractKQueueChannel imple
     }
 
     private Channel newChildChannel(EventLoop eventLoop, int fd, byte[] address, int offset, int len) {
-        if (socket.protocolFamily() == SocketProtocolFamily.UNIX) {
-            return new KQueueSocketChannel(eventLoop, this, new BsdSocket(fd, SocketProtocolFamily.UNIX), true);
-        } else {
-            return new KQueueSocketChannel(eventLoop, this,
-                    new BsdSocket(fd, socket.protocolFamily()), address(address, offset, len));
+        BsdSocket accepted = new BsdSocket(fd, socket.protocolFamily());
+        boolean success = false;
+        try {
+            Channel channel;
+            if (socket.protocolFamily() == SocketProtocolFamily.UNIX) {
+                channel = new KQueueSocketChannel(eventLoop, this, accepted, true);
+            } else {
+                channel = new KQueueSocketChannel(eventLoop, this, accepted, address(address, offset, len));
+            }
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    accepted.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
         }
     }
 }
