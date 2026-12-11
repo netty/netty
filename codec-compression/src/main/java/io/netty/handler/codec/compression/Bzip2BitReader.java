@@ -139,7 +139,7 @@ class Bzip2BitReader {
         if (count < 0) {
             throw new IllegalArgumentException("count: " + count + " (expected value greater than 0)");
         }
-        return bitCount >= count || (in.readableBytes() << 3 & Integer.MAX_VALUE) >= count - bitCount;
+        return bitCount >= count || ((long) in.readableBytes() << 3) >= count - bitCount;
     }
 
     /**
