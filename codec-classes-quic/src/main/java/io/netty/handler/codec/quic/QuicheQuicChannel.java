@@ -34,6 +34,7 @@ import io.netty.channel.EventLoop;
 import io.netty.channel.RecvByteBufAllocator;
 import io.netty.channel.socket.DatagramPacket;
 import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.KeyExchangeLogger;
 import io.netty.handler.ssl.SniCompletionEvent;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.util.AttributeKey;
@@ -304,10 +305,17 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     return;
                 }
                 handshakeCompletionNotified = true;
+                reportKeyExchange(connection.engine());
                 pipeline().fireUserEventTriggered(SslHandshakeCompletionEvent.SUCCESS);
                 break;
             default:
                 break;
+        }
+    }
+
+    private void reportKeyExchange(QuicheQuicSslEngine engine) {
+        if (KeyExchangeLogger.isEnabled() && !engine.isSessionReused()) {
+            KeyExchangeLogger.report(remote, engine.getSession().getProtocol(), engine.namedGroup());
         }
     }
 

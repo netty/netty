@@ -55,7 +55,6 @@ import io.netty.util.internal.logging.InternalLoggerFactory;
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
-import java.nio.channels.ClosedChannelException;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.SocketChannel;
 import java.security.cert.CertificateException;
@@ -2443,6 +2442,7 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
                         session.getProtocol(),
                         session.getCipherSuite());
             }
+            reportKeyExchange(session);
             ctx.fireUserEventTriggered(SslHandshakeCompletionEvent.SUCCESS);
         }
         if (isStateSet(STATE_READ_DURING_HANDSHAKE)) {
@@ -2452,6 +2452,17 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
             }
         }
         return notified;
+    }
+
+    private void reportKeyExchange(SSLSession session) {
+        if (KeyExchangeLogger.isEnabled() && session instanceof OpenSslSession &&
+                engine instanceof ReferenceCountedOpenSslEngine) {
+            String namedGroup = ((OpenSslSession) session).getNamedGroup();
+            if (!KeyExchangeLogger.isPostQuantum(namedGroup) &&
+                    !((ReferenceCountedOpenSslEngine) engine).isSessionReused()) {
+                KeyExchangeLogger.report(ctx.channel().remoteAddress(), session.getProtocol(), namedGroup);
+            }
+        }
     }
 
     /**

@@ -26,6 +26,7 @@ import java.net.InetSocketAddress;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,7 +43,7 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
     public void testDefaultClientAndServer(Executor executor) throws Throwable {
         try {
             // Both sides use the defaults, which prefer X25519MLKEM768.
-            assertHandshake(executor, null, null);
+            assertHandshake(executor, null, null, "X25519MLKEM768");
         } finally {
             shutdown(executor);
         }
@@ -53,7 +54,7 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
     public void testDefaultClientOffersHybridGroup(Executor executor) throws Throwable {
         try {
             // The server only accepts X25519MLKEM768, so this only works if the default client offers it.
-            assertHandshake(executor, null, HYBRID_ONLY);
+            assertHandshake(executor, null, HYBRID_ONLY, "X25519MLKEM768");
         } finally {
             shutdown(executor);
         }
@@ -64,7 +65,7 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
     public void testDefaultServerAcceptsHybridGroup(Executor executor) throws Throwable {
         try {
             // The client only offers X25519MLKEM768, so this only works if the default server accepts it.
-            assertHandshake(executor, HYBRID_ONLY, null);
+            assertHandshake(executor, HYBRID_ONLY, null, "X25519MLKEM768");
         } finally {
             shutdown(executor);
         }
@@ -75,7 +76,7 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
     public void testJavaGroupNameIsConverted(Executor executor) throws Throwable {
         try {
             // The lowercase Java name must be converted to the case-sensitive BoringSSL name.
-            assertHandshake(executor, new String[] { "x25519mlkem768" }, HYBRID_ONLY);
+            assertHandshake(executor, new String[] { "x25519mlkem768" }, HYBRID_ONLY, "X25519MLKEM768");
         } finally {
             shutdown(executor);
         }
@@ -85,8 +86,8 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
     @MethodSource("newSslTaskExecutors")
     public void testClassicalOnlyClient(Executor executor) throws Throwable {
         try {
-            assertHandshake(executor, new String[] { "x25519" }, null);
-            assertHandshake(executor, new String[] { "secp256r1" }, null);
+            assertHandshake(executor, new String[] { "x25519" }, null, "X25519");
+            assertHandshake(executor, new String[] { "secp256r1" }, null, "P-256");
         } finally {
             shutdown(executor);
         }
@@ -96,8 +97,8 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
     @MethodSource("newSslTaskExecutors")
     public void testClassicalOnlyServer(Executor executor) throws Throwable {
         try {
-            assertHandshake(executor, null, new String[] { "x25519" });
-            assertHandshake(executor, null, new String[] { "secp256r1" });
+            assertHandshake(executor, null, new String[] { "x25519" }, "X25519");
+            assertHandshake(executor, null, new String[] { "secp256r1" }, "P-256");
         } finally {
             shutdown(executor);
         }
@@ -109,14 +110,15 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
         try {
             // Sanity check that restricting the groups is effective, otherwise the tests above prove nothing.
             assertThrows(ExecutionException.class,
-                    () -> assertHandshake(executor, new String[] { "x25519" }, HYBRID_ONLY));
+                    () -> assertHandshake(executor, new String[] { "x25519" }, HYBRID_ONLY, null));
         } finally {
             shutdown(executor);
         }
     }
 
     private static void assertHandshake(Executor executor, String @Nullable [] clientGroups,
-                                        String @Nullable [] serverGroups) throws Throwable {
+                                        String @Nullable [] serverGroups, @Nullable String expectedGroup)
+            throws Throwable {
         QuicSslContextBuilder serverContextBuilder = QuicSslContextBuilder.forServer(
                         QuicTestUtils.SELF_SIGNED_CERTIFICATE.privateKey(), null,
                         QuicTestUtils.SELF_SIGNED_CERTIFICATE.certificate())
@@ -144,6 +146,8 @@ public class QuicNamedGroupsTest extends AbstractQuicTest {
                     .connect()
                     .get();
             assertTrue(quicChannel.isActive());
+            // The group used for the key exchange is captured from the native handshake callback.
+            assertEquals(expectedGroup, ((QuicheQuicSslEngine) quicChannel.sslEngine()).namedGroup());
             quicChannel.close().sync();
         } finally {
             server.close().sync();
