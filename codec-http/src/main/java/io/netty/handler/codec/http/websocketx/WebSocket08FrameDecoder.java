@@ -483,7 +483,10 @@ public class WebSocket08FrameDecoder extends ByteToMessageDecoder
         // May have UTF-8 message
         if (buffer.readableBytes() > 2) {
             try {
-                new Utf8Validator().check(buffer, buffer.readerIndex() + 2, buffer.readableBytes() - 2);
+                Utf8Validator validator = new Utf8Validator();
+                validator.check(buffer, buffer.readerIndex() + 2, buffer.readableBytes() - 2);
+                // The reason is complete, so a multi-byte sequence that is still unfinished is malformed.
+                validator.finish();
             } catch (CorruptedWebSocketFrameException ex) {
                 protocolViolation(ctx, buffer, ex);
             }
