@@ -15,8 +15,11 @@
  */
 package io.netty.handler.codec.http2;
 
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerAdapter;
+
+import java.util.function.ToLongFunction;
 
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
 
@@ -227,6 +230,12 @@ public class Http2MultiplexCodecBuilder
     }
 
     @Override
+    public Http2MultiplexCodecBuilder autoTuneFlowControlWindow(
+            int maxWindowSize, ToLongFunction<? super Channel> rttMicros) {
+        return super.autoTuneFlowControlWindow(maxWindowSize, rttMicros);
+    }
+
+    @Override
     public int decoderEnforceMaxSmallContinuationFrames() {
         return super.decoderEnforceMaxSmallContinuationFrames();
     }
@@ -265,6 +274,7 @@ public class Http2MultiplexCodecBuilder
             if (maxConsecutiveEmptyDataFrames > 0) {
                 decoder = new Http2EmptyDataFrameConnectionDecoder(decoder, maxConsecutiveEmptyDataFrames);
             }
+            enableAutoTuning(decoder, encoder);
 
             return build(decoder, encoder, initialSettings());
         }

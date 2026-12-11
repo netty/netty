@@ -18,6 +18,9 @@ package io.netty.handler.codec.http2;
 import static io.netty.handler.codec.http2.DefaultHttp2LocalFlowController.DEFAULT_WINDOW_UPDATE_RATIO;
 import static io.netty.handler.codec.http2.Http2CodecUtil.CONNECTION_STREAM_ID;
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_WINDOW_SIZE;
+import static java.util.Collections.singletonList;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -26,7 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
@@ -35,10 +40,17 @@ import static org.mockito.Mockito.when;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http2.Http2Stream.State;
+import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.MockTicker;
+import io.netty.util.concurrent.Ticker;
+import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -46,6 +58,13 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
+
+import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Tests for {@link DefaultHttp2LocalFlowController}.
@@ -69,9 +88,16 @@ public class DefaultHttp2LocalFlowControllerTest {
 
     private DefaultHttp2Connection connection;
 
+    @Mock
+    private Channel channel;
+
+    private int rttReads;
+    private long rttMicros = 40_000;
+
     @BeforeEach
     public void setup() throws Http2Exception {
         MockitoAnnotations.initMocks(this);
+        when(channel.isActive()).thenReturn(true);
         setupChannelHandlerContext(false);
         when(executor.inEventLoop()).thenReturn(true);
 
@@ -98,6 +124,7 @@ public class DefaultHttp2LocalFlowControllerTest {
             });
         }
         when(ctx.executor()).thenReturn(executor);
+        when(ctx.channel()).thenReturn(channel);
     }
 
     @Test
@@ -428,6 +455,435 @@ public class DefaultHttp2LocalFlowControllerTest {
                 controller.consumeBytes(connection.stream(STREAM_ID), -1);
             }
         });
+    }
+
+    @Test
+    public void autoTuningGrowsWindowsToFourTimesTheBytesConsumedPerRoundTrip() throws Http2Exception {
+        MockTicker ticker = growTo131072();
+        verifyWindowUpdateSent(CONNECTION_STREAM_ID, 262144 - 32767);
+        verifyWindowUpdateSent(STREAM_ID, 131072 - 32767);
+
+        ticker.advance(20, MILLISECONDS);
+        // Still within the round trip.
+        receiveAndConsume(16384);
+        ticker.advance(20, MILLISECONDS);
+        // 65536 bytes per round trip...
+        receiveAndConsume(32768);
+        // ...announced by the stream's next WINDOW_UPDATE.
+        receiveAndConsume(16384);
+        assertEquals(262144, controller.initialWindowSize(stream(STREAM_ID)));
+        verifyWindowUpdateSent(STREAM_ID, 262144 - 65536);
+
+        // 98304 bytes over three round trips are 32768 per round trip, so no growth.
+        ticker.advance(120, MILLISECONDS);
+        receiveAndConsume(98304);
+        assertEquals(262144, controller.initialWindowSize(stream(STREAM_ID)));
+        // The connection window catches up, to twice the stream windows, with its next WINDOW_UPDATE.
+        assertEquals(524288, controller.initialWindowSize(connection.connectionStream()));
+    }
+
+    @Test
+    public void autoTuningDoesNotGrowWindowsWhenTheApplicationPauses() throws Http2Exception {
+        MockTicker ticker = growTo131072();
+        ticker.advance(40, MILLISECONDS);
+        // The peer fills the stream window while the application pauses for five round trips, then drains it.
+        receiveFlowControlledFrame(STREAM_ID, 131072, 0, false);
+        ticker.advance(200, MILLISECONDS);
+        consumeBytes(STREAM_ID, 131072);
+        assertEquals(131072, controller.initialWindowSize(stream(STREAM_ID)));
+        assertEquals(262144, controller.initialWindowSize(connection.connectionStream()));
+    }
+
+    @Test
+    public void autoTuningKeepsTheLargestWindowForNewStreams() throws Http2Exception {
+        MockTicker ticker = growTo131072();
+        ticker.advance(40, MILLISECONDS);
+        // A round trip with few bytes must not lower the windows of streams opened later.
+        receiveAndConsume(100);
+        connection.local().createStream(3, false);
+        receiveFlowControlledFrame(3, 32768, 0, false);
+        consumeBytes(3, 32768);
+        assertEquals(131072, controller.initialWindowSize(stream(3)));
+    }
+
+    @Test
+    public void autoTuningSendsNoExtraWindowUpdates() throws Http2Exception {
+        MockTicker ticker = growTo131072();
+        ticker.advance(40, MILLISECONDS);
+        connection.local().createStream(3, false);
+        receiveFlowControlledFrame(3, 100, 0, false);
+        consumeBytes(3, 100);
+        verifyWindowUpdateNotSent(3);
+        // The grown window is announced by the WINDOW_UPDATE that is due once half the configured window is consumed.
+        receiveFlowControlledFrame(3, 32668, 0, false);
+        consumeBytes(3, 32668);
+        verifyWindowUpdateSent(3, 131072 - 32767);
+    }
+
+    @Test
+    public void autoTuningIgnoresBytesConsumedOnTheApplicationsBehalf() throws Http2Exception {
+        MockTicker ticker = growTo131072();
+        setupChannelHandlerContext(true);
+        ticker.advance(40, MILLISECONDS);
+        // The peer fills a stream and resets it, so its bytes are consumed without the application...
+        Http2Stream stream3 = connection.local().createStream(3, false);
+        receiveFlowControlledFrame(3, DEFAULT_WINDOW_SIZE, 0, false);
+        stream3.close();
+        // ...and sends DATA for the closed stream, which is consumed right away.
+        receiveFlowControlledFrame(stream3, 16384, 0, false);
+        ticker.advance(120, MILLISECONDS);
+        // The application's 65536 bytes over four round trips alone do not grow the windows.
+        receiveAndConsume(65536);
+        assertEquals(131072, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningRejectsAutoRefillConnectionWindow() throws Http2Exception {
+        initController(true);
+        assertThrows(IllegalArgumentException.class, () -> controller.autoTuneWindowSize(1024 * 1024, ch -> 0));
+    }
+
+    @Test
+    public void autoTuningScalesWithTheWindowUpdateRatio() throws Http2Exception {
+        controller.windowUpdateRatio(0.25f);
+        controller.windowUpdateRatio(connection.connectionStream(), 0.25f);
+        controller.windowUpdateRatio(stream(STREAM_ID), 0.25f);
+        MockTicker ticker = autoTune(16 * 1024 * 1024);
+        receiveAndConsume(16384);
+        ticker.advance(20, MILLISECONDS);
+        receiveAndConsume(16384);
+        ticker.advance(20, MILLISECONDS);
+        receiveAndConsume(16384);
+        // A WINDOW_UPDATE is sent once three quarters of a window are consumed, so the windows grow to eight times
+        // the bytes consumed per round trip.
+        assertEquals(8 * 32768, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningWorksWithNegativeTickerValues() throws Http2Exception {
+        MockTicker mockTicker = Ticker.newMockTicker();
+        when(executor.ticker()).thenReturn(new Ticker() {
+            @Override
+            public long initialNanoTime() {
+                return mockTicker.initialNanoTime();
+            }
+
+            @Override
+            public long nanoTime() {
+                return mockTicker.nanoTime() - SECONDS.toNanos(10);
+            }
+
+            @Override
+            public void sleep(long delay, TimeUnit unit) {
+                throw new UnsupportedOperationException();
+            }
+        });
+        controller.autoTuneWindowSize(1024 * 1024, ch -> rttMicros);
+        consumeForTwoRoundTrips(mockTicker);
+        assertEquals(131072, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningContinuesWhenSettingsLowerWindowsBeforeGrowth() throws Http2Exception {
+        MockTicker ticker = autoTune(1024 * 1024);
+        // For example when the initial SETTINGS are acknowledged.
+        controller.initialWindowSize(DEFAULT_WINDOW_SIZE - 1);
+        consumeForTwoRoundTrips(ticker);
+        assertEquals(131072, controller.initialWindowSize(stream(STREAM_ID)));
+        // The same SETTINGS value applied again.
+        controller.initialWindowSize(DEFAULT_WINDOW_SIZE - 1);
+        ticker.advance(20, MILLISECONDS);
+        receiveAndConsume(16384);
+        ticker.advance(20, MILLISECONDS);
+        receiveAndConsume(32768);
+        receiveAndConsume(16384);
+        assertEquals(262144, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningContinuesWhenSettingsLowerWindowsThatDidNotGrow() throws Http2Exception {
+        MockTicker ticker = autoTune(16 * 1024 * 1024);
+        // Configured larger than auto-tuning grows them below: 1 MiB per stream and 2 MiB for the connection.
+        controller.initialWindowSize(1024 * 1024);
+        controller.incrementWindowSize(connection.connectionStream(), 2 * 1024 * 1024 - DEFAULT_WINDOW_SIZE);
+        receiveAndConsume(16384);
+        ticker.advance(200, MILLISECONDS);
+        // 104857 bytes per round trip ask for windows smaller than the configured ones.
+        receiveAndConsume(512 * 1024);
+        assertEquals(1024 * 1024, controller.initialWindowSize(stream(STREAM_ID)));
+        controller.initialWindowSize(512 * 1024);
+        ticker.advance(40, MILLISECONDS);
+        receiveAndConsume(256 * 1024);
+        assertEquals(1024 * 1024, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningKeepsGrownWindowsWhenSettingsRaiseWindows() throws Http2Exception {
+        growTo131072();
+        // SETTINGS_INITIAL_WINDOW_SIZE raised by 34465 and acknowledged: the peer adds that to every stream window.
+        controller.initialWindowSize(100000);
+        assertEquals(131072, controller.initialWindowSize(stream(STREAM_ID)));
+        assertEquals(131072 + 100000 - DEFAULT_WINDOW_SIZE, window(STREAM_ID));
+        controller.initialWindowSize(200000);
+        assertEquals(200000, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningStopsWhenWindowIsLoweredByIncrement() throws Http2Exception {
+        MockTicker ticker = growTo131072();
+        controller.incrementWindowSize(stream(STREAM_ID), -16384);
+        ticker.advance(40, MILLISECONDS);
+        // Would grow the windows to 327680 with the WINDOW_UPDATE this sends.
+        receiveAndConsume(81920);
+        assertEquals(131072 - 16384, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningStopsWhenWindowIsLoweredByIncrementBeforeGrowth() throws Http2Exception {
+        MockTicker ticker = autoTune(1024 * 1024);
+        // For example an application that slows down a stream.
+        controller.incrementWindowSize(stream(STREAM_ID), -16384);
+        receiveAndConsume(49152);
+        ticker.advance(40, MILLISECONDS);
+        receiveAndConsume(32768);
+        assertEquals(DEFAULT_WINDOW_SIZE - 16384, controller.initialWindowSize(stream(STREAM_ID)));
+        assertEquals(DEFAULT_WINDOW_SIZE, controller.initialWindowSize(connection.connectionStream()));
+    }
+
+    @Test
+    public void autoTuningContinuesAfterFailedIncrementOfClosedStream() throws Http2Exception {
+        MockTicker ticker = growTo131072();
+        Http2Stream closed = connection.local().createStream(3, false);
+        closed.close();
+        assertThrows(UnsupportedOperationException.class, () -> controller.incrementWindowSize(closed, -16384));
+        ticker.advance(40, MILLISECONDS);
+        receiveAndConsume(81920);
+        assertEquals(393216, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningStopsWhenWindowIsLowered() throws Http2Exception {
+        MockTicker ticker = growTo131072();
+        // SETTINGS_INITIAL_WINDOW_SIZE lowered to 16384 and acknowledged.
+        controller.initialWindowSize(16384);
+        ticker.advance(40, MILLISECONDS);
+        receiveAndConsume(65536);
+        assertEquals(131072 - (DEFAULT_WINDOW_SIZE - 16384), controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningStopsAtMaxWindowSize() throws Http2Exception {
+        MockTicker ticker = autoTune(196608);
+        consumeForTwoRoundTrips(ticker);
+        assertEquals(98304, controller.initialWindowSize(stream(STREAM_ID)));
+        assertEquals(196608, controller.initialWindowSize(connection.connectionStream()));
+
+        // No more sampling, so no more RTT reads.
+        int reads = rttReads;
+        ticker.advance(1, SECONDS);
+        receiveAndConsume(16384);
+        assertEquals(reads, rttReads);
+    }
+
+    @Test
+    public void autoTuningReadsRttAtMostOncePerSecond() throws Http2Exception {
+        // A bogus 10 s reading must not delay the next one.
+        rttMicros = 10_000_000;
+        MockTicker ticker = autoTune(1024 * 1024);
+        for (int i = 0; i < 10; i++) {
+            receiveAndConsume(16384);
+            ticker.advance(40, MILLISECONDS);
+        }
+        assertEquals(1, rttReads);
+        ticker.advance(1, SECONDS);
+        receiveAndConsume(16384);
+        assertEquals(2, rttReads);
+    }
+
+    @Test
+    public void autoTuningTreatsFailingRttReadsAsUnknown() throws Http2Exception {
+        when(executor.ticker()).thenReturn(Ticker.newMockTicker());
+        // Even a checked exception, as other JVM languages can throw them from a ToLongFunction.
+        controller.autoTuneWindowSize(1024 * 1024, ch -> {
+            PlatformDependent.throwException(new IOException());
+            return 0;
+        });
+        receiveAndConsume(16384);
+        // Both windows got the bytes back.
+        assertEquals(0, controller.unconsumedBytes(connection.connectionStream()));
+        assertEquals(0, controller.unconsumedBytes(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningDoesNotReadRttOfInactiveChannel() throws Http2Exception {
+        when(channel.isActive()).thenReturn(false);
+        autoTune(1024 * 1024);
+        receiveAndConsume(16384);
+        assertEquals(0, rttReads);
+    }
+
+    @Test
+    public void autoTuningReachesTheLinkRate() throws Http2Exception {
+        MockTicker ticker = autoTune(16 * 1024 * 1024);
+        // 20 Mbit/s and 40 ms: the bandwidth-delay product of 100000 bytes is larger than the default windows.
+        long received = simulateUpload(ticker, 2500, 40, 3);
+        assertTrue(received >= 2500 * 1000 * 95 / 100, "received: " + received);
+        assertTrue(controller.initialWindowSize(stream(STREAM_ID)) <= 4 * 2500 * 40,
+                "window: " + controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void autoTuningLeavesWindowsLargerThanNeeded() throws Http2Exception {
+        MockTicker ticker = autoTune(64 * 1024 * 1024);
+        // Like Http2FrameCodec with 1 MiB windows, far larger than the bandwidth-delay product of 100000 bytes.
+        controller.initialWindowSize(1024 * 1024);
+        controller.incrementWindowSize(connection.connectionStream(), 2 * 1024 * 1024 - DEFAULT_WINDOW_SIZE);
+        simulateUpload(ticker, 2500, 40, 10);
+        assertEquals(1024 * 1024, controller.initialWindowSize(stream(STREAM_ID)));
+        assertEquals(2 * 1024 * 1024, controller.initialWindowSize(connection.connectionStream()));
+    }
+
+    @Test
+    public void autoTuningThroughFrameCodecAndMultiplexHandler() {
+        List<Channel> rttChannels = new ArrayList<>();
+        Http2FrameCodec codec = Http2FrameCodecBuilder.forServer()
+                .autoTuneFlowControlWindow(1024 * 1024, ch -> {
+                    rttChannels.add(ch);
+                    return 40_000;
+                })
+                .build();
+        EmbeddedChannel serverChannel = new EmbeddedChannel();
+        serverChannel.freezeTime();
+        serverChannel.pipeline().addLast(codec, new Http2MultiplexHandler(new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                ReferenceCountUtil.release(msg);
+            }
+        }));
+        Http2FrameInboundWriter peer = new Http2FrameInboundWriter(serverChannel);
+        try {
+            serverChannel.writeInbound(Http2CodecUtil.connectionPrefaceBuf());
+            peer.writeInboundSettings(new Http2Settings());
+            peer.writeInboundHeaders(3, new DefaultHttp2Headers().method("POST").path("/").scheme("https"), 0, false);
+            writeData(peer, 2);
+            serverChannel.advanceTimeBy(40, MILLISECONDS);
+            // 32768 bytes consumed per round trip, announced by the WINDOW_UPDATEs after the fourth frame.
+            writeData(peer, 3);
+            Http2Connection codecConnection = codec.connection();
+            Http2LocalFlowController flowController = codecConnection.local().flowController();
+            assertEquals(131072, flowController.initialWindowSize(codecConnection.stream(3)));
+            assertEquals(262144, flowController.initialWindowSize(codecConnection.connectionStream()));
+            assertEquals(singletonList(serverChannel), rttChannels);
+        } finally {
+            serverChannel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void autoTuningRequiresDefaultLocalFlowController() {
+        DefaultHttp2Connection h2Connection = new DefaultHttp2Connection(true);
+        h2Connection.local().flowController(mock(Http2LocalFlowController.class));
+        assertThrows(IllegalArgumentException.class, () -> new Http2ConnectionHandlerBuilder()
+                .connection(h2Connection)
+                .frameListener(new Http2FrameAdapter())
+                .autoTuneFlowControlWindow(1024 * 1024, ch -> 0)
+                .build());
+    }
+
+    @Test
+    public void autoTuningCannotBeCombinedWithCodec() {
+        assertThrows(IllegalStateException.class, () -> new Http2ConnectionHandlerBuilder()
+                .autoTuneFlowControlWindow(1024 * 1024, ch -> 0)
+                .codec(mock(Http2ConnectionDecoder.class), mock(Http2ConnectionEncoder.class)));
+    }
+
+    @Test
+    public void autoTuningRequiresAtLeastTheDefaultWindowSize() {
+        assertThrows(IllegalArgumentException.class, () -> new Http2ConnectionHandlerBuilder()
+                .autoTuneFlowControlWindow(DEFAULT_WINDOW_SIZE - 1, ch -> 0));
+    }
+
+    private MockTicker growTo131072() throws Http2Exception {
+        MockTicker ticker = autoTune(1024 * 1024);
+        consumeForTwoRoundTrips(ticker);
+        assertEquals(131072, controller.initialWindowSize(stream(STREAM_ID)));
+        assertEquals(262144, controller.initialWindowSize(connection.connectionStream()));
+        return ticker;
+    }
+
+    private void consumeForTwoRoundTrips(MockTicker ticker) throws Http2Exception {
+        // The first consumption reads the RTT (40 ms) and starts the first sample.
+        receiveAndConsume(16384);
+        ticker.advance(20, MILLISECONDS);
+        // Sends WINDOW_UPDATEs for the configured windows.
+        receiveAndConsume(16384);
+        ticker.advance(20, MILLISECONDS);
+        // 32768 bytes per round trip...
+        receiveAndConsume(16384);
+        // ...announced by the next WINDOW_UPDATEs.
+        receiveAndConsume(16384);
+    }
+
+    private MockTicker autoTune(int maxWindowSize) {
+        MockTicker ticker = Ticker.newMockTicker();
+        when(executor.ticker()).thenReturn(ticker);
+        controller.autoTuneWindowSize(maxWindowSize, ch -> {
+            rttReads++;
+            return rttMicros;
+        });
+        return ticker;
+    }
+
+    private void receiveAndConsume(int bytes) throws Http2Exception {
+        receiveFlowControlledFrame(STREAM_ID, bytes, 0, false);
+        consumeBytes(STREAM_ID, bytes);
+    }
+
+    /**
+     * Simulates a link on which the peer uploads on {@link #STREAM_ID} as fast as the link and its windows allow, and
+     * the application consumes every byte when it arrives. Returns the bytes received in the last second.
+     */
+    private long simulateUpload(MockTicker ticker, int bytesPerMilli, int rttMillis, int seconds)
+            throws Http2Exception {
+        long delayNanos = MILLISECONDS.toNanos(rttMillis / 2);
+        // The peer's view of the connection and stream windows, which WINDOW_UPDATEs reach half a round trip later.
+        long[] peerWindows = {window(CONNECTION_STREAM_ID), window(STREAM_ID)};
+        Queue<long[]> windowUpdates = new ArrayDeque<>();
+        doAnswer(invocation -> {
+            windowUpdates.add(new long[] {ticker.nanoTime() + delayNanos, invocation.<Integer>getArgument(1),
+                    invocation.<Integer>getArgument(2)});
+            return promise;
+        }).when(frameWriter).writeWindowUpdate(eq(ctx), anyInt(), anyInt(), any(ChannelPromise.class));
+        Queue<long[]> inFlight = new ArrayDeque<>();
+        long received = 0;
+        for (int millis = 0; millis < seconds * 1000; millis++) {
+            long now = ticker.nanoTime();
+            while (!windowUpdates.isEmpty() && windowUpdates.peek()[0] <= now) {
+                long[] update = windowUpdates.poll();
+                peerWindows[update[1] == CONNECTION_STREAM_ID ? 0 : 1] += update[2];
+            }
+            long bytes = Math.min(bytesPerMilli, Math.min(peerWindows[0], peerWindows[1]));
+            if (bytes > 0) {
+                peerWindows[0] -= bytes;
+                peerWindows[1] -= bytes;
+                inFlight.add(new long[] {now + delayNanos, bytes});
+            }
+            while (!inFlight.isEmpty() && inFlight.peek()[0] <= now) {
+                int arrived = (int) inFlight.poll()[1];
+                receiveAndConsume(arrived);
+                if (millis >= (seconds - 1) * 1000) {
+                    received += arrived;
+                }
+            }
+            ticker.advance(1, MILLISECONDS);
+        }
+        return received;
+    }
+
+    private static void writeData(Http2FrameInboundWriter peer, int frames) {
+        for (int i = 0; i < frames; i++) {
+            peer.writeInboundData(3, Unpooled.wrappedBuffer(new byte[16384]), 0, false);
+        }
     }
 
     private void testRatio(float ratio, int newDefaultWindowSize, int newStreamId, boolean setStreamRatio)
