@@ -46,6 +46,7 @@ import io.netty.util.ReferenceCounted;
 import io.netty.util.concurrent.CompletionHandler;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.concurrent.PromiseNotifier;
+import io.netty.util.concurrent.ScheduledFuture;
 import io.netty.util.internal.CleanableDirectBuffer;
 import io.netty.util.internal.StringUtil;
 import io.netty.util.internal.logging.InternalLogger;
@@ -60,6 +61,7 @@ import java.nio.channels.ConnectionPendingException;
 import java.nio.channels.UnresolvedAddressException;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static io.netty.channel.unix.Errors.ERRNO_EINPROGRESS_NEGATIVE;
 import static io.netty.channel.unix.Errors.ERROR_EALREADY_NEGATIVE;
@@ -123,6 +125,14 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
      * The future of the current connection attempt.  If not null, subsequent connection attempts will fail.
      */
     private Promise<Void> connectPromise;
+
+    // How long to wait before the poll that watches for a reset is armed again, if the kernel completed it directly
+    // because of a state it reports for as long as it lasts. Only used if multishot polls can't be used, as a
+    // multishot poll is edge-triggered and so does not complete over and over again.
+    private static final long RESET_WATCH_RETRY_MILLIS = 5000;
+    private ScheduledFuture<?> resetWatchRetryFuture;
+    // true if the poll in the POLLRDHUP slot is the one that watches for a reset (and not the one for the FIN).
+    private boolean watchingForReset;
     private SocketAddress requestedRemoteAddress;
     private CleanableDirectBuffer cleanable;
     private ByteBuffer remoteAddressMemory;
@@ -309,6 +319,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
 
     @Override
     protected void doClose(Promise<Void> promise) {
+        cancelResetWatchRetry();
         if (registration != null) {
             if (delayedClose == null) {
                 // We have a write operation pending that should be completed asap.
@@ -689,6 +700,12 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         } else if ((ioState & POLL_OUT_SCHEDULED) != 0 && data == POLL_OUT_DATA) {
             pollOut(res);
         } else if ((ioState & POLL_RDHUP_SCHEDULED) != 0 && data == POLL_RDHUP_DATA) {
+            if (res > 0 && watchingForReset && (res & (Native.POLLOUT | Native.POLLIN | Native.POLLRDHUP)) == 0) {
+                // The poll that watches for a reset is armed without any events, so it only reports the events poll
+                // always reports (POLLERR and POLLHUP).
+                pollResetWatch(res, flags);
+                return;
+            }
             pollRdHup(res);
             return;
         } else {
@@ -767,8 +784,95 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
 
         if (allDataRead && !inputClosedSeenErrorOnRead) {
             inputClosedSeenErrorOnRead = true;
+            // Nothing reads from the socket anymore, so make sure we still notice if the connection is reset.
+            watchForReset();
             pipeline().fireChannelShutdown(ChannelShutdownType.newInbound());
         }
+    }
+
+    /**
+     * Once the input of a half-closed {@link Channel} was shut down no read is scheduled anymore, and the
+     * {@code POLLRDHUP} poll was consumed by the FIN. Nothing would notice that the connection is reset after
+     * this, which would leak the {@link Channel} and its fd. Arm a poll that only reports the events poll always
+     * reports ({@code POLLERR} and {@code POLLHUP}) to be able to close the {@link Channel} in this case.
+     * <p>
+     * A multishot poll is used if possible, so it stays armed. Otherwise the poll is armed again after a delay if
+     * the kernel ended it.
+     * <p>
+     * The slot of the {@code POLLRDHUP} poll is re-used, so it is cancelled when the {@link Channel} is closed.
+     */
+    private void watchForReset() {
+        if (inputClosedSeenErrorOnRead && (ioState & POLL_RDHUP_SCHEDULED) == 0 && fd().isOpen() &&
+                registration != null && registration.isValid() &&
+                socket.isInputShutdown() && isAllowHalfClosure()) {
+            long id = schedulePollAdd(POLL_RDHUP_SCHEDULED, 0, IoUring.isPollAddMultishotEnabled(),
+                    POLL_RDHUP_DATA);
+            if (id != 0) {
+                pollRdhupId = id;
+                watchingForReset = true;
+            }
+        }
+    }
+
+    private void scheduleResetWatchRetry() {
+        if (resetWatchRetryFuture != null || delayedClose != null) {
+            return;
+        }
+        resetWatchRetryFuture = executor().schedule(() -> {
+            resetWatchRetryFuture = null;
+            watchForReset();
+        }, RESET_WATCH_RETRY_MILLIS, TimeUnit.MILLISECONDS);
+    }
+
+    private void cancelResetWatchRetry() {
+        ScheduledFuture<?> future = resetWatchRetryFuture;
+        if (future != null) {
+            resetWatchRetryFuture = null;
+            future.cancel(false);
+        }
+    }
+
+    /**
+     * Called once the poll that watches for a reset completed.
+     */
+    private void pollResetWatch(int res, int flags) {
+        // The poll that watches for a reset can be a multishot poll, it stays armed as long as the kernel says
+        // there will be more completions.
+        final boolean armed = (flags & Native.IORING_CQE_F_MORE) != 0;
+        if (!armed) {
+            ioState &= ~POLL_RDHUP_SCHEDULED;
+            pollRdhupId = 0;
+            watchingForReset = false;
+        }
+        if ((res & Native.POLLERR) != 0) {
+            // The connection was reset after the half-closure, nothing else would ever notice. Close the
+            // Channel to not leak it.
+            close(CompletionHandler.ignore());
+        } else if (!armed && (res & Native.POLLHUP) == 0) {
+            // The poll is gone and it was not because the connection is shut down in both directions. Arming it
+            // again right now may complete it directly again, so wait a bit.
+            scheduleResetWatchRetry();
+        }
+        // Otherwise it was a POLLHUP, which means that both directions are shut down, or the poll is still
+        // armed and will report the reset once it happens.
+    }
+
+    /**
+     * Called when reading failed with an {@link java.io.IOException}, for example because the connection was reset
+     * or timed out. The connection is broken at this point, so half-closing the {@link Channel} would only leave
+     * the {@link Channel} and its fd open without anything left that would ever notice it (the error is consumed
+     * by the failed read). Close it instead.
+     */
+    final void closeAfterReadFailure() {
+        if (!inputClosedSeenErrorOnRead && isAllowHalfClosure()) {
+            inputClosedSeenErrorOnRead = true;
+            // Keep notifying the user about the input being shut down, as it was done before.
+            pipeline().fireChannelShutdown(ChannelShutdownType.newInbound());
+        } else {
+            // Handle this same way as if we did read all data so we don't schedule another read.
+            inputClosedSeenErrorOnRead = true;
+        }
+        close(CompletionHandler.ignore());
     }
 
     final void schedulePollIn() {
@@ -878,9 +982,24 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
     private void pollRdHup(int res) {
         ioState &= ~POLL_RDHUP_SCHEDULED;
         pollRdhupId = 0;
+        final boolean wasWatchingForReset = watchingForReset;
+        watchingForReset = false;
         // Only a positive result is a mask of events. This is the same check as for a POLLRDHUP that another poll
         // reported, and it skips -ECANCELED and any other error.
         if (res <= 0) {
+            return;
+        }
+        if (inputClosedSeenErrorOnRead && socket.isInputShutdown()) {
+            // We are half-closed and nothing reads from the socket anymore.
+            if ((res & Native.POLLERR) != 0) {
+                // The connection was reset after the half-closure, nothing else would ever notice. Close the
+                // Channel to not leak it.
+                close(CompletionHandler.ignore());
+            } else if ((res & Native.POLLHUP) == 0 && !wasWatchingForReset) {
+                // This was the POLLRDHUP poll that fired for the FIN, but the FIN was handled already. Arm the poll
+                // that watches for a reset.
+                watchForReset();
+            }
             return;
         }
         handleRdHup();

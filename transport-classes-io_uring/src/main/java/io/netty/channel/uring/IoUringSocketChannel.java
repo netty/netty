@@ -806,7 +806,10 @@ public final class IoUringSocketChannel extends AbstractIoUringChannel implement
         allocHandle.readComplete();
         pipeline.fireChannelReadComplete();
         pipeline.fireExceptionCaught(cause);
-        if (allDataRead || cause instanceof IOException) {
+        if (cause instanceof IOException) {
+            // The connection is broken (for example reset), so there is nothing to half-close.
+            closeAfterReadFailure();
+        } else if (allDataRead) {
             shutdownInput(true);
         }
     }

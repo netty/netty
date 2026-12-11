@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
 
+import java.net.Socket;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -922,6 +923,114 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             }
             if (clientChannel != null) {
                 clientChannel.close().sync();
+            }
+        }
+    }
+
+    @Test
+    public void testResetAfterHalfClosureClosesChannel(TestInfo testInfo) throws Throwable {
+        run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
+            @Override
+            public void run(ServerBootstrap serverBootstrap, Bootstrap bootstrap) throws Throwable {
+                // It is the server side that needs to detect the reset, the client only sends the FIN and the RST.
+                if (serverBootstrap.config().childGroup().isIoType(NioIoHandler.class)) {
+                    // The JDK reports EOF (and never an error) when reading after shutdownInput(), so a reset
+                    // can not be detected once the input is shut down.
+                    logger.debug("Ignoring test for incompatible NioHandler");
+                    return;
+                }
+                // FIN, then the RST once the server side is half-closed.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, true, false);
+                // FIN and RST both arrive before the accepted Channel is polled for the first time.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, true, true);
+                // Only a RST, the failed read must not leave the Channel half-closed.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, false, false);
+            }
+        });
+    }
+
+    /**
+     * A peer that sends a FIN followed by a RST, or just a RST, must not be able to leave the server side
+     * {@link Channel} open forever when the application does nothing on input shutdown.
+     *
+     * @param sendFin              {@code true} if the remote peer should send a FIN before the RST.
+     * @param resetBeforeFirstPoll {@code true} if the FIN and the RST should both arrive before the event loop
+     *                             polls the accepted {@link Channel} for the first time.
+     */
+    private void testResetAfterHalfClosureClosesChannel(ServerBootstrap sb, boolean sendFin,
+                                                        final boolean resetBeforeFirstPoll) throws Throwable {
+        final CountDownLatch serverActive = new CountDownLatch(1);
+        final CountDownLatch resetSent = new CountDownLatch(1);
+        final CountDownLatch inputShutdownReadComplete = new CountDownLatch(1);
+        final CountDownLatch serverInactive = new CountDownLatch(1);
+        Channel serverChannel = null;
+        try {
+            sb.childOption(ChannelOption.ALLOW_HALF_CLOSURE, true)
+              .childOption(ChannelOption.AUTO_READ, true);
+
+            sb.childHandler(new ChannelInitializer<Channel>() {
+                @Override
+                protected void initChannel(Channel ch) {
+                    // Intentionally do nothing on input shutdown, the Channel must still be closed by the
+                    // transport once the connection is reset.
+                    ch.pipeline().addLast(new ChannelInboundHandler() {
+                        @Override
+                        public void channelActive(ChannelHandlerContext ctx) throws Exception {
+                            serverActive.countDown();
+                            if (resetBeforeFirstPoll) {
+                                // Block the event loop until the remote peer sent the FIN and the RST.
+                                resetSent.await(5, TimeUnit.SECONDS);
+                            }
+                        }
+
+                        @Override
+                        public void channelShutdown(ChannelHandlerContext ctx, ChannelShutdownType type) {
+                            if (type.direction() == ChannelShutdownDirection.Inbound) {
+                                inputShutdownReadComplete.countDown();
+                            }
+                        }
+
+                        @Override
+                        public void channelInactive(ChannelHandlerContext ctx) {
+                            serverInactive.countDown();
+                        }
+
+                        @Override
+                        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                            // Ignore, we only care about the Channel being closed.
+                        }
+                    });
+                }
+            });
+
+            serverChannel = sb.bind().get();
+            // Use a JDK Socket as a client Channel may share the event loop that is blocked.
+            try (Socket socket = new Socket()) {
+                socket.connect(serverChannel.localAddress());
+                assertTrue(serverActive.await(5, TimeUnit.SECONDS));
+
+                if (sendFin) {
+                    socket.shutdownOutput();
+                    if (!resetBeforeFirstPoll) {
+                        // Wait until the server side is half closed.
+                        assertTrue(inputShutdownReadComplete.await(5, TimeUnit.SECONDS),
+                                "Timed out waiting for the server to see the half closure (server=" +
+                                        serverChannel.getClass() + ')');
+                    }
+                }
+
+                // Close with SO_LINGER=0 so that the close sends a RST instead of a FIN.
+                socket.setSoLinger(true, 0);
+            } finally {
+                resetSent.countDown();
+            }
+            assertTrue(serverInactive.await(5, TimeUnit.SECONDS),
+                    "The server side Channel was not closed after the connection was reset (server=" +
+                            serverChannel.getClass() + ", sendFin=" + sendFin +
+                            ", resetBeforeFirstPoll=" + resetBeforeFirstPoll + ')');
+        } finally {
+            if (serverChannel != null) {
+                serverChannel.close().sync();
             }
         }
     }

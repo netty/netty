@@ -116,6 +116,23 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
         }
     }
 
+    /**
+     * Returns the {@link EpollIoOps} that should be registered with epoll.
+     * <p>
+     * Once the input of a half-closed {@link Channel} was shut down there is nothing we are interested in anymore,
+     * which would lead to registering with an empty event mask and so to the fd being removed from epoll. We still need
+     * to be notified about {@code EPOLLERR}, which is always reported by epoll, to be able to detect that the
+     * connection was reset and close the {@link Channel}. Otherwise the {@link Channel} and its fd would be leaked
+     * if the remote peer sends a RST after the FIN. To not get woken up over and over again for an event that is
+     * level-triggered (like {@code EPOLLHUP}), use edge-triggered mode for this case.
+     */
+    private EpollIoOps opsToSubmit() {
+        if (ops.value() == EpollIoOps.NONE.value() && shouldBreakEpollInReady(config())) {
+            return EpollIoOps.EPOLLET;
+        }
+        return ops;
+    }
+
     protected void setFlag(int flag) throws IOException {
         if (ops.contains(flag)) {
             // we can save a syscall if the ops did not change
@@ -124,7 +141,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
         ops = ops.with(EpollIoOps.valueOf(flag));
         if (isRegistered()) {
             IoRegistration registration = registration();
-            registration.submit(ops);
+            registration.submit(opsToSubmit());
         } else {
             ops = ops.with(EpollIoOps.valueOf(flag));
         }
@@ -137,7 +154,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
             return;
         }
         ops = ops.without(EpollIoOps.valueOf(flag));
-        registration.submit(ops);
+        registration.submit(opsToSubmit());
     }
 
     protected final IoRegistration registration() {
@@ -553,6 +570,13 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
                 epollInReady();
             }
 
+            // If the input was already shut down (half-closed) epollInReady() will not try to read anymore and so would
+            // never notice that the connection was reset. Close the Channel in this case, otherwise we would leak it.
+            if ((ops & EpollIoOps.EPOLLERR.value) != 0 && isOpen() && shouldBreakEpollInReady(config())) {
+                AbstractEpollChannel.this.close(CompletionHandler.ignore());
+                return;
+            }
+
             // Check if EPOLLRDHUP was set, this will notify us for connection-reset in which case
             // we may close the channel directly or try to read more data depending on the state of the
             // Channel and als depending on the AbstractEpollChannel subtype.
@@ -634,6 +658,21 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
         }
     }
 
+    /**
+     * Called when reading failed with an {@link IOException}, for example because the connection was reset or
+     * timed out. The connection is broken at this point, so half-closing the {@link Channel} would only leave
+     * the {@link Channel} and its fd open without anything left that would ever notice it (the error is consumed
+     * by the failed read). Close it instead.
+     */
+    final void closeAfterReadFailure() {
+        if (!inputClosedSeenErrorOnRead && isAllowHalfClosure()) {
+            inputClosedSeenErrorOnRead = true;
+            // Keep notifying the user about the input being shut down, as it was done before.
+            pipeline().fireChannelShutdown(ChannelShutdownType.newInbound());
+        }
+        close(CompletionHandler.ignore());
+    }
+
     @Override
     protected EpollRecvByteAllocatorHandle newRecvBufAllocHandle() {
         return newEpollHandle((RecvByteBufAllocator.ExtendedHandle) super.newRecvBufAllocHandle());
@@ -669,7 +708,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
             }
             ops = ops.without(EpollIoOps.EPOLLIN);
             IoRegistration registration = registration();
-            registration.submit(ops);
+            registration.submit(opsToSubmit());
         } catch (UncheckedIOException e) {
             // When this happens there is something completely wrong with either the filedescriptor or epoll,
             // so fire the exception through the pipeline and close the Channel.
@@ -800,7 +839,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
 
     final void submitCurrentOps() {
         IoRegistration registration = registration();
-        registration.submit(ops);
+        registration.submit(opsToSubmit());
     }
 
     @Override
