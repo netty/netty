@@ -290,6 +290,7 @@ public abstract class AbstractChannel extends DefaultAttributeMap implements Cha
 
         private volatile ChannelOutboundBuffer outboundBuffer = new ChannelOutboundBuffer(AbstractChannel.this);
         private RecvByteBufAllocator.Handle recvHandle;
+        private RecvByteBufAllocator recvHandleAllocator;
         private boolean inFlush0;
         /** true if the channel has never been registered, false otherwise */
         private boolean neverRegistered = true;
@@ -300,8 +301,14 @@ public abstract class AbstractChannel extends DefaultAttributeMap implements Cha
 
         @Override
         public RecvByteBufAllocator.Handle recvBufAllocHandle() {
-            if (recvHandle == null) {
-                recvHandle = config().getRecvByteBufAllocator().newHandle();
+            RecvByteBufAllocator allocator = config().getRecvByteBufAllocator();
+            // Create a new Handle if the RecvByteBufAllocator was changed since the last one was created.
+            if (recvHandleAllocator != allocator) {
+                recvHandle = allocator.newHandle();
+                // The handle can be created in the middle of a read loop, and allocating from a handle that was
+                // never reset can give a zero-sized buffer.
+                recvHandle.reset(config());
+                recvHandleAllocator = allocator;
             }
             return recvHandle;
         }

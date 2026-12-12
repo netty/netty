@@ -645,6 +645,7 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
                 new VoidChannelPromise(AbstractHttp2StreamChannel.this, false);
         @SuppressWarnings("deprecation")
         private RecvByteBufAllocator.Handle recvHandle;
+        private RecvByteBufAllocator recvHandleAllocator;
         private boolean writeDoneAndNoFlush;
         private boolean closeInitiated;
         private boolean readEOS;
@@ -663,9 +664,12 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
 
         @Override
         public RecvByteBufAllocator.Handle recvBufAllocHandle() {
-            if (recvHandle == null) {
-                recvHandle = config().getRecvByteBufAllocator().newHandle();
+            RecvByteBufAllocator allocator = config().getRecvByteBufAllocator();
+            // Create a new Handle if the RecvByteBufAllocator was changed since the last one was created.
+            if (recvHandleAllocator != allocator) {
+                recvHandle = allocator.newHandle();
                 recvHandle.reset(config());
+                recvHandleAllocator = allocator;
             }
             return recvHandle;
         }

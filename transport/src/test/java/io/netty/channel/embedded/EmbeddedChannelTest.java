@@ -31,6 +31,9 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.DefaultMaxBytesRecvByteBufAllocator;
+import io.netty.channel.FixedRecvByteBufAllocator;
+import io.netty.channel.RecvByteBufAllocator;
 import io.netty.util.IllegalReferenceCountException;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.ReferenceCounted;
@@ -90,6 +93,25 @@ public class EmbeddedChannelTest {
         EmbeddedChannel channel = new EmbeddedChannel(true, false);
         assertTrue(channel.isRegistered());
         assertThrows(IllegalStateException.class, () -> channel.register());
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void testRecvBufAllocHandleFollowsRecvByteBufAllocatorChange() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        channel.config().setRecvByteBufAllocator(new FixedRecvByteBufAllocator(2048));
+        RecvByteBufAllocator.Handle handle = channel.unsafe().recvBufAllocHandle();
+        assertEquals(2048, handle.guess());
+        assertSame(handle, channel.unsafe().recvBufAllocHandle());
+
+        channel.config().setRecvByteBufAllocator(new FixedRecvByteBufAllocator(64));
+        RecvByteBufAllocator.Handle newHandle = channel.unsafe().recvBufAllocHandle();
+        assertEquals(64, newHandle.guess());
+        assertSame(newHandle, channel.unsafe().recvBufAllocHandle());
+
+        // A handle created in the middle of a read loop must be usable without a reset() from the loop.
+        channel.config().setRecvByteBufAllocator(new DefaultMaxBytesRecvByteBufAllocator());
+        assertTrue(channel.unsafe().recvBufAllocHandle().guess() > 0);
         assertFalse(channel.finish());
     }
 
