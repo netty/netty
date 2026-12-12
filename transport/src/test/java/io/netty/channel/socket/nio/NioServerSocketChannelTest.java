@@ -129,7 +129,7 @@ public class NioServerSocketChannelTest extends AbstractNioChannelTest<NioServer
             for (Socket client : clients) {
                 client.close();
             }
-            group.shutdownGracefully();
+            group.shutdownGracefully().sync();
         }
     }
 
