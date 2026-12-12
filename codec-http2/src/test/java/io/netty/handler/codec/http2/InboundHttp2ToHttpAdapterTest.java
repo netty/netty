@@ -248,8 +248,7 @@ public class InboundHttp2ToHttpAdapterTest {
                 .add(new AsciiString("çã".getBytes(CharsetUtil.UTF_8)),
                         new AsciiString("Ãã".getBytes(CharsetUtil.UTF_8)));
         final Http2Headers validHeaders = new DefaultHttp2Headers()
-                .method(new AsciiString("GET"))
-                .path(new AsciiString("/some/path/resource2"));
+                .method("GET").scheme("https").authority("example.org").path("/valid");
         runInChannel(clientChannel, new Http2Runnable() {
             @Override
             public void run() throws Http2Exception {
@@ -264,7 +263,7 @@ public class InboundHttp2ToHttpAdapterTest {
         capturedRequests = requestCaptor.getAllValues();
         assertEquals(5, capturedRequests.get(0).headers().getInt(
                 HttpConversionUtil.ExtensionHeaderNames.STREAM_ID.text()).intValue());
-        assertEquals("/some/path/resource2", ((FullHttpRequest) capturedRequests.get(0)).uri());
+        assertEquals("/valid", ((FullHttpRequest) capturedRequests.get(0)).uri());
         awaitResponses();
         assertTrue(isStreamError(clientException));
         assertEquals(3, Http2Exception.streamId(clientException));

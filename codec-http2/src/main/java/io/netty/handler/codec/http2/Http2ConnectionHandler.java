@@ -827,8 +827,8 @@ public class Http2ConnectionHandler extends ByteToMessageDecoder implements Http
         promise = promise.unvoid();
         final Http2Stream stream = connection().stream(streamId);
         if (stream == null) {
-            if (connection().local().isValidStreamId(streamId) &&
-                    !connection().local().mayHaveCreatedStream(streamId)) {
+            final Http2Connection.Endpoint<?> local = connection().local();
+            if (local.isValidStreamId(streamId) && !local.mayHaveCreatedStream(streamId)) {
                 return promise.setSuccess();
             }
             return resetUnknownStream(ctx, streamId, errorCode, promise);
@@ -839,7 +839,6 @@ public class Http2ConnectionHandler extends ByteToMessageDecoder implements Http
 
     private ChannelFuture resetStream(final ChannelHandlerContext ctx, final Http2Stream stream,
                                       long errorCode, ChannelPromise promise) {
-        promise = promise.unvoid();
         if (stream.isResetSent()) {
             // Don't write a RST_STREAM frame if we have already written one.
             return promise.setSuccess();

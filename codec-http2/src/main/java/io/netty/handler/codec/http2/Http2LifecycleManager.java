@@ -51,18 +51,15 @@ public interface Http2LifecycleManager {
     void closeStream(Http2Stream stream, ChannelFuture future);
 
     /**
-     * Ensure the stream identified by {@code streamId} is reset. If our local state does not indicate the stream has
-     * been reset yet then a {@code RST_STREAM} will be sent to the peer. If our local state indicates the stream
-     * has already been reset then the return status will indicate success without sending anything to the peer.
-     * The same applies to unknown locally initiated streams for which the local endpoint has no creation history.
+     * Reset the stream identified by {@code streamId}. For a known stream, no {@code RST_STREAM} is sent if it
+     * is idle, already marked as reset, or locally created without having sent {@code HEADERS} or
+     * {@code PUSH_PROMISE}. For an unknown stream, the frame is suppressed only for valid local IDs greater
+     * than the local endpoint's {@link Http2Connection.Endpoint#lastStreamCreated()}.
      * @param ctx The context used for communication and buffer allocation if necessary.
      * @param streamId The identifier of the stream to reset.
      * @param errorCode Justification as to why this stream is being reset. See {@link Http2Error}.
      * @param promise Used to indicate the return status of this operation.
-     * @return Will be considered successful when the connection and stream state has been updated, and a
-     * {@code RST_STREAM} frame has been sent to the peer. If the stream state has already been updated and a
-     * {@code RST_STREAM} frame has been sent, or no frame is needed, then the return status may indicate success
-     * immediately.
+     * @return A future that succeeds when the reset is written or immediately if no frame is required.
      */
     ChannelFuture resetStream(ChannelHandlerContext ctx, int streamId, long errorCode,
             ChannelPromise promise);

@@ -63,6 +63,7 @@ import static io.netty.handler.codec.http2.Http2TestUtil.anyChannelPromise;
 import static io.netty.handler.codec.http2.Http2TestUtil.anyHttp2Settings;
 import static io.netty.handler.codec.http2.Http2TestUtil.assertEqualsAndRelease;
 import static io.netty.handler.codec.http2.Http2TestUtil.bb;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -314,6 +315,17 @@ public class Http2FrameCodecTest {
         verify(frameWriter).writeRstStream(eqFrameCodecCtx(), eq(3), eq(314L), anyChannelPromise());
         assertEquals(State.CLOSED, stream.state());
         assertTrue(channel.isActive());
+    }
+
+    @Test
+    public void rejectedStreamCreationResetsPeerStream() {
+        frameCodec.connection().remote().maxActiveStreams(0);
+        frameInboundWriter.writeInboundHeaders(3, request, 0, true);
+
+        verify(frameWriter).writeRstStream(eqFrameCodecCtx(), eq(3), eq(Http2Error.REFUSED_STREAM.code()),
+                anyChannelPromise());
+        assertThat(frameCodec.connection().stream(3)).isNull();
+        assertThat(channel.isActive()).isTrue();
     }
 
     @Test
