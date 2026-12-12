@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -59,5 +60,50 @@ public class OpenSslCredentialBuilderTest {
 
         assertNotNull(credential);
         credential.release();
+    }
+
+    // A CertificatePropertyList holding a single trust_anchor_id property for the relative OID 32473.1
+    private static final byte[] CERTIFICATE_PROPERTIES = {
+            0x00, 0x08, 0x00, 0x00, 0x00, 0x04, (byte) 0x81, (byte) 0xFD, 0x59, 0x01
+    };
+
+    @Test
+    public void testBuildWithCertificateProperties() throws Exception {
+        OpenSslCredential credential = OpenSslCredentialBuilder
+                .forX509(cert.getKeyPair().getPrivate(), cert.getCertificate())
+                .certificateProperties(CERTIFICATE_PROPERTIES)
+                .mustMatchIssuer(true)
+                .build();
+
+        assertNotNull(credential);
+        credential.release();
+    }
+
+    @Test
+    public void testEmptyCertificatePropertiesRejected() throws Exception {
+        OpenSslCredentialBuilder builder = OpenSslCredentialBuilder
+                .forX509(cert.getKeyPair().getPrivate(), cert.getCertificate());
+
+        assertThrows(IllegalArgumentException.class, () -> builder.certificateProperties(new byte[0]));
+    }
+
+    @Test
+    public void testMalformedCertificatePropertiesRejected() throws Exception {
+        OpenSslCredentialBuilder builder = OpenSslCredentialBuilder
+                .forX509(cert.getKeyPair().getPrivate(), cert.getCertificate())
+                // the length prefix claims four bytes but only one follows
+                .certificateProperties(new byte[] { 0x00, 0x04, 0x00 });
+
+        assertThrows(IllegalStateException.class, () -> builder.build());
+    }
+
+    @Test
+    public void testCertificatePropertiesAndTrustAnchorIdRejected() throws Exception {
+        OpenSslCredentialBuilder builder = OpenSslCredentialBuilder
+                .forX509(cert.getKeyPair().getPrivate(), cert.getCertificate())
+                .certificateProperties(CERTIFICATE_PROPERTIES)
+                .trustAnchorId(new byte[] { (byte) 0x81, (byte) 0xFD, 0x59, 0x01 });
+
+        assertThrows(IllegalStateException.class, () -> builder.build());
     }
 }
