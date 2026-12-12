@@ -845,17 +845,21 @@ public class Http2ConnectionHandler extends ByteToMessageDecoder implements Http
     @Override
     public ChannelFuture resetStream(final ChannelHandlerContext ctx, int streamId, long errorCode,
                                      ChannelPromise promise) {
+        promise = promise.unvoid();
         final Http2Stream stream = connection().stream(streamId);
         if (stream == null) {
-            return resetUnknownStream(ctx, streamId, errorCode, promise.unvoid());
+            final Http2Connection.Endpoint<?> local = connection().local();
+            if (local.isValidStreamId(streamId) && !local.mayHaveCreatedStream(streamId)) {
+                return promise.setSuccess();
+            }
+            return resetUnknownStream(ctx, streamId, errorCode, promise);
         }
 
-       return resetStream(ctx, stream, errorCode, promise);
+        return resetStream(ctx, stream, errorCode, promise);
     }
 
     private ChannelFuture resetStream(final ChannelHandlerContext ctx, final Http2Stream stream,
                                       long errorCode, ChannelPromise promise) {
-        promise = promise.unvoid();
         if (stream.isResetSent()) {
             // Don't write a RST_STREAM frame if we have already written one.
             return promise.setSuccess();
