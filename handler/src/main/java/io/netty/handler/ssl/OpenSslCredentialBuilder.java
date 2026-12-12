@@ -24,6 +24,7 @@ import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 
 import static io.netty.handler.ssl.OpenSslCredential.CredentialType;
+import static io.netty.util.internal.ObjectUtil.checkNonEmpty;
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
 
 /**
@@ -55,6 +56,7 @@ public final class OpenSslCredentialBuilder {
     private OpenSslPrivateKey openSslPrivateKey;
     private X509Certificate[] certificateChain;
     private byte[] trustAnchorId;
+    private byte[] certificateProperties;
     private boolean mustMatchIssuer;
 
     private OpenSslCredentialBuilder(PrivateKey privateKey, X509Certificate[] certificateChain) {
@@ -101,6 +103,31 @@ public final class OpenSslCredentialBuilder {
     }
 
     /**
+     * Sets the certificate properties for this credential, such as its trust anchor ID.
+     *
+     * <p>The properties must be an encoded {@code CertificatePropertyList} as defined in section 7 of
+     * <a href="https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/">draft-ietf-tls-trust-anchor-ids</a>,
+     * which is the binary form of the {@code CERTIFICATE PROPERTIES} PEM block that certificate authorities and ACME
+     * clients publish alongside a certification path. Passing it through unchanged lets properties such as
+     * {@code trust_anchor_id} and {@code trust_anchor_groups} be applied without extracting them first.
+     *
+     * <p>This does not enable issuer matching. A credential that carries a trust anchor ID is only offered to peers
+     * that request that anchor if {@link #mustMatchIssuer(boolean)} is also set to {@code true}; otherwise it is
+     * eligible for every peer. As with any credential, the certificate chain must be the path up to, but not
+     * including, the trust anchor.
+     *
+     * <p>If the properties already carry a trust anchor ID, {@link #trustAnchorId(byte[])} must not also be set.
+     *
+     * @param certificateProperties the encoded {@code CertificatePropertyList}
+     * @return this builder for chaining
+     * @see <a href="https://commondatastorage.googleapis.com/chromium-boringssl-docs/ssl.h.html">BoringSSL ssl.h</a>
+     */
+    public OpenSslCredentialBuilder certificateProperties(byte[] certificateProperties) {
+        this.certificateProperties = checkNonEmpty(certificateProperties, "certificateProperties").clone();
+        return this;
+    }
+
+    /**
      * Sets whether the issuer must match for this credential.
      *
      * @param mustMatchIssuer {@code true} if issuer must match
@@ -124,6 +151,12 @@ public final class OpenSslCredentialBuilder {
             throw new UnsupportedOperationException("SSL_CREDENTIAL API is not supported");
         }
 
+        if (trustAnchorId != null && certificateProperties != null) {
+            throw new IllegalStateException(
+                    "trustAnchorId and certificateProperties cannot both be set; put the trust anchor ID in the " +
+                            "certificate properties or set it separately");
+        }
+
         long credentialPtr = 0;
         long certChainPtr = 0;
         long privateKeyPtr = 0;
@@ -141,6 +174,10 @@ public final class OpenSslCredentialBuilder {
             SSLCredential.setCertChain(credentialPtr, certChainPtr);
 
             // Set optional properties
+            if (certificateProperties != null) {
+                SSLCredential.setCertificateProperties(credentialPtr, certificateProperties);
+            }
+
             if (trustAnchorId != null) {
                 SSLCredential.setTrustAnchorId(credentialPtr, trustAnchorId);
             }
