@@ -3,7 +3,7 @@ services:
     image: netty:ubi9
     build:
       args:
-        java_version: "25-zulu"
+        java_version: "25.0.5.1-zulu"
       context: .
       dockerfile: Dockerfile.ubi9
       cache_from:
