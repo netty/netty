@@ -1131,9 +1131,27 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         private void scheduleFirstRead() {
             // This is a new "read loop" so we need to reset the allocHandle.
             final ChannelConfig config = config();
+            // No read is outstanding here, so it is safe to pick up a changed RecvByteBufAllocator.
+            refreshRecvBufAllocHandle();
             final IoUringRecvByteAllocatorHandle allocHandle = recvBufAllocHandle();
             allocHandle.reset(config);
             scheduleRead(true);
+        }
+
+        /**
+         * Drop the cached {@link IoUringRecvByteAllocatorHandle} if the {@link RecvByteBufAllocator} was changed, so
+         * the next read uses a handle of the new allocator. Must not be called while a read is outstanding.
+         */
+        private void refreshRecvBufAllocHandle() {
+            IoUringRecvByteAllocatorHandle oldHandle = allocHandle;
+            if (oldHandle != null &&
+                    !oldHandle.delegatesTo((RecvByteBufAllocator.ExtendedHandle) super.recvBufAllocHandle())) {
+                allocHandle = null;
+                if (oldHandle.isRdHupReceived()) {
+                    // Keep draining the input until EOF.
+                    recvBufAllocHandle().rdHupReceived();
+                }
+            }
         }
 
         protected final void scheduleRead(boolean first) {
