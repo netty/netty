@@ -575,12 +575,15 @@ static void init_packet(JNIEnv* env, jobject packet, struct msghdr* msg, int len
     struct cmsghdr *cmsg = NULL;
     int gso_size = 0;
     for (cmsg = CMSG_FIRSTHDR(msg); cmsg != NULL; cmsg = CMSG_NXTHDR(msg, cmsg)) {
-       if (cmsg->cmsg_level == SOL_UDP && cmsg->cmsg_type == UDP_GRO) {
+       if (cmsg->cmsg_level == SOL_UDP && cmsg->cmsg_type == UDP_GRO &&
+           cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
            // The kernel reports the segment size as an int
            gso_size = *((int *) CMSG_DATA(cmsg));
        }
 #ifdef IP_RECVORIGDSTADDR
-       else if (cmsg->cmsg_level == SOL_IP && cmsg->cmsg_type == IP_RECVORIGDSTADDR) {
+       else if (cmsg->cmsg_level == SOL_IP && cmsg->cmsg_type == IP_RECVORIGDSTADDR &&
+                cmsg->cmsg_len >= CMSG_LEN(offsetof(struct sockaddr_in, sin_zero)) &&
+                ((struct sockaddr_in*) CMSG_DATA(cmsg))->sin_family == AF_INET) {
            init_packet_address(env, packet, (struct sockaddr_storage*) CMSG_DATA(cmsg), packetRecipientAddrFieldId, packetRecipientAddrLenFieldId, packetRecipientScopeIdFieldId, packetRecipientPortFieldId);
        }
 #endif // IP_RECVORIGDSTADDR
