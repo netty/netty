@@ -181,10 +181,14 @@ final class NativeDatagramPacketArray {
 
         private int segmentSize;
 
+        // The msg_flags of the received message.
+        private int flags;
+
         private void init(long memoryAddress, int count, int segmentSize, InetSocketAddress recipient) {
             this.memoryAddress = memoryAddress;
             this.count = count;
             this.segmentSize = segmentSize;
+            this.flags = 0;
 
             this.senderScopeId = 0;
             this.senderPort = -1;
@@ -212,14 +216,34 @@ final class NativeDatagramPacketArray {
             return senderPort >= 0;
         }
 
-        DatagramPacket newDatagramPacket(ByteBuf buffer, InetSocketAddress recipient) throws UnknownHostException {
+        /**
+         * Creates the {@link DatagramPacket} for the received data, or returns {@code null} if the received data must
+         * be dropped as it can not be split into the original datagrams when {@code UDP_GRO} is used.
+         */
+        DatagramPacket newDatagramPacket(ByteBuf buffer, InetSocketAddress recipient, boolean udpGro)
+                throws UnknownHostException {
+            int length = count;
+            if (udpGro && (flags & Native.MSG_CTRUNC) != 0) {
+                // The control data was truncated, so the UDP_GRO segment size might be missing. In this case we
+                // can not split the received data into the original datagrams, so drop it.
+                return null;
+            }
+            if (segmentSize > 0 && (flags & Native.MSG_TRUNC) != 0) {
+                // The buffer was too small for all the segments of the UDP_GRO batch, so the kernel truncated the
+                // data and discarded the rest of the batch. Only keep the segments that were received completely, as
+                // the last one is not complete.
+                length -= length % segmentSize;
+                if (length == 0) {
+                    return null;
+                }
+            }
             InetSocketAddress sender = newAddress(senderAddr, senderAddrLen, senderPort, senderScopeId, ipv4Bytes);
             if (recipientAddrLen != 0) {
                 recipient = newAddress(recipientAddr, recipientAddrLen, recipientPort, recipientScopeId, ipv4Bytes);
             }
 
             // Slice out the buffer with the correct length.
-            ByteBuf slice = buffer.retainedSlice(buffer.readerIndex(), count);
+            ByteBuf slice = buffer.retainedSlice(buffer.readerIndex(), length);
 
             // UDP_GRO
             if (segmentSize > 0) {
