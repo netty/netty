@@ -172,16 +172,16 @@ final class OpenSslKeyMaterialManager {
         if (algorithm.endsWith("withRSA")) {
             return TYPE_RSA;
         }
-        switch (algorithm) {
-            case "ML-DSA-44":
-                return TYPE_ML_DSA_44;
-            case "ML-DSA-65":
-                return TYPE_ML_DSA_65;
-            case "ML-DSA-87":
-                return TYPE_ML_DSA_87;
-            default:
-                return 0;
+        if ("ML-DSA-44".equals(algorithm)) {
+            return TYPE_ML_DSA_44;
         }
+        if ("ML-DSA-65".equals(algorithm)) {
+            return TYPE_ML_DSA_65;
+        }
+        if ("ML-DSA-87".equals(algorithm)) {
+            return TYPE_ML_DSA_87;
+        }
+        return 0;
     }
 
     /**
