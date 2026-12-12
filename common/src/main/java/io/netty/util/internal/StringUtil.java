@@ -68,12 +68,13 @@ public final class StringUtil {
      * (used for instance to parse the machine id) does not pay for the byte to string tables.
      * <p>
      * The table stores {@code value + 1}: a zero entry means "not a hex digit", so the zero-filled array needs no
-     * {@code Arrays.fill} pass over its 64 KiB, which is costly when run by the interpreter at startup.
+     * {@code Arrays.fill} pass, which is costly when run by the interpreter at startup.
+     * <p>
+     * Only the ASCII range is stored, to keep the table at 256 bytes. The {@code byte} overload masks the index,
+     * while the {@code char} overload masks the index and rejects characters outside the ASCII range.
      */
     private static final class Hex2B {
-        // the size of the table is such that the JVM is capable of save any bounds-check
-        // if a char type is used as an index.
-        static final byte[] TABLE = new byte[Character.MAX_VALUE + 1];
+        static final byte[] TABLE = new byte[256];
 
         static {
             TABLE['0'] = 1;
@@ -271,7 +272,11 @@ public final class StringUtil {
     public static int decodeHexNibble(final char c) {
         // Character.digit() is not used here, as it addresses a larger
         // set of characters (both ASCII and full-width latin letters).
-        return Hex2B.TABLE[c] - 1;
+        // Masking the index makes the table access provably in bounds, so the JIT can omit the
+        // array bounds check. Characters outside the ASCII range must still be rejected because
+        // their low byte may be a valid hex digit.
+        int value = Hex2B.TABLE[c & 0xFF] - 1;
+        return c <= 0xFF ? value : -1;
     }
 
     /**
