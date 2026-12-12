@@ -1004,7 +1004,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             while (nioBuffer.hasRemaining()) {
                 int localRes = streamSend(conn, streamId, nioBuffer, false);
                 if (localRes <= 0) {
-                    return res;
+                    // Nothing was sent yet: return the error as a write of a single buffer does.
+                    return res == 0 ? localRes : res;
                 }
                 res += localRes;
 
@@ -1014,6 +1015,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         int localRes = streamSend(conn, streamId, nioBuffers[lastIdx], fin);
         if (localRes > 0) {
             res += localRes;
+        } else if (res == 0) {
+            return localRes;
         }
         return res;
     }
@@ -1029,14 +1032,22 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
     private int streamSend0(QuicheQuicConnection conn, long streamId, ByteBuf buffer, boolean fin)
             throws ClosedChannelException {
-        return Quiche.quiche_conn_stream_send(connectionAddressChecked(conn), streamId,
-                Quiche.readerMemoryAddress(buffer), buffer.readableBytes(), fin);
+        return (int) streamSendResult(streamId, Quiche.quiche_conn_stream_send(connectionAddressChecked(conn),
+                streamId, Quiche.readerMemoryAddress(buffer), buffer.readableBytes(), fin, outErrorCodeAddress()));
     }
 
     private int streamSend(QuicheQuicConnection conn, long streamId, ByteBuffer buffer, boolean fin)
             throws ClosedChannelException {
-        return Quiche.quiche_conn_stream_send(connectionAddressChecked(conn), streamId,
-                Quiche.memoryAddressWithPosition(buffer), buffer.remaining(), fin);
+        return (int) streamSendResult(streamId, Quiche.quiche_conn_stream_send(connectionAddressChecked(conn),
+                streamId, Quiche.memoryAddressWithPosition(buffer), buffer.remaining(), fin, outErrorCodeAddress()));
+    }
+
+    private long outErrorCodeAddress() {
+        if (outErrorCodeBuffer == null) {
+            outErrorCodeBuffer = alloc().directBuffer(8);
+        }
+        outErrorCodeBuffer.setLongLE(0, -1L);
+        return Quiche.writerMemoryAddress(outErrorCodeBuffer);
     }
 
     StreamRecvResult streamRecv(long streamId, ByteBuf buffer) throws Exception {
@@ -1175,6 +1186,21 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         return Quiche.quiche_conn_stream_capacity(conn.address(), streamId);
     }
 
+    private long writableStreamCapacity(long connAddr, long streamId) {
+        return streamSendResult(streamId,
+                Quiche.quiche_conn_stream_writable_capacity(connAddr, streamId, outErrorCodeAddress()));
+    }
+
+    private long streamSendResult(long streamId, long res) {
+        if (res == Quiche.QUICHE_ERR_STREAM_STOPPED) {
+            QuicheQuicStreamChannel streamChannel = streams.get(streamId);
+            if (streamChannel != null) {
+                streamChannel.stopSendingErrorCode(outErrorCodeBuffer.getLongLE(0));
+            }
+        }
+        return res;
+    }
+
     private boolean handleWritableStreams(QuicheQuicConnection conn) {
         if (conn.isFreed()) {
             return false;
@@ -1195,13 +1221,19 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                         int writable = Quiche.quiche_stream_iter_next(
                                 writableIterator, writableStreams);
                         for (int i = 0; i < writable; i++) {
+                            if (conn.isFreed()) {
+                                return false;
+                            }
                             long streamId = writableStreams[i];
                             QuicheQuicStreamChannel streamChannel = streams.get(streamId);
                             if (streamChannel != null) {
-                                long capacity = Quiche.quiche_conn_stream_capacity(connAddr, streamId);
+                                long capacity = writableStreamCapacity(connAddr, streamId);
                                 if (streamChannel.writable(capacity)) {
                                     mayNeedWrite = true;
                                 }
+                            } else {
+                                // quiche collects a stopped stream only once the stop was reported.
+                                Quiche.quiche_conn_stream_capacity(connAddr, streamId);
                             }
                         }
                         if (writable > 0) {
@@ -2203,7 +2235,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     QuicheQuicChannel.this, streamId);
             QuicheQuicStreamChannel old = streams.put(streamId, streamChannel);
             assert old == null;
-            streamChannel.writable(streamCapacity(streamId));
+            QuicheQuicConnection conn = connection;
+            streamChannel.writable(conn.isClosed() ? 0 : writableStreamCapacity(conn.address(), streamId));
             return streamChannel;
         }
     }
