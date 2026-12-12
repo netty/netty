@@ -20,6 +20,7 @@ import com.github.luben.zstd.ZstdCompressCtx;
 import io.netty.buffer.AbstractByteBufAllocator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,6 +44,14 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
         return new EmbeddedChannel(new ZstdDecoder());
     }
 
+    protected ChannelHandler createDecoder(int maxWindowLog) {
+        return new ZstdDecoder(4 * 1024 * 1024, maxWindowLog);
+    }
+
+    protected ChannelHandler createUnlimitedDecoder() {
+        return new ZstdDecoder(0);
+    }
+
     @Override
     protected byte[] compress(byte[] data) throws Exception {
         return Zstd.compress(data);
@@ -60,7 +69,7 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
         byte[] compressed = compressWithWindowLog(payload, 21);
 
         // Decoder caps Window_Log at 15 (32 KiB) -> the frame must be rejected.
-        EmbeddedChannel ch = new EmbeddedChannel(new ZstdDecoder(4 * 1024 * 1024, 15));
+        EmbeddedChannel ch = new EmbeddedChannel(createDecoder(15));
         try {
             assertThrows(DecompressionException.class,
                     () -> ch.writeInbound(Unpooled.wrappedBuffer(compressed)));
@@ -76,7 +85,7 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
 
         byte[] compressed = compressWithWindowLog(payload, 18); // 256 KiB window
 
-        EmbeddedChannel ch = new EmbeddedChannel(new ZstdDecoder(4 * 1024 * 1024, 20));
+        EmbeddedChannel ch = new EmbeddedChannel(createDecoder(20));
         try {
             assertTrue(ch.writeInbound(Unpooled.wrappedBuffer(compressed)));
 
@@ -115,7 +124,7 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
         };
 
         final int[] maxRequested = new int[1];
-        EmbeddedChannel ch = new EmbeddedChannel(new ZstdDecoder(0));
+        EmbeddedChannel ch = new EmbeddedChannel();
         ch.config().setAllocator(new AbstractByteBufAllocator() {
             @Override
             protected ByteBuf newHeapBuffer(int initialCapacity, int maxCapacity) {
@@ -137,8 +146,14 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
                 return false;
             }
         });
+        // add the decoder after setting the allocator, as the decompression handler allocates it when it is added
+        ch.pipeline().addLast(createUnlimitedDecoder());
         try {
-            assertThrows(DecompressionException.class, () -> ch.writeInbound(Unpooled.wrappedBuffer(frame)));
+            assertThrows(DecompressionException.class, () -> {
+                ch.writeInbound(Unpooled.wrappedBuffer(frame));
+                // the decompression handler only notices the content size mismatch when the input ends
+                ch.finish();
+            });
             assertTrue(maxRequested[0] <= CompressionUtil.DEFAULT_MAX_FORWARD_BYTES,
                     "requested " + maxRequested[0] + " bytes");
         } finally {
@@ -152,7 +167,7 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
         new Random(12345L).nextBytes(payload);
         byte[] compressed = Zstd.compress(payload);
 
-        EmbeddedChannel ch = new EmbeddedChannel(new ZstdDecoder(0));
+        EmbeddedChannel ch = new EmbeddedChannel(createUnlimitedDecoder());
         try {
             assertTrue(ch.writeInbound(Unpooled.wrappedBuffer(compressed)));
 
