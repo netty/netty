@@ -67,13 +67,10 @@ public final class StringUtil {
      * Lazily initialized hexadecimal digit to value table, kept separate from {@link Byte2Hex} so that decoding
      * (used for instance to parse the machine id) does not pay for the byte to string tables.
      * <p>
-     * The table stores {@code value + 1}: a zero entry means "not a hex digit", so the zero-filled array needs no
-     * {@code Arrays.fill} pass over its 64 KiB, which is costly when run by the interpreter at startup.
+     * The table stores {@code value + 1}: a zero entry means "not a hex digit".
      */
     private static final class Hex2B {
-        // the size of the table is such that the JVM is capable of save any bounds-check
-        // if a char type is used as an index.
-        static final byte[] TABLE = new byte[Character.MAX_VALUE + 1];
+        static final byte[] TABLE = new byte[256];
 
         static {
             TABLE['0'] = 1;
@@ -271,7 +268,7 @@ public final class StringUtil {
     public static int decodeHexNibble(final char c) {
         // Character.digit() is not used here, as it addresses a larger
         // set of characters (both ASCII and full-width latin letters).
-        return Hex2B.TABLE[c] - 1;
+        return c <= 0xFF ? Hex2B.TABLE[c] - 1 : -1;
     }
 
     /**
