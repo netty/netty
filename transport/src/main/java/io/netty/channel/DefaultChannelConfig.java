@@ -311,14 +311,16 @@ public class DefaultChannelConfig implements ChannelConfig {
     @Override
     public ChannelConfig setRecvByteBufAllocator(RecvByteBufAllocator allocator) {
         checkNotNull(allocator, "allocator");
-        RecvByteBufAllocator current = rcvBufAllocator;
-        if (current instanceof MaxMessagesRecvByteBufAllocator &&
-                allocator instanceof DefaultMaxMessagesRecvByteBufAllocator &&
+        if (allocator instanceof DefaultMaxMessagesRecvByteBufAllocator &&
                 !((DefaultMaxMessagesRecvByteBufAllocator) allocator).isMaxMessagesPerReadSet()) {
             // Keep the channel's max messages per read (the ChannelMetadata default or a configured value) instead
-            // of dropping to the allocator's placeholder of 1.
+            // of dropping to the allocator's placeholder of 1. The constructor path always sets the value first, so
+            // channel is non-null here.
+            RecvByteBufAllocator current = rcvBufAllocator;
             ((DefaultMaxMessagesRecvByteBufAllocator) allocator).maxMessagesPerRead(
-                    ((MaxMessagesRecvByteBufAllocator) current).maxMessagesPerRead());
+                    current instanceof MaxMessagesRecvByteBufAllocator ?
+                            ((MaxMessagesRecvByteBufAllocator) current).maxMessagesPerRead() :
+                            channel.metadata().defaultMaxMessagesPerRead());
         }
         rcvBufAllocator = allocator;
         return this;

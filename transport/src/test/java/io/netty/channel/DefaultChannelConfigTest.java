@@ -67,6 +67,35 @@ public class DefaultChannelConfigTest {
         assertEquals(4, maxMessagesPerRead());
     }
 
+    @Test
+    public void testSharedRecvByteBufAllocatorKeepsFirstChannelsMaxMessagesPerRead() {
+        Channel other = new NioSocketChannel();
+        try {
+            channel.config().setOption(ChannelOption.MAX_MESSAGES_PER_READ, 4);
+            AdaptiveRecvByteBufAllocator shared = new AdaptiveRecvByteBufAllocator();
+            channel.config().setOption(ChannelOption.RCVBUF_ALLOCATOR, shared);
+            other.config().setOption(ChannelOption.RCVBUF_ALLOCATOR, shared);
+            assertEquals(4, maxMessagesPerRead());
+            assertEquals(4, shared.maxMessagesPerRead());
+        } finally {
+            other.unsafe().closeForcibly();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    public void testDeprecatedDefaultIsNotModified() {
+        channel.config().setOption(ChannelOption.RCVBUF_ALLOCATOR, AdaptiveRecvByteBufAllocator.DEFAULT);
+        assertEquals(1, AdaptiveRecvByteBufAllocator.DEFAULT.maxMessagesPerRead());
+    }
+
+    @Test
+    public void testRecvByteBufAllocatorAfterNonMaxMessagesAllocatorUsesMetadataDefault() {
+        channel.config().setOption(ChannelOption.RCVBUF_ALLOCATOR, new DefaultMaxBytesRecvByteBufAllocator());
+        channel.config().setOption(ChannelOption.RCVBUF_ALLOCATOR, new AdaptiveRecvByteBufAllocator());
+        assertEquals(16, maxMessagesPerRead());
+    }
+
     private int maxMessagesPerRead() {
         return channel.config().<MaxMessagesRecvByteBufAllocator>getRecvByteBufAllocator().maxMessagesPerRead();
     }
