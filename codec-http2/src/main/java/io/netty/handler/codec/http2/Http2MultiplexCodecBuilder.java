@@ -227,6 +227,11 @@ public class Http2MultiplexCodecBuilder
     }
 
     @Override
+    public Http2MultiplexCodecBuilder autoTuneFlowControlWindow(int maxWindowSize) {
+        return super.autoTuneFlowControlWindow(maxWindowSize);
+    }
+
+    @Override
     public int decoderEnforceMaxSmallContinuationFrames() {
         return super.decoderEnforceMaxSmallContinuationFrames();
     }
@@ -265,6 +270,7 @@ public class Http2MultiplexCodecBuilder
             if (maxConsecutiveEmptyDataFrames > 0) {
                 decoder = new Http2EmptyDataFrameConnectionDecoder(decoder, maxConsecutiveEmptyDataFrames);
             }
+            enableAutoTuning(decoder, encoder);
 
             return build(decoder, encoder, initialSettings());
         }
