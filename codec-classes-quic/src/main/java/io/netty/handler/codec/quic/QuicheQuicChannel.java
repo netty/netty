@@ -152,6 +152,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
     private boolean fireChannelReadCompletePending;
     private ByteBuf finBuffer;
     private ByteBuf outErrorCodeBuffer;
+    // A 1-RTT packet that is passed to quiche once the SSL tasks completed, see connectionRecv(...).
+    private DatagramPacket pendingShortHeaderPacket;
     private ChannelPromise connectPromise;
     // The future of the last packet written to the parent, so close() can wait for all the writes to be done.
     private ChannelFuture lastParentWriteFuture;
@@ -717,6 +719,7 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     outErrorCodeBuffer.release();
                     outErrorCodeBuffer = null;
                 }
+                releasePendingShortHeaderPacket();
             } finally {
                 if (sendResult == SendResult.SOME) {
                     // As this is the close let us flush it asap.
@@ -881,6 +884,14 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             throw new ClosedChannelException();
         }
         return conn.address();
+    }
+
+    private void releasePendingShortHeaderPacket() {
+        DatagramPacket packet = pendingShortHeaderPacket;
+        if (packet != null) {
+            pendingShortHeaderPacket = null;
+            packet.release();
+        }
     }
 
     boolean freeIfClosed() {
@@ -1849,10 +1860,29 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                 remote = sender;
                 local = recipient;
 
+                // quiche processes all packets of a datagram within one quiche_conn_recv(...) call. During the
+                // handshake, a datagram may contain a 1-RTT packet after the Handshake packet that completes the
+                // handshake. If the handshake is paused for an SSL task while the Handshake packet is processed
+                // (for example to verify the peer certificate), the 1-RTT keys are not available yet when quiche
+                // reaches the 1-RTT packet, so quiche drops it. To prevent this, we let quiche process the 1-RTT
+                // packet separately, once the SSL tasks completed. Once the handshake is done, datagrams start with a
+                // 1-RTT packet, so finding the offset is cheap and we only ask quiche if the connection is established
+                // when a 1-RTT packet follows a long header packet.
+                //
+                // See https://github.com/netty/netty/issues/18742
+                int shortHeaderPacketOffset =
+                        QuicCoalescedPackets.shortHeaderPacketOffset(buffer, buffer.readerIndex(), bufferReadable);
+                if (shortHeaderPacketOffset > 0 && Quiche.quiche_conn_is_established(conn.address())) {
+                    shortHeaderPacketOffset = -1;
+                }
+
+                boolean ranTasks = false;
+                boolean scheduledTasks = false;
                 try {
                     do  {
+                        int recvLen = shortHeaderPacketOffset > 0 ? shortHeaderPacketOffset : bufferReadable;
                         // Call quiche_conn_recv(...) until we consumed all bytes or we did receive some error.
-                        int res = Quiche.quiche_conn_recv(conn.address(), memoryAddress, bufferReadable,
+                        int res = Quiche.quiche_conn_recv(conn.address(), memoryAddress, recvLen,
                                 Quiche.memoryAddressWithPosition(recvInfo));
                         final boolean done;
                         if (res < 0) {
@@ -1876,8 +1906,10 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                                 do {
                                     task.run();
                                 } while ((task = conn.sslTask()) != null);
+                                ranTasks = true;
                                 processReceived(conn);
                             } else {
+                                scheduledTasks = true;
                                 runAllTaskRecv(conn, task);
                             }
                         } else {
@@ -1889,6 +1921,25 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                         }
                         memoryAddress += res;
                         bufferReadable -= res;
+
+                        if (shortHeaderPacketOffset > 0 && (shortHeaderPacketOffset -= res) <= 0) {
+                            // We processed everything in front of the 1-RTT packet, the 1-RTT packet is next.
+                            if (bufferReadable > 0 && !conn.isFreed()) {
+                                if (scheduledTasks) {
+                                    // Keep the 1-RTT packet until the tasks completed, see decorateTaskRecv(...).
+                                    retainPendingShortHeaderPacket(
+                                            sender, recipient, buffer, memoryAddress, bufferReadable);
+                                    memoryAddress += bufferReadable;
+                                    bufferReadable = 0;
+                                } else if (ranTasks) {
+                                    // The tasks completed, but quiche only continues the handshake (and so installs
+                                    // the 1-RTT keys) when it is driven again. quiche_conn_send(...) does that.
+                                    if (connectionSend(conn) != SendResult.NONE) {
+                                        flushParent();
+                                    }
+                                }
+                            }
+                        }
                     } while (bufferReadable > 0 && !conn.isFreed());
                 } finally {
                     buffer.skipBytes((int) (memoryAddress - Quiche.readerMemoryAddress(buffer)));
@@ -2015,6 +2066,41 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             sslTaskExecutor.execute(decorateTaskRecv(conn, task));
         }
 
+        private void retainPendingShortHeaderPacket(InetSocketAddress sender, InetSocketAddress recipient,
+                                                    ByteBuf buffer, long memoryAddress, int length) {
+            // Only keep the latest one, so we never hold more than one datagram per connection.
+            releasePendingShortHeaderPacket();
+            // Copy instead of using retainedSlice(...): transports may read multiple datagrams into one buffer
+            // (recvmmsg, UDP_GRO) and pass slices of it, so a slice would keep that whole buffer alive until the SSL
+            // tasks completed, which is triggered by a packet that was not authenticated yet. Also quiche decrypts in
+            // place, which we should not do later on memory that its owner already released. This only happens
+            // once per connection during the handshake, and only if the SSL tasks are not run directly.
+            int index = buffer.readerIndex() + (int) (memoryAddress - Quiche.readerMemoryAddress(buffer));
+            ByteBuf copy = alloc().directBuffer(length).writeBytes(buffer, index, length);
+            pendingShortHeaderPacket = new DatagramPacket(copy, recipient, sender);
+        }
+
+        private void recvPendingShortHeaderPacket(QuicheQuicConnection conn) {
+            DatagramPacket packet = pendingShortHeaderPacket;
+            if (packet == null) {
+                return;
+            }
+            pendingShortHeaderPacket = null;
+            try {
+                if (conn.isFreed() || (reantranceGuard & IN_RECV) != 0) {
+                    return;
+                }
+                connectionRecv(packet.sender(), packet.recipient(), packet.content());
+            } finally {
+                packet.release();
+            }
+            fireChannelReadCompleteIfNeeded();
+            // Acknowledge the packet and send what the handler may have written.
+            if (connectionSend(conn) != SendResult.NONE) {
+                forceFlushParent();
+            }
+        }
+
         private Runnable decorateTaskRecv(QuicheQuicConnection conn, Runnable task) {
             return () -> {
                 try {
@@ -2030,7 +2116,11 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                                 forceFlushParent();
                             }
 
+                            recvPendingShortHeaderPacket(conn);
+
                             freeIfClosed();
+                        } else {
+                            releasePendingShortHeaderPacket();
                         }
                     });
                 }
