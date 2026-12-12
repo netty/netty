@@ -305,6 +305,9 @@ public abstract class AbstractChannel extends DefaultAttributeMap implements Cha
             // Create a new Handle if the RecvByteBufAllocator was changed since the last one was created.
             if (recvHandleAllocator != allocator) {
                 recvHandle = allocator.newHandle();
+                // The handle can be created in the middle of a read loop, and allocating from a handle that was
+                // never reset can give a zero-sized buffer.
+                recvHandle.reset(config());
                 recvHandleAllocator = allocator;
             }
             return recvHandle;

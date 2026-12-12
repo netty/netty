@@ -985,6 +985,11 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                 try {
                     // Check if we should consider the read loop to be done.
                     if (recvBufAllocHandle().isReadComplete()) {
+                        if (multishot) {
+                            // An armed multishot read does not go through scheduleFirstRead() again, so pick up a
+                            // changed RecvByteBufAllocator between its read loops.
+                            refreshRecvBufAllocHandle();
+                        }
                         // Reset the handle as we are done with the read-loop.
                         recvBufAllocHandle().reset(config());
 
@@ -1147,10 +1152,13 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             if (oldHandle != null &&
                     !oldHandle.delegatesTo((RecvByteBufAllocator.ExtendedHandle) super.recvBufAllocHandle())) {
                 allocHandle = null;
+                IoUringRecvByteAllocatorHandle newHandle = recvBufAllocHandle();
                 if (oldHandle.isRdHupReceived()) {
                     // Keep draining the input until EOF.
-                    recvBufAllocHandle().rdHupReceived();
+                    newHandle.rdHupReceived();
                 }
+                // A multishot accept only sets this when it is armed.
+                newHandle.attemptedBytesRead(oldHandle.attemptedBytesRead());
             }
         }
 

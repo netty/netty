@@ -25,6 +25,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.FixedRecvByteBufAllocator;
 import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.socket.ChannelInputShutdownReadComplete;
@@ -215,6 +216,16 @@ public abstract class Http2MultiplexTest<C extends Http2FrameCodec> {
 
         Channel childChannel = newOutboundStream(new ChannelInboundHandlerAdapter());
         assertTrue(childChannel.isActive());
+    }
+
+    @Test
+    public void recvBufAllocHandleFollowsRecvByteBufAllocatorChange() {
+        Channel childChannel = newOutboundStream(new ChannelInboundHandlerAdapter());
+        childChannel.config().setRecvByteBufAllocator(new FixedRecvByteBufAllocator(2048));
+        assertEquals(2048, childChannel.unsafe().recvBufAllocHandle().guess());
+
+        childChannel.config().setRecvByteBufAllocator(new FixedRecvByteBufAllocator(64));
+        assertEquals(64, childChannel.unsafe().recvBufAllocHandle().guess());
     }
 
     @Test
