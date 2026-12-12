@@ -21,7 +21,10 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 public class QuicHeaderParserTest {
@@ -73,6 +76,129 @@ public class QuicHeaderParserTest {
         try (QuicHeaderParser parser = new QuicHeaderParser(20)) {
             assertThrows(QuicException.class, () ->
                     parser.parse(SENDER, RECIPIENT, packet, FAILING_PROCESSOR));
+        } finally {
+            packet.release();
+        }
+    }
+
+    @Test
+    public void testParseShortHeaderWithNonZeroReaderIndex() throws Exception {
+        ByteBuf packet = Unpooled.buffer();
+        try {
+            // Prefix bytes that should be ignored because readerIndex > 0.
+            packet.writeBytes(new byte[] { (byte) 0xfe, (byte) 0xed, (byte) 0xfa, (byte) 0xce });
+            int startIndex = packet.writerIndex();
+            packet.writeByte(0x40); // short header (header form = 0, fixed bit = 1)
+            byte[] expectedDcid = { 0x11, 0x22, 0x33, 0x44 };
+            packet.writeBytes(expectedDcid);
+            packet.readerIndex(startIndex);
+
+            boolean[] called = { false };
+            try (QuicHeaderParser parser = new QuicHeaderParser(expectedDcid.length)) {
+                parser.parse(SENDER, RECIPIENT, packet,
+                        (sender, recipient, p, type, version, scid, dcid, token) -> {
+                            called[0] = true;
+                            assertEquals(QuicPacketType.SHORT, type);
+                            assertEquals(0L, version);
+                            assertEquals(0, scid.readableBytes());
+                            assertEquals(0, token.readableBytes());
+                            assertEquals(expectedDcid.length, dcid.readableBytes());
+                            for (int i = 0; i < expectedDcid.length; i++) {
+                                assertEquals(expectedDcid[i], dcid.getByte(dcid.readerIndex() + i));
+                            }
+                        });
+            }
+            assertTrue(called[0]);
+
+            // Also verify QuicCodecDispatcher.getDestinationConnectionId with readerIndex > 0.
+            ByteBuf dcid = QuicCodecDispatcher.getDestinationConnectionId(packet, expectedDcid.length);
+            assertNotNull(dcid);
+            assertEquals(expectedDcid.length, dcid.readableBytes());
+            for (int i = 0; i < expectedDcid.length; i++) {
+                assertEquals(expectedDcid[i], dcid.getByte(dcid.readerIndex() + i));
+            }
+        } finally {
+            packet.release();
+        }
+    }
+
+    @Test
+    public void testParseLongHeaderInitialWithNonZeroReaderIndex() throws Exception {
+        ByteBuf packet = Unpooled.buffer();
+        try {
+            packet.writeBytes(new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05 });
+            int startIndex = packet.writerIndex();
+            packet.writeByte(0xc0); // long header INITIAL
+            packet.writeInt(1); // version 1
+            packet.writeByte(2).writeShort(0x0a0b); // dcid
+            packet.writeByte(3).writeMedium(0x0c0d0e); // scid
+            packet.writeByte(2).writeShort(0x1122); // token (varint len = 2)
+            packet.readerIndex(startIndex);
+
+            boolean[] called = { false };
+            try (QuicHeaderParser parser = new QuicHeaderParser(2)) {
+                parser.parse(SENDER, RECIPIENT, packet,
+                        (sender, recipient, p, type, version, scid, dcid, token) -> {
+                            called[0] = true;
+                            assertEquals(QuicPacketType.INITIAL, type);
+                            assertEquals(1L, version);
+                            assertEquals(2, dcid.readableBytes());
+                            assertEquals((short) 0x0a0b, dcid.getShort(dcid.readerIndex()));
+                            assertEquals(3, scid.readableBytes());
+                            assertEquals(0x0c0d0e, scid.getUnsignedMedium(scid.readerIndex()));
+                            assertEquals(2, token.readableBytes());
+                            assertEquals((short) 0x1122, token.getShort(token.readerIndex()));
+                        });
+            }
+            assertTrue(called[0]);
+        } finally {
+            packet.release();
+        }
+    }
+
+    @Test
+    public void testParseRetryWithNonZeroReaderIndex() throws Exception {
+        ByteBuf packet = Unpooled.buffer();
+        try {
+            packet.writeBytes(new byte[] { 0x01, 0x02, 0x03 });
+            int startIndex = packet.writerIndex();
+            packet.writeByte(0xf0); // long header RETRY (type bits 0x30)
+            packet.writeInt(1); // version 1
+            packet.writeByte(1).writeByte(0x42); // dcid
+            packet.writeByte(1).writeByte(0x24); // scid
+            packet.writeBytes(new byte[] { 0x55, 0x66, 0x77 }); // 3-byte retry token
+            packet.writeZero(16); // 16-byte AES-128-GCM integrity tag
+            packet.readerIndex(startIndex);
+
+            boolean[] called = { false };
+            try (QuicHeaderParser parser = new QuicHeaderParser(1)) {
+                parser.parse(SENDER, RECIPIENT, packet,
+                        (sender, recipient, p, type, version, scid, dcid, token) -> {
+                            called[0] = true;
+                            assertEquals(QuicPacketType.RETRY, type);
+                            assertEquals(3, token.readableBytes());
+                            assertEquals(0x55, token.getByte(token.readerIndex()));
+                            assertEquals(0x66, token.getByte(token.readerIndex() + 1));
+                            assertEquals(0x77, token.getByte(token.readerIndex() + 2));
+                        });
+            }
+            assertTrue(called[0]);
+        } finally {
+            packet.release();
+        }
+    }
+
+    @Test
+    public void testSliceCidThrowsWhenNotEnoughBytesAfterNonZeroReaderIndex() {
+        ByteBuf packet = Unpooled.buffer();
+        try {
+            packet.writeZero(4);
+            int startIndex = packet.writerIndex();
+            packet.writeByte(0x40);
+            packet.writeZero(3); // only 3 bytes of CID
+            packet.readerIndex(startIndex);
+
+            assertThrows(QuicException.class, () -> QuicHeaderParser.sliceCid(packet, startIndex + 1, 4));
         } finally {
             packet.release();
         }
