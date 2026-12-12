@@ -21,6 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class QuicStreamIdGeneratorTest {
@@ -62,5 +63,43 @@ public class QuicStreamIdGeneratorTest {
         // which keeps advancing, while the rolled-back unidirectional id is handed out again.
         assertEquals(bidi + 4, generator.nextStreamId(true));
         assertEquals(uni, generator.nextStreamId(false));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testRollbackRejectsNegativeStreamIdsOnFreshGenerator(boolean server) {
+        QuicStreamIdGenerator generator = new QuicStreamIdGenerator(server);
+        long expectedBidi = server ? 1 : 0;
+        long expectedUni = server ? 3 : 2;
+
+        // Fresh generator frontier - 4 is negative (-4..-1); rollback must reject it.
+        assertFalse(generator.rollbackStreamId(expectedBidi - 4, true));
+        assertFalse(generator.rollbackStreamId(expectedUni - 4, false));
+        assertFalse(generator.rollbackStreamId(Long.MIN_VALUE, true));
+        assertFalse(generator.rollbackStreamId(Long.MIN_VALUE, false));
+
+        assertEquals(expectedBidi, generator.nextStreamId(true));
+        assertEquals(expectedUni, generator.nextStreamId(false));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testNextStreamIdThrowsWhenExceeding62BitLimit(boolean server) {
+        long maxBidi = server ? QuicStreamIdGenerator.MAX_STREAM_ID - 2 : QuicStreamIdGenerator.MAX_STREAM_ID - 3;
+        long maxUni = server ? QuicStreamIdGenerator.MAX_STREAM_ID : QuicStreamIdGenerator.MAX_STREAM_ID - 1;
+        QuicStreamIdGenerator generator = new QuicStreamIdGenerator(maxBidi, maxUni);
+
+        assertEquals(maxBidi, generator.nextStreamId(true));
+        assertThrows(IllegalStateException.class, () -> generator.nextStreamId(true));
+        // Rolling back the last valid id allows allocating it again.
+        assertTrue(generator.rollbackStreamId(maxBidi, true));
+        assertEquals(maxBidi, generator.nextStreamId(true));
+        assertThrows(IllegalStateException.class, () -> generator.nextStreamId(true));
+
+        assertEquals(maxUni, generator.nextStreamId(false));
+        assertThrows(IllegalStateException.class, () -> generator.nextStreamId(false));
+        assertTrue(generator.rollbackStreamId(maxUni, false));
+        assertEquals(maxUni, generator.nextStreamId(false));
+        assertThrows(IllegalStateException.class, () -> generator.nextStreamId(false));
     }
 }

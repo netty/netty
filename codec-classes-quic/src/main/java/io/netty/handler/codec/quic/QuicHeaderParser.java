@@ -72,8 +72,8 @@ public final class QuicHeaderParser implements AutoCloseable {
         }
 
         // See https://datatracker.ietf.org/doc/html/rfc9000#section-17
-        int offset = 0;
-        int readable = packet.readableBytes();
+        int offset = packet.readerIndex();
+        int readable = packet.writerIndex();
 
         checkReadable(offset, readable, Byte.BYTES);
         byte first = packet.getByte(offset);
@@ -183,7 +183,7 @@ public final class QuicHeaderParser implements AutoCloseable {
     }
 
     static ByteBuf sliceCid(ByteBuf buffer, int offset, int len) throws QuicException {
-        checkReadable(offset, buffer.readableBytes(), len);
+        checkReadable(offset, buffer.writerIndex(), len);
         return buffer.slice(offset, len);
     }
 
@@ -200,7 +200,7 @@ public final class QuicHeaderParser implements AutoCloseable {
      *     Variable-Length Integer Encoding </a>
      */
     private static long getVariableLengthInteger(ByteBuf in, int offset, int len) throws QuicException {
-        checkReadable(offset, in.readableBytes(), len);
+        checkReadable(offset, in.writerIndex(), len);
         switch (len) {
             case 1:
                 return in.getUnsignedByte(offset);
