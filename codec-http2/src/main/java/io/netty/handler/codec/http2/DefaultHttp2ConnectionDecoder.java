@@ -285,7 +285,9 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
      * Validates that an initial request or response HEADERS frame, or a PUSH_PROMISE field block (which always
      * carries a request header set, per <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.4.1">
      * RFC 9113, 8.4.1</a>), carries the mandatory pseudo-header fields, as required by
-     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">RFC 9113, 8.3</a>.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">RFC 9113, 8.3</a>, and that a CONNECT
+     * request omits the pseudo-header fields that
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.5">RFC 9113, 8.5</a> forbids.
      * Trailers and informational (1xx) responses are handled by the caller and do not reach this method.
      */
     private static void validateRequiredPseudoHeaders(boolean server, int streamId, Http2Headers headers)
@@ -297,13 +299,25 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                 throw streamError(streamId, PROTOCOL_ERROR,
                         "Request is missing mandatory :method pseudo-header field.");
             }
-            // CONNECT (RFC 9113, 8.5) omits :scheme/:path and carries :authority; extended CONNECT (RFC 8441),
-            // identified by :protocol, follows the regular :scheme/:path rules.
-            if (HttpMethod.CONNECT.asciiName().contentEquals(method) &&
-                    !headers.contains(PseudoHeaderName.PROTOCOL.value())) {
-                if (headers.authority() == null) {
+            // CONNECT (RFC 9113, 8.5) omits :scheme/:path and carries the tunnel target in :authority; extended
+            // CONNECT (RFC 8441), identified by :protocol, follows the regular :scheme/:path rules but still
+            // needs :authority.
+            boolean connect = HttpMethod.CONNECT.asciiName().contentEquals(method);
+            if (connect && headers.authority() == null) {
+                throw streamError(streamId, PROTOCOL_ERROR,
+                        "CONNECT request is missing mandatory :authority pseudo-header field.");
+            }
+            if (connect && !headers.contains(PseudoHeaderName.PROTOCOL.value())) {
+                // RFC 9113, 8.5 requires :scheme and :path to be omitted on a CONNECT request, and a CONNECT
+                // request that carries either of them is malformed. Accepting both the tunnel target in
+                // :authority and a request target in :scheme/:path leaves two different targets in one request.
+                if (headers.scheme() != null) {
                     throw streamError(streamId, PROTOCOL_ERROR,
-                            "CONNECT request is missing mandatory :authority pseudo-header field.");
+                            "CONNECT request must not include the :scheme pseudo-header field.");
+                }
+                if (headers.path() != null) {
+                    throw streamError(streamId, PROTOCOL_ERROR,
+                            "CONNECT request must not include the :path pseudo-header field.");
                 }
             } else {
                 if (headers.scheme() == null) {
