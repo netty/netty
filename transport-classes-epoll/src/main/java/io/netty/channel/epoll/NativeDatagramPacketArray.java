@@ -218,7 +218,8 @@ final class NativeDatagramPacketArray {
 
         /**
          * Creates the {@link DatagramPacket} for the received data, or returns {@code null} if the received data must
-         * be dropped as it can not be split into the original datagrams when {@code UDP_GRO} is used.
+         * be dropped as it can not be split into the original datagrams when {@code UDP_GRO} is used and the control
+         * data was truncated.
          */
         DatagramPacket newDatagramPacket(ByteBuf buffer, InetSocketAddress recipient, boolean udpGro)
                 throws UnknownHostException {
@@ -228,14 +229,14 @@ final class NativeDatagramPacketArray {
                 // can not split the received data into the original datagrams, so drop it.
                 return null;
             }
-            if (segmentSize > 0 && (flags & Native.MSG_TRUNC) != 0) {
+            if (segmentSize > 0 && (flags & Native.MSG_TRUNC) != 0 && length > segmentSize) {
                 // The buffer was too small for all the segments of the UDP_GRO batch, so the kernel truncated the
                 // data and discarded the rest of the batch. Only keep the segments that were received completely, as
                 // the last one is not complete.
+                //
+                // If not even the first segment fits (length <= segmentSize) we keep it, so it is delivered truncated
+                // the same way as a datagram that was not merged by UDP_GRO.
                 length -= length % segmentSize;
-                if (length == 0) {
-                    return null;
-                }
             }
             InetSocketAddress sender = newAddress(senderAddr, senderAddrLen, senderPort, senderScopeId, ipv4Bytes);
             if (recipientAddrLen != 0) {

@@ -717,6 +717,21 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
         }
     }
 
+    /**
+     * Called when received data had to be dropped as it was truncated, see
+     * {@link NativeDatagramPacketArray.NativeDatagramPacket#newDatagramPacket(ByteBuf, InetSocketAddress, boolean)}.
+     * <p>
+     * We return {@code false} as nothing was delivered to the user. This stops the read loop, so a stream of dropped
+     * datagrams can not monopolise the {@link io.netty.channel.EventLoop}, and also keeps {@code readPending} set.
+     * Otherwise the pending {@code read()} would be consumed by a datagram the user never saw, which stalls the
+     * channel when {@code AUTO_READ} is disabled and {@code read()} is only called from {@code channelRead(...)}.
+     * As the channel is level-triggered we will be notified again if there is more data to read.
+     */
+    private static boolean dropped(EpollRecvByteAllocatorHandle allocHandle, int bytesReceived) {
+        allocHandle.lastBytesRead(Math.max(1, bytesReceived));
+        return false;
+    }
+
     private boolean recvmsg(EpollRecvByteAllocatorHandle allocHandle,
                             NativeDatagramPacketArray array, ByteBuf byteBuf) throws IOException {
         RecyclableArrayList datagramPackets = null;
@@ -739,9 +754,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             InetSocketAddress local = localAddress();
             DatagramPacket packet = msg.newDatagramPacket(byteBuf, local, config().isUdpGro());
             if (packet == null) {
-                // The received data had to be dropped as it was truncated, see newDatagramPacket(...).
-                allocHandle.lastBytesRead(Math.max(1, bytesReceived));
-                return true;
+                return dropped(allocHandle, bytesReceived);
             }
             if (!(packet instanceof io.netty.channel.unix.SegmentedDatagramPacket)) {
                 processPacket(pipeline(), allocHandle, bytesReceived, packet);
@@ -795,9 +808,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
                 // Single packet fast-path
                 DatagramPacket packet = packets[0].newDatagramPacket(byteBuf, local, udpGro);
                 if (packet == null) {
-                    // The received data had to be dropped as it was truncated, see newDatagramPacket(...).
-                    allocHandle.lastBytesRead(datagramSize);
-                    return true;
+                    return dropped(allocHandle, datagramSize);
                 }
                 if (!(packet instanceof io.netty.channel.unix.SegmentedDatagramPacket)) {
                     processPacket(pipeline(), allocHandle, datagramSize, packet);
@@ -819,6 +830,10 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
                 if (packet != null) {
                     addDatagramPacketToOut(packet, datagramPackets);
                 }
+            }
+            if (datagramPackets.isEmpty()) {
+                // All received data had to be dropped, so there is nothing to deliver.
+                return dropped(allocHandle, bytesReceived);
             }
             // Ass we did use readRetainedSlice(...) before we should now release the byteBuf and null it out.
             byteBuf.release();
