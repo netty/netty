@@ -69,6 +69,10 @@ final class KQueueRecvByteAllocatorHandle extends DelegatingHandle implements Ex
         return readEOF;
     }
 
+    boolean delegatesTo(ExtendedHandle handle) {
+        return delegate() == handle;
+    }
+
     void numberBytesPending(long numberBytesPending) {
         this.numberBytesPending = numberBytesPending;
     }

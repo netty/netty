@@ -471,6 +471,7 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
 
         @SuppressWarnings("deprecation")
         private RecvByteBufAllocator.Handle recvHandle;
+        private RecvByteBufAllocator recvHandleAllocator;
 
         private final ChannelPromise voidPromise = new VoidChannelPromise(
                 QuicheQuicStreamChannel.this, false);
@@ -483,8 +484,11 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
         @SuppressWarnings("deprecation")
         @Override
         public RecvByteBufAllocator.Handle recvBufAllocHandle() {
-            if (recvHandle == null) {
-                recvHandle = config.getRecvByteBufAllocator().newHandle();
+            RecvByteBufAllocator allocator = config.getRecvByteBufAllocator();
+            // Create a new Handle if the RecvByteBufAllocator was changed since the last one was created.
+            if (recvHandleAllocator != allocator) {
+                recvHandle = allocator.newHandle();
+                recvHandleAllocator = allocator;
             }
             return recvHandle;
         }

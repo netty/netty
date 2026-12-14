@@ -45,6 +45,10 @@ class EpollRecvByteAllocatorHandle extends DelegatingHandle implements ExtendedH
         return receivedRdHup;
     }
 
+    final boolean delegatesTo(ExtendedHandle handle) {
+        return delegate() == handle;
+    }
+
     boolean maybeMoreDataToRead() {
         return lastBytesRead() == attemptedBytesRead();
     }

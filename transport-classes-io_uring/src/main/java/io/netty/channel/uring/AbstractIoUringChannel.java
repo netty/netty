@@ -985,6 +985,11 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                 try {
                     // Check if we should consider the read loop to be done.
                     if (recvBufAllocHandle().isReadComplete()) {
+                        if (multishot) {
+                            // An armed multishot read does not go through scheduleFirstRead() again, so pick up a
+                            // changed RecvByteBufAllocator between its read loops.
+                            refreshRecvBufAllocHandle();
+                        }
                         // Reset the handle as we are done with the read-loop.
                         recvBufAllocHandle().reset(config());
 
@@ -1131,9 +1136,30 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         private void scheduleFirstRead() {
             // This is a new "read loop" so we need to reset the allocHandle.
             final ChannelConfig config = config();
+            // No read is outstanding here, so it is safe to pick up a changed RecvByteBufAllocator.
+            refreshRecvBufAllocHandle();
             final IoUringRecvByteAllocatorHandle allocHandle = recvBufAllocHandle();
             allocHandle.reset(config);
             scheduleRead(true);
+        }
+
+        /**
+         * Drop the cached {@link IoUringRecvByteAllocatorHandle} if the {@link RecvByteBufAllocator} was changed, so
+         * the next read uses a handle of the new allocator. Must not be called while a read is outstanding.
+         */
+        private void refreshRecvBufAllocHandle() {
+            IoUringRecvByteAllocatorHandle oldHandle = allocHandle;
+            if (oldHandle != null &&
+                    !oldHandle.delegatesTo((RecvByteBufAllocator.ExtendedHandle) super.recvBufAllocHandle())) {
+                allocHandle = null;
+                IoUringRecvByteAllocatorHandle newHandle = recvBufAllocHandle();
+                if (oldHandle.isRdHupReceived()) {
+                    // Keep draining the input until EOF.
+                    newHandle.rdHupReceived();
+                }
+                // A multishot accept only sets this when it is armed.
+                newHandle.attemptedBytesRead(oldHandle.attemptedBytesRead());
+            }
         }
 
         protected final void scheduleRead(boolean first) {

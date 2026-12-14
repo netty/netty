@@ -513,6 +513,8 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
 
         @Override
         public void handle(IoRegistration registration, IoEvent event) {
+            // No read loop is in progress here, so it is safe to pick up a changed RecvByteBufAllocator.
+            refreshRecvBufAllocHandle();
             EpollIoEvent epollEvent = (EpollIoEvent) event;
             int ops = epollEvent.ops().value;
 
@@ -665,6 +667,22 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
                 allocHandle = newEpollHandle((RecvByteBufAllocator.ExtendedHandle) super.recvBufAllocHandle());
             }
             return allocHandle;
+        }
+
+        /**
+         * Drop the cached {@link EpollRecvByteAllocatorHandle} if the {@link RecvByteBufAllocator} was changed, so
+         * the next read uses a handle of the new allocator. Must not be called while a read loop is in progress.
+         */
+        private void refreshRecvBufAllocHandle() {
+            EpollRecvByteAllocatorHandle oldHandle = allocHandle;
+            if (oldHandle != null &&
+                    !oldHandle.delegatesTo((RecvByteBufAllocator.ExtendedHandle) super.recvBufAllocHandle())) {
+                allocHandle = null;
+                if (oldHandle.isReceivedRdHup()) {
+                    // Keep draining the input until EOF.
+                    recvBufAllocHandle().receivedRdHup();
+                }
+            }
         }
 
         /**

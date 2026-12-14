@@ -449,6 +449,8 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
 
         @Override
         public void handle(IoRegistration registration, IoEvent event) {
+            // No read loop is in progress here, so it is safe to pick up a changed RecvByteBufAllocator.
+            refreshRecvBufAllocHandle();
             KQueueIoEvent kqueueEvent = (KQueueIoEvent) event;
             final short filter = kqueueEvent.filter();
             final short flags = kqueueEvent.flags();
@@ -613,6 +615,22 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
                         (RecvByteBufAllocator.ExtendedHandle) super.recvBufAllocHandle());
             }
             return allocHandle;
+        }
+
+        /**
+         * Drop the cached {@link KQueueRecvByteAllocatorHandle} if the {@link RecvByteBufAllocator} was changed, so
+         * the next read uses a handle of the new allocator. Must not be called while a read loop is in progress.
+         */
+        private void refreshRecvBufAllocHandle() {
+            KQueueRecvByteAllocatorHandle oldHandle = allocHandle;
+            if (oldHandle != null &&
+                    !oldHandle.delegatesTo((RecvByteBufAllocator.ExtendedHandle) super.recvBufAllocHandle())) {
+                allocHandle = null;
+                if (oldHandle.isReadEOF()) {
+                    // Keep draining the input until EOF.
+                    recvBufAllocHandle().readEOF();
+                }
+            }
         }
 
         @Override
