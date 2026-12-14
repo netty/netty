@@ -270,8 +270,10 @@ public final class StringUtil {
     public static int decodeHexNibble(final char c) {
         // Character.digit() is not used here, as it addresses a larger
         // set of characters (both ASCII and full-width latin letters).
-        // Map characters above 0xFF to an invalid digit even if their low byte is a valid hex digit.
-        // Mask the selected index so the JIT can eliminate the bounds check.
+        // Map characters above 0xFF to entry 0xFF (-1) and keep the lookup unconditional
+        // so C2 can emit a conditional move when the input profile is favorable.
+        // Guarding the lookup could introduce an unpredictable branch.
+        // Masking the index allows the JIT to eliminate the bounds check.
         final int index = c <= 0xFF ? c : 0xFF;
         return Hex2B.TABLE[index & 0xFF];
     }
