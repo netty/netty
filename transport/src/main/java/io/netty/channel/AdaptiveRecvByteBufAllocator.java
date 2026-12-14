@@ -67,6 +67,11 @@ public class AdaptiveRecvByteBufAllocator extends DefaultMaxMessagesRecvByteBufA
     @Deprecated
     public static final AdaptiveRecvByteBufAllocator DEFAULT = new AdaptiveRecvByteBufAllocator();
 
+    static {
+        // Mark the shared instance's value as set, so installing it on a channel does not overwrite it for everyone.
+        DEFAULT.maxMessagesPerRead(1);
+    }
+
     private static int getSizeTableIndex(final int size) {
         for (int low = 0, high = SIZE_TABLE.length - 1;;) {
             if (high < low) {
