@@ -33,19 +33,19 @@ concurrency:
 
 jobs:
   prepare-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: main
+          ref: 5.0
 
       # Pinned to v5.7.0
-      - name: Set up JDK 11
+      - name: Set up JDK 25
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: 'zulu'
-          java-version: '11'
+          java-version: '25'
 
       - name: Setup git configuration
         run: |
@@ -73,7 +73,7 @@ jobs:
 
       - name: Prepare release with Maven
         run: |
-          ./mvnw -B -ntp --file pom.xml release:prepare -DpreparationGoals=clean -DskipTests=true
+          ./mvnw -B -ntp --file pom.xml release:prepare -DpreparationGoals=clean -DskipTests=true -DskipH3Spec=true
           ./mvnw -B -ntp clean
 
       - name: Checkout tag
@@ -90,17 +90,17 @@ jobs:
           include-hidden-files: true
 
   stage-release-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: prepare-release
     strategy:
       matrix:
         include:
-          - setup: linux-x86_64-java11
-            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
-            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run stage-release"
+          - setup: linux-x86_64-java25
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.ubi9.yaml build --build-arg java_version=25-zulu"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.ubi9.yaml run stage-release"
           - setup: linux-aarch64
-            docker-compose-build: "-f docker/docker-compose.centos-7.cross.yaml build"
-            docker-compose-run: "-f docker/docker-compose.centos-7.cross.yaml run cross-compile-aarch64-stage-release"
+            docker-compose-build: "-f docker/docker-compose.centos-7.yaml build"
+            docker-compose-run: "-f docker/docker-compose.centos-7.yaml run cross-compile-aarch64-stage-release"
           - setup: linux-riscv64
             docker-compose-build: "-f docker/docker-compose.ubuntu-20.04.cross.yaml build"
             docker-compose-run: "-f docker/docker-compose.ubuntu-20.04.cross.yaml run cross-compile-riscv64-stage-release"
@@ -122,13 +122,6 @@ jobs:
       - name: Adjust mvnw permissions
         run: chmod 755 ./prepare-release-workspace/mvnw
 
-      # Pinned to v7.0.0
-      - name: Download release-workspace
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          distribution: 'zulu'
-          java-version: '11'
-
       - name: Setup git configuration
         run: |
           git config --global user.email "netty-project-bot@users.noreply.github.com"
@@ -146,9 +139,9 @@ jobs:
         with:
           servers: |
             [{
-              "id": "sonatype-nexus-staging",
-              "username": "${{ secrets.SONATYPE_USERNAME }}",
-              "password": "${{ secrets.SONATYPE_PASSWORD }}"
+              "id": "central",
+              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
+              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
             }]
 
       # Cache .m2/repository
@@ -201,7 +194,7 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: ${{ matrix.setup }}-local-staging
-          path: ~/local-staging
+          path: ./prepare-release-workspace/target/central-staging
           if-no-files-found: error
           include-hidden-files: true
 
@@ -209,12 +202,22 @@ jobs:
         working-directory: ./prepare-release-workspace/
         if: ${{ failure() }}
         # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty main
+        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 5.0
 
-  deploy-staged-release:
-    runs-on: ubuntu-latest
-    # Wait until we have staged everything
-    needs: stage-release-linux
+  stage-release-macos:
+    needs: prepare-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - setup: macos-x86_64-java25
+            os: macos-15-intel
+          - setup: macos-aarch64-java25
+            os: macos-15
+
+    runs-on: ${{ matrix.os }}
+    name:  stage-release-${{ matrix.setup }}
+
     steps:
       # Pinned to v7.0.0
       - name: Download release-workspace
@@ -227,11 +230,19 @@ jobs:
         run: chmod 755 ./prepare-release-workspace/mvnw
 
       # Pinned to v5.7.0
-      - name: Set up JDK 11
+      - name: Set up JDK 25
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: 'zulu'
-          java-version: '11'
+          java-version: '25'
+
+      # Pinned to v7.0.0
+      - name: Import GPG key
+        id: import_gpg
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
 
       - name: Setup git configuration
         run: |
@@ -245,8 +256,248 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
           known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
 
+      # Pinned to v4.0.0
+      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
+        with:
+          servers: |
+            [{
+              "id": "central",
+              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
+              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
+            }]
+
+      # Cache .m2/repository
+      # Pinned to v5.1.0
+      - name: Cache local Maven repository
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-maven-${{ hashFiles('**/pom.xml') }}
+            cache-maven-
+
+      - name: Install tools via brew
+        working-directory: ./prepare-release-workspace/
+        run: brew bundle
+
+      - name: Create local staging directory
+        run: mkdir -p ~/local-staging
+
+      - name: Stage release to local staging directory
+        working-directory: ./prepare-release-workspace/
+        run: ./mvnw -B -ntp clean javadoc:jar package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipPublishing=true -DskipTests=true -DskipH3Spec=true
+
+      # Pinned to v6.0.0
+      - name: Upload local staging directory
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ matrix.setup }}-local-staging
+          path: ./prepare-release-workspace/target/central-staging
+          if-no-files-found: error
+          include-hidden-files: true
+
+      - name: Rollback release on failure
+        working-directory: ./prepare-release-workspace/
+        if: ${{ failure() }}
+        # Rollback the release in case of an failure
+        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 5.0
+
+  stage-release-windows:
+    needs: prepare-release
+    runs-on: windows-2022
+    name: stage-release-windows-x86_64
+    env:
+      # Let's limit the amount of ram that is used to unpack rustup as we saw
+      # failures sometimes due the fact that not enough memory could be reserved.
+      RUSTUP_UNPACK_RAM: 134217728  # Use 128 MiB
+    steps:
+      # Pinned to v7.0.0
+      - name: Download release-workspace
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: prepare-release-workspace
+          path: ${{ github.workspace }}/prepare-release-workspace
+
+      # Pinned to v7.0.0
+      - name: Import GPG key
+        id: import_gpg
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      - name: Setup git configuration
+        run: |
+          git config --global user.email "netty-project-bot@users.noreply.github.com"
+          git config --global user.name "Netty Project Bot"
+
+      # Pinned to v2.8.1
+      - name: Install SSH key
+        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3
+        with:
+          key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
+          known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+
+      # Pinned to v5.7.0
+      - name: Set up JDK 25
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: 'zulu'
+          java-version: '25'
+
+      # Pinned to 1.96.1
+      - name: Install rust toolchain 1.100.0
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
+        with:
+          targets: x86_64-pc-windows-msvc
+          toolchain: '1.100.0'
+
+      # Pinned to v3.0.0
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57
+
+      # Pinned to v1.13.0
+      - name: Configuring Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x86_amd64
+
+      # Pinned to v4.1.0
+      - name: Install tools
+        uses: crazy-max/ghaction-chocolatey@dfdcf5bba9c0a16358a21c13a06ec5c89024b3ac
+        with:
+          args: install ninja nasm
+
+      # Cache .m2/repository
+      # Pinned to v5.1.0
+      - name: Cache local Maven repository
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: cache-windows-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-windows-maven-${{ hashFiles('**/pom.xml') }}
+            cache-windows-maven-
+
+      # Pinned to v4.0.0
+      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
+        with:
+          servers: |
+            [{
+              "id": "central",
+              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
+              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
+            }]
+
+      - name: Stage release to local staging directory
+        working-directory: ${{ github.workspace }}/prepare-release-workspace
+        run: ./mvnw.cmd -B -ntp --file pom.xml clean javadoc:jar package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipPublishing=true -DskipTests=true -D'checkstyle.skip=true' -DskipH3Spec=true
+
+      # Pinned to v6.0.0
+      - name: Upload local staging directory
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: windows-x86_64-local-staging
+          path: ./prepare-release-workspace/target/central-staging
+          if-no-files-found: error
+          include-hidden-files: true
+
+      - name: Rollback release on failure
+        working-directory: ${{ github.workspace }}/prepare-release-workspace
+        if: ${{ failure() }}
+        # Rollback the release in case of an failure
+        run: ./.github/scripts/release_rollback.ps1 release.properties netty/netty 5.0
+
+  deploy-staged-release:
+    runs-on: ubuntu-26.04
+    # Wait until we have staged everything
+    needs: [ stage-release-linux, stage-release-macos, stage-release-windows]
+    steps:
+      # Pinned to v7.0.0
+      - name: Download release-workspace
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: prepare-release-workspace
+          path: ./prepare-release-workspace/
+
+      - name: Adjust mvnw permissions
+        run: chmod 755 ./prepare-release-workspace/mvnw
+
+      # Pinned to v5.7.0
+      - name: Set up JDK 25
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: 'zulu'
+          java-version: '25'
+
+      # Pinned to v7.0.0
+      - name: Import GPG key
+        id: import_gpg
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      - name: Setup git configuration
+        run: |
+          git config --global user.email "netty-project-bot@users.noreply.github.com"
+          git config --global user.name "Netty Project Bot"
+
+      # Pinned to v2.8.1
+      - name: Install SSH key
+        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3
+        with:
+          key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
+          known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+
+      # Pinned to v4.0.0
+      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
+        with:
+          servers: |
+            [{
+              "id": "central",
+              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
+              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
+            }]
+
+      # Cache .m2/repository
+      # Pinned to v5.1.0
+      - name: Cache local Maven repository
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-maven-${{ hashFiles('**/pom.xml') }}
+            cache-maven-
+
       # Hardcode the staging artifacts that need to be downloaded.
       # These must match the matrix setups. There is currently no way to pull this out of the config.
+      # Pinned to v7.0.0
+      - name: Download windows_x86_64 staging directory
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: windows-x86_64-local-staging
+          path: ~/windows-x86_64-local-staging
+
+      # Pinned to v7.0.0
+      - name: Download macos-aarch64-java25 staging directory
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: macos-aarch64-java25-local-staging
+          path: ~/macos-aarch64-java25-local-staging
+
+      # Pinned to v7.0.0
+      - name: Download macos-x86_64-java25 staging directory
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: macos-x86_64-java25-local-staging
+          path: ~/macos-x86_64-java25-local-staging
+
       # Pinned to v7.0.0
       - name: Download linux-aarch64 staging directory
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
@@ -262,47 +513,49 @@ jobs:
           path: ~/linux-riscv64-local-staging
 
       # Pinned to v7.0.0
-      - name: Download linux-x86_64-java11 staging directory
+      - name: Download linux-x86_64-java25 staging directory
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          name: linux-x86_64-java11-local-staging
-          path: ~/linux-x86_64-java11-local-staging
+          name: linux-x86_64-java25-local-staging
+          path: ~/linux-x86_64-java25-local-staging
+
+      - name: Copy previous build artifacts to local maven repository
+        working-directory: ./prepare-release-workspace/
+        run: bash ./.github/scripts/local_staging_install_release.sh ~/.m2/repository ~/windows-x86_64-local-staging ~/macos-aarch64-java25-local-staging ~/macos-x86_64-java25-local-staging ~/linux-aarch64-local-staging ~/linux-riscv64-local-staging ~/linux-x86_64-java25-local-staging
+
+      - name: Generate netty5-codec-http3 and deploy to local staging.
+        working-directory: ./prepare-release-workspace/
+        run: |
+          mkdir -p ~/codec-http3-local-staging
+          ./mvnw -B --file pom.xml -Psonatype-oss-release,native-dependencies -pl codec-http3 clean package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipPublishing=true -DskipTests=true -DskipH3Spec=true -Dgpg.passphrase=${{ secrets.GPG_PASSPHRASE }} -Dgpg.keyname=${{ secrets.GPG_KEYNAME }}
+          cp -r ./codec-http3/target/central-staging/* ~/codec-http3-local-staging
+
+      - name: Generate netty5-all and deploy to local staging.
+        working-directory: ./prepare-release-workspace/
+        run: |
+          mkdir -p ~/all-local-staging
+          ./mvnw -B --file pom.xml -Psonatype-oss-release,native-dependencies -pl all clean package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipPublishing=true -DskipTests=true -DskipH3Spec=true -Dgpg.passphrase=${{ secrets.GPG_PASSPHRASE }} -Dgpg.keyname=${{ secrets.GPG_KEYNAME }}
+          cp -r ./all/target/central-staging/* ~/all-local-staging
 
       # This step takes care of merging all the previous staged repositories in a way that will allow us to deploy
       # all together with one maven command.
       - name: Merge staging repositories
         working-directory: ./prepare-release-workspace/
-        run: bash ./.github/scripts/merge_local_staging.sh /home/runner/local-staging/staging ~/linux-aarch64-local-staging/staging ~/linux-riscv64-local-staging/staging ~/linux-x86_64-java11-local-staging/staging
+        run: bash ./.github/scripts/local_staging_merge_release.sh ~/local-staging ~/windows-x86_64-local-staging ~/macos-aarch64-java25-local-staging ~/macos-x86_64-java25-local-staging ~/linux-aarch64-local-staging ~/linux-riscv64-local-staging ~/linux-x86_64-java25-local-staging ~/codec-http3-local-staging ~/all-local-staging
 
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "sonatype-nexus-staging",
-              "username": "${{ secrets.SONATYPE_USERNAME }}",
-              "password": "${{ secrets.SONATYPE_PASSWORD }}"
-            }]
-
-      # Cache .m2/repository
-      # Pinned to v5.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
-        continue-on-error: true
-        with:
-          path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
-
-      - name: Deploy local staged artifacts
+      - name: Create bundle
         working-directory: ./prepare-release-workspace/
-        # If we don't want to close the repository we can add -DskipStagingRepositoryClose=true
-        run: ./mvnw -B -ntp --file pom.xml org.sonatype.plugins:nexus-staging-maven-plugin:deploy-staged -DnexusUrl=https://oss.sonatype.org -DserverId=sonatype-nexus-staging -DaltStagingDirectory=/home/runner/local-staging -DskipStagingRepositoryClose=true
+        run: bash ./.github/scripts/bundle_create.sh ~/central-bundle.zip ~/local-staging/
+
+      - name: Upload bundle to maven central
+        working-directory: ./prepare-release-workspace/
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: bash ./.github/scripts/bundle_upload.sh ~/central-bundle.zip
 
       - name: Rollback release on failure
         working-directory: ./prepare-release-workspace/
         if: ${{ failure() }}
         # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty main
+        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 5.0

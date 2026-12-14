@@ -419,8 +419,8 @@ public final class Snappy {
      * read).
      *
      * @param in The input buffer to read the preamble from
-     * @return The calculated length based on the input buffer, or 0 if
-     *   no preamble is able to be calculated
+     * @return The calculated length based on the input buffer, or {@link #PREAMBLE_NOT_FULL} if
+     *   the input ends before the end of the preamble
      */
     private static int readPreamble(ByteBuf in) {
         int length = 0;
@@ -437,7 +437,7 @@ public final class Snappy {
             }
         }
 
-        return 0;
+        return PREAMBLE_NOT_FULL;
     }
 
     /**
@@ -450,6 +450,19 @@ public final class Snappy {
      *   no preamble is able to be calculated
      */
     int getPreamble(ByteBuf in) {
+        int length = peekPreamble(in);
+        return length == PREAMBLE_NOT_FULL ? 0 : length;
+    }
+
+    /**
+     * Like {@link #getPreamble(ByteBuf)}, but returns {@code -1} if the input buffer ends before the end of the
+     * preamble.
+     *
+     * @param in The input buffer to get the preamble from
+     * @return The calculated length based on the input buffer, {@code -1} if the preamble is incomplete, or 0 if
+     *   the preamble was already read
+     */
+    int peekPreamble(ByteBuf in) {
         if (state == State.READING_PREAMBLE) {
             int readerIndex = in.readerIndex();
             try {
@@ -459,6 +472,14 @@ public final class Snappy {
             }
         }
         return 0;
+    }
+
+    /**
+     * Returns {@code false} if the last call to {@link #decode(ByteBuf, ByteBuf)} stopped in the middle of a
+     * literal or copy element, because the input ended before the element was complete.
+     */
+    boolean isAtElementBoundary() {
+        return state == State.READING_PREAMBLE || state == State.READING_TAG;
     }
 
     /**

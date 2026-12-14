@@ -51,9 +51,15 @@ jobs:
 
       - name: Detect affected modules
         id: detect
+        env:
+          # Set to 1 when the run was (re-)started with "Enable debug logging", which maintainers can use to
+          # force a full build of a PR.
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
         run: |
           modules=ALL
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$RUNNER_DEBUG_ENABLED" = "1" ]; then
+            echo "Debug logging is enabled, forcing a full build"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
             modules=$(./.github/scripts/detect_affected_modules.sh HEAD^1) || {
               echo "::warning::Could not detect the affected modules, falling back to a full build"
               modules=ALL
