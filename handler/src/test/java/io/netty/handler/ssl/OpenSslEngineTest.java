@@ -2701,7 +2701,10 @@ public class OpenSslEngineTest extends SSLEngineTest {
     }
 
     private static int largeCertificateExtensionSize() {
-        // OpenSSL includes the peer certificate in session tickets, whose encoding must fit in 0xFF00 bytes.
+        // Ordinary OpenSSL includes the peer certificate in the stateless session ticket and fails with an internal
+        // error if the encoded session exceeds 0xFF00 bytes, see construct_stateless_ticket():
+        // https://github.com/openssl/openssl/blob/openssl-3.5.0/ssl/statem/statem_srvr.c#L3968
+        // BoringSSL/AWS-LC don't have such a limit, so they keep the 100 KiB case.
         return OpenSsl.isBoringSSL() || OpenSsl.isAWSLC() ? 100 * 1024 : 32 * 1024;
     }
 
