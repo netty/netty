@@ -20,6 +20,7 @@ import io.netty.buffer.Unpooled;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -93,11 +94,11 @@ public class QuicHeaderParserTest {
             packet.writeBytes(expectedDcid);
             packet.readerIndex(startIndex);
 
-            boolean[] called = { false };
+            AtomicBoolean called = new AtomicBoolean();
             try (QuicHeaderParser parser = new QuicHeaderParser(expectedDcid.length)) {
                 parser.parse(SENDER, RECIPIENT, packet,
                         (sender, recipient, p, type, version, scid, dcid, token) -> {
-                            called[0] = true;
+                            called.set(true);
                             assertEquals(QuicPacketType.SHORT, type);
                             assertEquals(0L, version);
                             assertEquals(0, scid.readableBytes());
@@ -108,7 +109,7 @@ public class QuicHeaderParserTest {
                             }
                         });
             }
-            assertTrue(called[0]);
+            assertTrue(called.get());
 
             // Also verify QuicCodecDispatcher.getDestinationConnectionId with readerIndex > 0.
             ByteBuf dcid = QuicCodecDispatcher.getDestinationConnectionId(packet, expectedDcid.length);
@@ -135,11 +136,11 @@ public class QuicHeaderParserTest {
             packet.writeByte(2).writeShort(0x1122); // token (varint len = 2)
             packet.readerIndex(startIndex);
 
-            boolean[] called = { false };
+            AtomicBoolean called = new AtomicBoolean();
             try (QuicHeaderParser parser = new QuicHeaderParser(2)) {
                 parser.parse(SENDER, RECIPIENT, packet,
                         (sender, recipient, p, type, version, scid, dcid, token) -> {
-                            called[0] = true;
+                            called.set(true);
                             assertEquals(QuicPacketType.INITIAL, type);
                             assertEquals(1L, version);
                             assertEquals(2, dcid.readableBytes());
@@ -150,7 +151,7 @@ public class QuicHeaderParserTest {
                             assertEquals((short) 0x1122, token.getShort(token.readerIndex()));
                         });
             }
-            assertTrue(called[0]);
+            assertTrue(called.get());
         } finally {
             packet.release();
         }
@@ -170,11 +171,11 @@ public class QuicHeaderParserTest {
             packet.writeZero(16); // 16-byte AES-128-GCM integrity tag
             packet.readerIndex(startIndex);
 
-            boolean[] called = { false };
+            AtomicBoolean called = new AtomicBoolean();
             try (QuicHeaderParser parser = new QuicHeaderParser(1)) {
                 parser.parse(SENDER, RECIPIENT, packet,
                         (sender, recipient, p, type, version, scid, dcid, token) -> {
-                            called[0] = true;
+                            called.set(true);
                             assertEquals(QuicPacketType.RETRY, type);
                             assertEquals(3, token.readableBytes());
                             assertEquals(0x55, token.getByte(token.readerIndex()));
@@ -182,7 +183,7 @@ public class QuicHeaderParserTest {
                             assertEquals(0x77, token.getByte(token.readerIndex() + 2));
                         });
             }
-            assertTrue(called[0]);
+            assertTrue(called.get());
         } finally {
             packet.release();
         }
