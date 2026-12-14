@@ -16,6 +16,7 @@
 package io.netty.handler.ssl;
 
 import io.netty.buffer.UnpooledByteBufAllocator;
+import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.internal.tcnative.SSL;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.ResourcesUtil;
@@ -27,8 +28,10 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLException;
 import java.io.File;
+import java.nio.ByteBuffer;
 import java.security.Security;
 import java.util.Arrays;
 import java.util.Collections;
@@ -46,6 +49,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class OpenSslDisabledAlgorithmsTest {
 
     private static final String PROPERTY = "jdk.tls.disabledAlgorithms";
+    private static final ByteBuffer EMPTY = ByteBuffer.allocate(0);
 
     private String originalValue;
 
@@ -236,6 +240,16 @@ class OpenSslDisabledAlgorithmsTest {
             // The range must stay contiguous, so everything below the disabled protocol is disabled as well.
             assertThat(options & SSL.SSL_OP_NO_TLSv1).as("SSL_OP_NO_TLSv1").isEqualTo(SSL.SSL_OP_NO_TLSv1);
             assertThat(options & SSL.SSL_OP_NO_TLSv1_2).as("SSL_OP_NO_TLSv1_2").isZero();
+            // What is reported must match what is really enabled.
+            assertThat(engine.getEnabledProtocols()).containsExactly(SslProtocols.SSL_v2_HELLO, SslProtocols.TLS_v1_2);
+
+            engine.setEnabledProtocols(
+                    new String[] { SslProtocols.TLS_v1, SslProtocols.TLS_v1_1, SslProtocols.TLS_v1_2 });
+            options = SSL.getOptions(engine.sslPointer());
+            assertThat(options & SSL.SSL_OP_NO_TLSv1).as("SSL_OP_NO_TLSv1").isEqualTo(SSL.SSL_OP_NO_TLSv1);
+            assertThat(options & SSL.SSL_OP_NO_TLSv1_1).as("SSL_OP_NO_TLSv1_1").isEqualTo(SSL.SSL_OP_NO_TLSv1_1);
+            assertThat(options & SSL.SSL_OP_NO_TLSv1_2).as("SSL_OP_NO_TLSv1_2").isZero();
+            assertThat(engine.getEnabledProtocols()).containsExactly(SslProtocols.SSL_v2_HELLO, SslProtocols.TLS_v1_2);
         } finally {
             ReferenceCountUtil.release(engine);
             ReferenceCountUtil.release(context);
@@ -296,6 +310,157 @@ class OpenSslDisabledAlgorithmsTest {
         } finally {
             ReferenceCountUtil.release(engine);
             ReferenceCountUtil.release(context);
+        }
+    }
+
+    @Test
+    void contextCreationFailsIfOnlyTlsv12AndTlsv13CipherSuitesAreConfigured() {
+        assumeTrue(OpenSsl.isTlsv13Supported());
+        Security.setProperty(PROPERTY, "TLS_RSA_*");
+        SslContextBuilder builder = newServerBuilder()
+                .protocols(SslProtocols.TLS_v1_2)
+                .ciphers(Collections.singletonList("TLS_AES_128_GCM_SHA256"));
+        // TLSv1.2 can not be used without a TLSv1.2 cipher suite, so there is no protocol left.
+        assertThatThrownBy(builder::build).isInstanceOf(SSLException.class).hasMessageContaining(PROPERTY);
+    }
+
+    @Test
+    void contextCreationFailsIfAllProtocolsAreDisabledViaSecurityProperty() {
+        assumeTrue(OpenSsl.isProtocolSupported(SslProtocols.TLS_v1));
+        Security.setProperty(PROPERTY, SslProtocols.TLS_v1);
+        SslContextBuilder builder = newServerBuilder().protocols(SslProtocols.TLS_v1);
+        assertThatThrownBy(builder::build).isInstanceOf(SSLException.class).hasMessageContaining(PROPERTY);
+    }
+
+    @Test
+    void noPaddingDisablesCbcAndGcmButNotChaCha20() throws Exception {
+        String chacha = "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
+        String cbc = "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA";
+        String gcm = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+        assumeTrue(OpenSsl.isCipherSuiteAvailable(chacha) && OpenSsl.isCipherSuiteAvailable(cbc) &&
+                OpenSsl.isCipherSuiteAvailable(gcm));
+        // The JDK transformation of ChaCha20-Poly1305 does not include NoPadding.
+        Security.setProperty(PROPERTY, "NoPadding");
+        SslContext context = newServerBuilder()
+                .protocols(SslProtocols.TLS_v1_2)
+                .ciphers(Arrays.asList(chacha, cbc, gcm))
+                .build();
+        try {
+            assertThat(context.cipherSuites()).containsExactly(chacha);
+        } finally {
+            ReferenceCountUtil.release(context);
+        }
+    }
+
+    @Test
+    void handshakeFailsIfTheOnlyProtocolOfThePeerIsDisabled() throws Exception {
+        assumeTrue(OpenSsl.isProtocolSupported(SslProtocols.TLS_v1));
+        // Create the client first, as the security property is also applied to client contexts.
+        Security.setProperty(PROPERTY, "");
+        SslContext clientContext = SslContextBuilder.forClient()
+                .sslProvider(SslProvider.OPENSSL)
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .endpointIdentificationAlgorithm(null)
+                .protocols(SslProtocols.TLS_v1)
+                .build();
+        SslContext allowedServerContext = newServerBuilder()
+                .protocols(SslProtocols.TLS_v1, SslProtocols.TLS_v1_2)
+                .build();
+        SSLEngine client = null;
+        SSLEngine server = null;
+        SSLEngine disabledServer = null;
+        SslContext disabledServerContext = null;
+        try {
+            // Control: without the property the handshake works, so a failure below is caused by the property
+            // and not by the OpenSSL build not being able to speak TLSv1 at all.
+            client = clientContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            server = allowedServerContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            boolean controlSucceeded;
+            try {
+                handshake(client, server);
+                controlSucceeded = true;
+            } catch (SSLException ignore) {
+                controlSucceeded = false;
+            }
+            assumeTrue(controlSucceeded, "TLSv1 can not be negotiated by this OpenSSL build");
+
+            Security.setProperty(PROPERTY, SslProtocols.TLS_v1);
+            disabledServerContext = newServerBuilder()
+                    .protocols(SslProtocols.TLS_v1, SslProtocols.TLS_v1_2)
+                    .build();
+            ReferenceCountUtil.release(client);
+            client = clientContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            disabledServer = disabledServerContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            SSLEngine c = client;
+            SSLEngine s = disabledServer;
+            assertThatThrownBy(() -> handshake(c, s)).isInstanceOf(SSLException.class);
+        } finally {
+            ReferenceCountUtil.release(client);
+            ReferenceCountUtil.release(server);
+            ReferenceCountUtil.release(disabledServer);
+            ReferenceCountUtil.release(clientContext);
+            ReferenceCountUtil.release(allowedServerContext);
+            ReferenceCountUtil.release(disabledServerContext);
+        }
+    }
+
+    /**
+     * Drives the handshake of the two engines in memory until both are done.
+     */
+    private static void handshake(SSLEngine client, SSLEngine server) throws SSLException {
+        ByteBuffer clientToServer = ByteBuffer.allocate(64 * 1024);
+        ByteBuffer serverToClient = ByteBuffer.allocate(64 * 1024);
+        ByteBuffer app = ByteBuffer.allocate(64 * 1024);
+        client.beginHandshake();
+        server.beginHandshake();
+        while (client.getHandshakeStatus() != SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING ||
+                server.getHandshakeStatus() != SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING) {
+            boolean progress = pump(client, serverToClient, clientToServer, app);
+            progress |= pump(server, clientToServer, serverToClient, app);
+            if (!progress) {
+                throw new IllegalStateException("handshake is stuck: " + client.getHandshakeStatus() + " / " +
+                        server.getHandshakeStatus());
+            }
+        }
+    }
+
+    private static boolean pump(SSLEngine engine, ByteBuffer in, ByteBuffer out, ByteBuffer app)
+            throws SSLException {
+        boolean progress = false;
+        for (;;) {
+            switch (engine.getHandshakeStatus()) {
+                case NEED_TASK:
+                    for (Runnable task; (task = engine.getDelegatedTask()) != null;) {
+                        task.run();
+                    }
+                    progress = true;
+                    break;
+                case NEED_WRAP:
+                    SSLEngineResult wrapResult = engine.wrap(EMPTY, out);
+                    if (wrapResult.bytesProduced() == 0 &&
+                            wrapResult.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
+                        return progress;
+                    }
+                    progress = true;
+                    break;
+                case NEED_UNWRAP:
+                    in.flip();
+                    SSLEngineResult unwrapResult;
+                    try {
+                        unwrapResult = engine.unwrap(in, app);
+                    } finally {
+                        in.compact();
+                        app.clear();
+                    }
+                    if (unwrapResult.bytesConsumed() == 0 &&
+                            unwrapResult.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_UNWRAP) {
+                        return progress;
+                    }
+                    progress = true;
+                    break;
+                default:
+                    return progress;
+            }
         }
     }
 

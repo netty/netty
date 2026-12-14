@@ -1911,16 +1911,62 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
     }
 
     static String[] toEnabledProtocols(String[] protocols, JdkDisabledAlgorithms disabledAlgorithms) {
+        int minProtocolIndex = OPENSSL_PROTOCOL_NAMES.length;
+        int maxProtocolIndex = -1;
+        for (String protocol : protocols) {
+            int index = protocolIndex(protocol);
+            if (index != -1 && !disabledAlgorithms.isProtocolDisabled(protocol)) {
+                minProtocolIndex = Math.min(minProtocolIndex, index);
+                maxProtocolIndex = Math.max(maxProtocolIndex, index);
+            }
+        }
+        // Must be in sync with what setEnabledProtocols0(...) enables, so apply the same rule.
+        minProtocolIndex = raiseMinProtocolIndex(minProtocolIndex, maxProtocolIndex, disabledAlgorithms);
+
         Set<String> enabledProtocols = new LinkedHashSet<String>();
         // Seems like there is no way to explicit disable SSLv2Hello in openssl, so it is always enabled
         enabledProtocols.add(SslProtocols.SSL_v2_HELLO);
 
         for (String protocol : protocols) {
-            if (!disabledAlgorithms.isProtocolDisabled(protocol)) {
-                enabledProtocols.add(protocol);
+            if (disabledAlgorithms.isProtocolDisabled(protocol)) {
+                continue;
             }
+            int index = protocolIndex(protocol);
+            if (index != -1 && index < minProtocolIndex) {
+                // Not enabled as a protocol in the middle of the range is disabled.
+                continue;
+            }
+            enabledProtocols.add(protocol);
         }
         return enabledProtocols.toArray(EMPTY_STRINGS);
+    }
+
+    /**
+     * Returns the index of the given protocol in {@link #OPENSSL_PROTOCOL_NAMES}, or {@code -1} if it is unknown.
+     */
+    private static int protocolIndex(String protocol) {
+        for (int i = 0; i < OPENSSL_PROTOCOL_NAMES.length; i++) {
+            if (OPENSSL_PROTOCOL_NAMES[i].equals(protocol)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * A protocol that is disabled via the {@code jdk.tls.disabledAlgorithms} security property might still be inside
+     * of the {@code [minProtocolIndex, maxProtocolIndex]} range. Disabling only that protocol would leave a
+     * non-contiguous range, which BoringSSL and OpenSSL clients cut down to the lowest contiguous part. Raise the
+     * minimum instead, so everything up to the highest disabled protocol in the range is not enabled.
+     */
+    private static int raiseMinProtocolIndex(int minProtocolIndex, int maxProtocolIndex,
+                                             JdkDisabledAlgorithms disabledAlgorithms) {
+        for (int i = maxProtocolIndex; i >= minProtocolIndex; --i) {
+            if (disabledAlgorithms.isProtocolDisabled(OPENSSL_PROTOCOL_NAMES[i])) {
+                return i + 1;
+            }
+        }
+        return minProtocolIndex;
     }
 
     private void setEnabledProtocols0(String[] protocols, boolean explicitDisableTLSv13) {
@@ -1976,6 +2022,10 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
                 SSL.SSL_OP_NO_TLSv1 | SSL.SSL_OP_NO_TLSv1_1 |
                 SSL.SSL_OP_NO_TLSv1_2 | SSL.SSL_OP_NO_TLSv1_3);
 
+        // Disabled protocols (see jdk.tls.disabledAlgorithms) inside of the range raise the minimum, this must be
+        // kept in sync with toEnabledProtocols(...).
+        minProtocolIndex = raiseMinProtocolIndex(minProtocolIndex, maxProtocolIndex, disabledAlgorithms);
+
         int opts = 0;
         for (int i = 0; i < minProtocolIndex; ++i) {
             opts |= OPENSSL_OP_NO_PROTOCOLS[i];
@@ -1983,17 +2033,6 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
         assert maxProtocolIndex != MAX_VALUE;
         for (int i = maxProtocolIndex + 1; i < OPENSSL_OP_NO_PROTOCOLS.length; ++i) {
             opts |= OPENSSL_OP_NO_PROTOCOLS[i];
-        }
-        // A protocol that is disabled via the jdk.tls.disabledAlgorithms security property might still be inside of
-        // the [min protocol, max protocol] range. Disabling only that protocol would leave a non-contiguous range,
-        // which BoringSSL and OpenSSL clients cut down to the lowest contiguous part. Raise the minimum instead.
-        for (int i = maxProtocolIndex; i >= minProtocolIndex; --i) {
-            if (disabledAlgorithms.isProtocolDisabled(OPENSSL_PROTOCOL_NAMES[i])) {
-                for (int j = minProtocolIndex; j <= i; ++j) {
-                    opts |= OPENSSL_OP_NO_PROTOCOLS[j];
-                }
-                break;
-            }
         }
 
         SSL.setOptions(ssl, opts);

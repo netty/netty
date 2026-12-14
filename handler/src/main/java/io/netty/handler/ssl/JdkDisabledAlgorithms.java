@@ -213,8 +213,10 @@ final class JdkDisabledAlgorithms {
         if (delimited.contains("_null_")) {
             aliases.add("c_null");
         }
-        // The JDK transformations of all block, AEAD and stream ciphers other than RC4 end with NoPadding.
-        if (delimited.contains("_cbc_") || delimited.contains("_gcm_") || delimited.contains("_chacha20_poly1305_")) {
+        // The JDK transformations of the CBC and GCM ciphers end with NoPadding (e.g. AES/CBC/NoPadding). This does not
+        // include ChaCha20-Poly1305, whose transformation is just ChaCha20-Poly1305, so the JDK keeps these suites
+        // enabled if NoPadding is disabled.
+        if (delimited.contains("_cbc_") || delimited.contains("_gcm_")) {
             aliases.add("nopadding");
         }
         return aliases.isEmpty() ? NO_PATTERNS : aliases.toArray(new String[0]);

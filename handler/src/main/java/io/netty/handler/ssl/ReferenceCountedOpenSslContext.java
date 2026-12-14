@@ -355,9 +355,8 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
         }
         unmodifiableCiphers = new ArrayList<String>(suitesSet);
 
-        leak = leakDetection ? leakDetector.track(this) : null;
-        this.mode = mode;
-        this.clientAuth = isServer() ? checkNotNull(clientAuth, "clientAuth") : ClientAuth.NONE;
+        // Calculate the protocols before the context is tracked as this may throw, which must not leave a tracked
+        // (never released) context behind.
         String[] configuredProtocols = protocols == null ?
                 OpenSsl.defaultProtocols(mode == SSL.SSL_MODE_CLIENT) : protocols;
         if (!disabledAlgorithms.isEmpty() && !unmodifiableCiphers.isEmpty() &&
@@ -372,8 +371,21 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
             }
             configuredProtocols = tlsv13Only.toArray(EmptyArrays.EMPTY_STRINGS);
         }
+        String[] configuredEnabledProtocols =
+                ReferenceCountedOpenSslEngine.toEnabledProtocols(configuredProtocols, disabledAlgorithms);
+        if (!disabledAlgorithms.isEmpty() && protocols != null && protocols.length > 0 &&
+                !hasEnabledProtocol(configuredEnabledProtocols)) {
+            // Nothing would be left that can be negotiated, so fail early instead of failing every handshake.
+            throw new SSLException("All configured protocols are disabled via the security property '" +
+                    JdkDisabledAlgorithms.PROPERTY + "' or are not usable with the configured cipher suites: " +
+                    Arrays.toString(protocols));
+        }
         this.protocols = configuredProtocols;
-        enabledProtocols = ReferenceCountedOpenSslEngine.toEnabledProtocols(this.protocols, disabledAlgorithms);
+        enabledProtocols = configuredEnabledProtocols;
+
+        leak = leakDetection ? leakDetector.track(this) : null;
+        this.mode = mode;
+        this.clientAuth = isServer() ? checkNotNull(clientAuth, "clientAuth") : ClientAuth.NONE;
         this.endpointIdentificationAlgorithm = endpointIdentificationAlgorithm;
         this.serverNames = serverNames;
         this.enableOcsp = enableOcsp;
@@ -566,6 +578,19 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
                 release();
             }
         }
+    }
+
+    /**
+     * Returns {@code true} if at least one protocol other than {@code SSLv2Hello} (which is always reported as
+     * enabled) is enabled.
+     */
+    private static boolean hasEnabledProtocol(String[] enabledProtocols) {
+        for (String protocol : enabledProtocols) {
+            if (!SslProtocols.SSL_v2_HELLO.equals(protocol)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasNonTlsv13Cipher(List<String> ciphers) {
