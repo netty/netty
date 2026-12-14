@@ -48,6 +48,7 @@ public class DefaultChannelConfig implements ChannelConfig {
     private static final AtomicIntegerFieldUpdater<DefaultChannelConfig> AUTOREAD_UPDATER =
             AtomicIntegerFieldUpdater.newUpdater(DefaultChannelConfig.class, "autoRead");
     protected final Channel channel;
+    private final int defaultMaxMessagesPerRead;
 
     private volatile ByteBufAllocator allocator = ByteBufAllocator.DEFAULT;
     private volatile RecvByteBufAllocator rcvBufAllocator;
@@ -71,11 +72,13 @@ public class DefaultChannelConfig implements ChannelConfig {
     }
 
     protected DefaultChannelConfig(Channel channel, RecvByteBufAllocator allocator) {
+        defaultMaxMessagesPerRead = 16;
         setRecvByteBufAllocator(allocator, 16);
         this.channel = channel;
     }
 
     protected DefaultChannelConfig(Channel channel, RecvByteBufAllocator allocator, int defaultMaxMessagesPerRead) {
+        this.defaultMaxMessagesPerRead = defaultMaxMessagesPerRead;
         setRecvByteBufAllocator(allocator, defaultMaxMessagesPerRead);
         this.channel = channel;
     }
@@ -295,7 +298,18 @@ public class DefaultChannelConfig implements ChannelConfig {
 
     @Override
     public ChannelConfig setRecvByteBufAllocator(RecvByteBufAllocator allocator) {
-        rcvBufAllocator = checkNotNull(allocator, "allocator");
+        checkNotNull(allocator, "allocator");
+        if (allocator instanceof DefaultMaxMessagesRecvByteBufAllocator &&
+                !((DefaultMaxMessagesRecvByteBufAllocator) allocator).isMaxMessagesPerReadSet()) {
+            // Keep the channel's max messages per read (the default passed to the constructor or a configured value)
+            // instead of dropping to the allocator's placeholder of 1.
+            RecvByteBufAllocator current = rcvBufAllocator;
+            ((DefaultMaxMessagesRecvByteBufAllocator) allocator).maxMessagesPerRead(
+                    current instanceof MaxMessagesRecvByteBufAllocator ?
+                            ((MaxMessagesRecvByteBufAllocator) current).maxMessagesPerRead() :
+                            defaultMaxMessagesPerRead);
+        }
+        rcvBufAllocator = allocator;
         return this;
     }
 
