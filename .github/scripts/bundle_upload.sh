@@ -16,18 +16,25 @@
 # ----------------------------------------------------------------------------
 set -e
 
-if [ "$#" -ne 3 ]; then
-    echo "Expected bundle-name, username, password"
+if [ "$#" -ne 1 ]; then
+    echo "Expected bundle-name"
+    exit 1
+fi
+
+if [ -z "$MAVEN_CENTRAL_USERNAME" ] || [ -z "$MAVEN_CENTRAL_PASSWORD" ]; then
+    echo "Expected MAVEN_CENTRAL_USERNAME and MAVEN_CENTRAL_PASSWORD to be set in the environment"
     exit 1
 fi
 
 # Generate the correct Bearer.
+# The credentials are passed as arguments to printf and never as part of its format, and base64 is
+# unwrapped as it would otherwise split the header value.
 # See https://central.sonatype.org/publish/publish-portal-api/
-BEARER=`printf "$2:$3" | base64`
+BEARER=`printf '%s:%s' "$MAVEN_CENTRAL_USERNAME" "$MAVEN_CENTRAL_PASSWORD" | base64 | tr -d '\n'`
 
 # Upload a previous build bundle.
 # See https://central.sonatype.org/publish/publish-portal-api/
 curl --request POST \
   --header "Authorization: Bearer $BEARER" \
-  --form bundle=@$1 \
+  --form "bundle=@$1" \
   https://central.sonatype.com/api/v1/publisher/upload

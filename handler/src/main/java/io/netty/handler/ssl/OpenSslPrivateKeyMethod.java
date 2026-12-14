@@ -37,6 +37,9 @@ public interface OpenSslPrivateKeyMethod {
     int SSL_SIGN_RSA_PSS_RSAE_SHA384 = SSLPrivateKeyMethod.SSL_SIGN_RSA_PSS_RSAE_SHA384;
     int SSL_SIGN_RSA_PSS_RSAE_SHA512 = SSLPrivateKeyMethod.SSL_SIGN_RSA_PSS_RSAE_SHA512;
     int SSL_SIGN_ED25519 = SSLPrivateKeyMethod.SSL_SIGN_ED25519;
+    int SSL_SIGN_ML_DSA_44 = SSLPrivateKeyMethod.SSL_SIGN_ML_DSA_44;
+    int SSL_SIGN_ML_DSA_65 = SSLPrivateKeyMethod.SSL_SIGN_ML_DSA_65;
+    int SSL_SIGN_ML_DSA_87 = SSLPrivateKeyMethod.SSL_SIGN_ML_DSA_87;
     int SSL_SIGN_RSA_PKCS1_MD5_SHA1 = SSLPrivateKeyMethod.SSL_SIGN_RSA_PKCS1_MD5_SHA1;
 
     /**

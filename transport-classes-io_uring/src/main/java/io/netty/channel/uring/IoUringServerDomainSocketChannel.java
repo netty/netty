@@ -25,6 +25,7 @@ import io.netty.channel.unix.UnixChannelUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
+import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 
@@ -57,7 +58,22 @@ public final class IoUringServerDomainSocketChannel extends AbstractIoUringServe
 
     @Override
     Channel newChildChannel(int fd, ByteBuffer acceptedAddressMemory) throws Exception {
-        return new IoUringDomainSocketChannel(this, new LinuxSocket(fd));
+        LinuxSocket socket = new LinuxSocket(fd);
+        boolean success = false;
+        try {
+            Channel channel = new IoUringDomainSocketChannel(this, socket);
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    socket.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
+        }
     }
 
     @Override
