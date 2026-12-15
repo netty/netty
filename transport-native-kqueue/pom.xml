@@ -79,7 +79,7 @@
                   <configureArgs>
                     <arg>${jni.compiler.args.ldflags}</arg>
                     <arg>${jni.compiler.args.cflags}</arg>
-                    <!-- support for __attribute__((weak_import)) by the linker was added in 10.2 (but 10.6 is the minimum we can use on 10.14) so ensure we
+                    <!-- support for __attribute__((weak_import)) by the linker depends on the deployment target, so ensure we
                          explicitly set the target platform. Otherwise we may get fatal link errors due to weakly linked
                          methods which are not expected to be present on MacOS (e.g. accept4). -->
                     <arg>MACOSX_DEPLOYMENT_TARGET=26</arg>
@@ -290,7 +290,7 @@
     <profile>
       <id>mac-intel-cross-compile</id>
       <properties>
-        <!-- use aarch_64 as this is also what os.detected.arch will use on an aarch64 system -->
+        <!-- use x86_64 as this is also what os.detected.arch will use on an x86_64 system -->
         <jni.classifier>${os.detected.name}-x86_64</jni.classifier>
         <javaModuleNameClassifier>${os.detected.name}.x86_64</javaModuleNameClassifier>
         <jni.compiler.args.cflags>CFLAGS=-target x86_64-apple-macos26 -O3 -Werror -fno-omit-frame-pointer -Wunused-variable -fvisibility=hidden -I${unix.common.include.unpacked.dir}</jni.compiler.args.cflags>

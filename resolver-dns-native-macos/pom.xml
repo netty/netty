@@ -291,7 +291,7 @@
         <jni.compiler.args.ldflags>LDFLAGS=-arch x86_64 -Wl,-weak_library,${unix.common.lib.unpacked.dir}/lib${unix.common.lib.name}.a -Wl,-platform_version,macos,26,26</jni.compiler.args.ldflags>
         <jni.compiler.args.cflags>CFLAGS=-target x86_64-apple-macos26 -O3 -Werror -fno-omit-frame-pointer -Wunused-variable -fvisibility=hidden -I${unix.common.include.unpacked.dir}</jni.compiler.args.cflags>
 
-        <!-- use aarch_64 as this is also what os.detected.arch will use on an aarch64 system -->
+        <!-- use x86_64 as this is also what os.detected.arch will use on an x86_64 system -->
         <jni.classifier>${os.detected.name}-x86_64</jni.classifier>
         <javaModuleNameClassifier>${os.detected.name}.x86_64</javaModuleNameClassifier>
         <skipTests>true</skipTests>

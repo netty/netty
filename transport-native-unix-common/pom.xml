@@ -325,7 +325,7 @@
       <properties>
         <exe.compiler>clang</exe.compiler>
         <jni.platform>darwin</jni.platform>
-        <!-- use aarch_64 as this is also what os.detected.arch will use on an aarch64 system -->
+        <!-- use x86_64 as this is also what os.detected.arch will use on an x86_64 system -->
         <jni.classifier>${os.detected.name}-x86_64</jni.classifier>
       </properties>
       <build>

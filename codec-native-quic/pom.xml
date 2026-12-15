@@ -49,10 +49,9 @@
     <boringsslHomeBuildDir>${boringsslHomeDir}/build</boringsslHomeBuildDir>
     <boringsslHomeIncludeDir>${boringsslHomeDir}/include</boringsslHomeIncludeDir>
     <boringsslRepository>https://boringssl.googlesource.com/boringssl</boringsslRepository>
-    <!-- Lets use what we use in netty-tcnative-boringssl-static. Bumped forward from
-         0226f30467f540a3f62ef48d453f93927da199b6 (2025-09-07) to 1008a51a02ec2201d94231580b76781de5dd4eed
-         (2026-05-12): boring 5.x (see quicheBoringVersion below) unconditionally calls
-         SSL_get_signature_algorithm_used, which BoringSSL only added upstream on 2026-05-12. -->
+    <!-- Lets use what we use in netty-tcnative-boringssl-static. Must not be older than 2026-05-12:
+         boring 5.x (see quicheBoringVersion below) unconditionally calls SSL_get_signature_algorithm_used,
+         which BoringSSL only added upstream on 2026-05-12. -->
     <boringsslBranch>main</boringsslBranch>
     <!-- If this is changed, quicheBoringVersion below might need to be changed as well: the boring crate must only call
          BoringSSL APIs that exist in the BoringSSL commit we build against. -->
@@ -125,7 +124,7 @@
         </os>
       </activation>
       <properties>
-        <!--  We target 26 as minimum to compile quiche and boringssl  -->
+        <!--  macOS 26 (Apple Silicon only) is the minimum supported deployment target  -->
         <macosxDeploymentTarget>26</macosxDeploymentTarget>
         <!-- On *nix, add ASM flags to disable executable stack -->
         <cmakeAsmFlags>-Wa,--noexecstack -mmacosx-version-min=${macosxDeploymentTarget}</cmakeAsmFlags>
@@ -151,7 +150,7 @@
         <extraCflags>-target arm64-apple-macos26</extraCflags>
         <extraCxxflags>-target arm64-apple-macos26</extraCxxflags>
         <!-- On *nix, add ASM flags to disable executable stack -->
-        <cmakeAsmFlags>-Wa,--noexecstack -target arm64-apple-macos11</cmakeAsmFlags>
+        <cmakeAsmFlags>-Wa,--noexecstack -target arm64-apple-macos26</cmakeAsmFlags>
         <extraCmakeFlags>-DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64</extraCmakeFlags>
         <cmakeCFlags>${extraCflags} -O3 -fno-omit-frame-pointer -DNDEBUG</cmakeCFlags>
         <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
