@@ -130,7 +130,7 @@ public final class AdaptiveCalculator {
         }
         int smallerSize = SIZE_TABLE[smallerIndex];
         // Leave 25% headroom in the smaller buffer, with a narrower margin for closely spaced small sizes.
-        int headroom = (smallerSize <= SMALL_SIZE_LIMIT ? SMALL_SIZE_INCREMENT : smallerSize) >>> 2;
+        int headroom = (smallerSize < SMALL_SIZE_LIMIT ? SMALL_SIZE_INCREMENT : smallerSize) >>> 2;
         int shrinkThreshold = smallerSize - headroom;
         if (size > shrinkThreshold) {
             decreaseNow = false;
