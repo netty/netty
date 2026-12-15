@@ -15,6 +15,7 @@
  */
 package io.netty.channel;
 
+import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.concurrent.RejectedExecutionHandler;
@@ -47,6 +48,7 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop implements Io
     private final long maxTaskProcessingQuantumNs;
     private volatile int ioRatio = DEFAULT_IO_RATIO;
     private long activeIoTimeNanos = -1;
+    private volatile long nextWakeupNanos = -1;
     private final IoHandlerContext context = new IoHandlerContext() {
         @Override
         public boolean canBlock() {
@@ -61,6 +63,11 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop implements Io
         @Override
         public long delayNanos(long currentTimeNanos) {
             assert inEventLoop();
+            if (ioHandler instanceof NioIoHandler) {
+                // NIO checks canBlock() again after reading the delay, so it will see a timer
+                // queued before we publish the deadline. With no timer, always request a wakeup.
+                nextWakeupNanos = nextScheduledTaskDeadlineNanos();
+            }
             return SingleThreadIoEventLoop.this.delayNanos(currentTimeNanos);
         }
 
@@ -340,6 +347,18 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop implements Io
         }
         numRegistrations.incrementAndGet();
         promise.setSuccess(new IoRegistrationWrapper(registration));
+    }
+
+    @Override
+    protected boolean beforeScheduledTaskSubmitted(long deadlineNanos) {
+        long wakeupNanos = nextWakeupNanos;
+        return wakeupNanos == -1 || deadlineNanos < wakeupNanos;
+    }
+
+    @Override
+    protected boolean afterScheduledTaskSubmitted(long deadlineNanos) {
+        // The selector may have started a new wait while the task was being queued.
+        return beforeScheduledTaskSubmitted(deadlineNanos);
     }
 
     @Override

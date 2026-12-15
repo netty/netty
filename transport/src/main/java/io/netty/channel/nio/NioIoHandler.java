@@ -613,7 +613,7 @@ public final class NioIoHandler implements IoHandler {
             // we set the deadline to a bogus (unused) value for us to represent infinity
             long selectDeadLineNanos = Long.MAX_VALUE;
             if (delayNanos != Long.MAX_VALUE) {
-                selectDeadLineNanos = currentTimeNanos + runner.delayNanos(currentTimeNanos);
+                selectDeadLineNanos = currentTimeNanos + delayNanos;
             }
             for (;;) {
                 final long timeoutMillis;
