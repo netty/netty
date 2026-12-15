@@ -181,7 +181,7 @@
                     </copy>
                     <!-- Replace the preliminary JAR, which was already attached by native-jar-early. -->
                     <delete file="${nativeJarFile}" />
-                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" index="true" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
+                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
                   </target>
                 </configuration>
               </execution>
@@ -288,7 +288,7 @@
                     </copy>
                     <!-- Replace the preliminary JAR, which was already attached by native-jar-early. -->
                     <delete file="${nativeJarFile}" />
-                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" index="true" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
+                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
                   </target>
                 </configuration>
               </execution>
@@ -392,7 +392,7 @@
                     </copy>
                     <!-- Replace the preliminary JAR, which was already attached by native-jar-early. -->
                     <delete file="${nativeJarFile}" />
-                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" index="true" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
+                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
                   </target>
                 </configuration>
               </execution>
@@ -498,7 +498,7 @@
                     </copy>
                     <!-- Replace the preliminary JAR, which was already attached by native-jar-early. -->
                     <delete file="${nativeJarFile}" />
-                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" index="true" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
+                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
                   </target>
                 </configuration>
               </execution>
@@ -602,7 +602,7 @@
                     </copy>
                     <!-- Replace the preliminary JAR, which was already attached by native-jar-early. -->
                     <delete file="${nativeJarFile}" />
-                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" index="true" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
+                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
                   </target>
                 </configuration>
               </execution>
@@ -706,7 +706,7 @@
                     </copy>
                     <!-- Replace the preliminary JAR, which was already attached by native-jar-early. -->
                     <delete file="${nativeJarFile}" />
-                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" index="true" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
+                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
                   </target>
                 </configuration>
               </execution>
@@ -814,7 +814,7 @@
                     </copy>
                     <!-- Replace the preliminary JAR, which was already attached by native-jar-early. -->
                     <delete file="${nativeJarFile}" />
-                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" index="true" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
+                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
                   </target>
                 </configuration>
               </execution>
@@ -922,7 +922,7 @@
                     </copy>
                     <!-- Replace the preliminary JAR, which was already attached by native-jar-early. -->
                     <delete file="${nativeJarFile}" />
-                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" index="true" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
+                    <jar destfile="${nativeJarFile}" manifest="${nativeJarWorkdir}/META-INF/MANIFEST.MF" basedir="${nativeJarWorkdir}" excludes="META-INF/MANIFEST.MF,META-INF/INDEX.LIST" />
                   </target>
                 </configuration>
               </execution>
