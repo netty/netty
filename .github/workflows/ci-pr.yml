@@ -91,7 +91,9 @@ jobs:
       # The caches are seeded from the default branch by ci-maven-cache.yml, all other jobs only restore them.
       # Letting every PR job save its own copy used to blow through the 10 GB repository quota, which got the
       # seeds evicted. This job is the one exception: when the PR changes a pom.xml there is no exact match, so it
-      # saves the (small) delta once for the jobs that depend on it instead of each of them downloading it again.
+      # saves the repository once for the jobs that depend on it instead of each of them downloading the missing
+      # dependencies again. Note that this is a full copy of the repository (not just the difference) and counts
+      # against the quota, but only one is saved per pom.xml change of a PR.
       # Pinned to v5.1.0
       - name: Restore local Maven repository
         id: m2-cache
@@ -336,9 +338,12 @@ jobs:
           path: netty
 
       # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      # The awslc leg mounts ~/.m2-al2023 as its Maven home, so it needs its own copy of the settings.
       - name: Use Google Maven Central mirror
         shell: bash
-        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+        run: |
+          mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+          mkdir -p ~/.m2-al2023 && cp .github/maven-ci-settings.xml ~/.m2-al2023/settings.xml
 
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
