@@ -41,7 +41,6 @@ import io.netty.handler.ssl.SslProvider;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.pkitesting.CertificateBuilder;
 import io.netty.pkitesting.X509Bundle;
-import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -67,15 +66,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class OcspTest {
-    private static X509Bundle ssc;
+    private static X509Bundle ssc; // issued by a CA, not self-signed
 
     @BeforeAll
     public static void checkOcspSupported() throws Exception {
         assumeTrue(OpenSsl.isOcspSupported());
-        ssc = new CertificateBuilder()
-                .subject("cn=localhost")
+        // OpenSSL 3.6+ only sends a stapled response for a certificate that is not self-signed.
+        X509Bundle root = new CertificateBuilder()
+                .subject("cn=OcspTestRoot")
                 .setIsCertificateAuthority(true)
                 .buildSelfSigned();
+        ssc = new CertificateBuilder()
+                .subject("cn=localhost")
+                .buildIssuedBy(root);
     }
 
     @Test
@@ -462,14 +465,14 @@ public class OcspTest {
     }
 
     private static byte[] newOcspResponse() {
-        // Assume we got the OCSP staple from somewhere. Using a bogus byte[]
-        // in the test because getting a true staple from the CA is quite involved.
-        // It requires HttpCodec and Bouncycastle and the test may be very unreliable
-        // because the OCSP responder servers are basically being DDoS'd by the
-        // Internet.
-
-        return "I am a bogus OCSP staple. OpenSSL does not care about the format of the byte[]!"
-                .getBytes(CharsetUtil.US_ASCII);
+        // Assume we got the OCSP staple from somewhere. Getting a true staple from the CA is quite involved.
+        // It requires HttpCodec and Bouncycastle and the test may be very unreliable because the OCSP responder
+        // servers are basically being DDoS'd by the Internet.
+        //
+        // OpenSSL 3.6+ parses the staple and silently drops it if it is not a DER encoded OCSPResponse, so we can
+        // not use arbitrary bytes here. Use the smallest valid one: an OCSPResponse with responseStatus
+        // "successful" (0) and no responseBytes. OpenSSL re-encodes it unchanged for the client.
+        return new byte[] { 0x30, 0x03, 0x0a, 0x01, 0x00 };
     }
 
     private interface OcspClientCallback {

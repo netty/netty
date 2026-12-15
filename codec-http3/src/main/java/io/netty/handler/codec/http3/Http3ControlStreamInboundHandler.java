@@ -298,13 +298,17 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
         @Override
         protected void streamAvailable(ChannelHandlerContext ctx) {
             final QuicStreamChannel stream = (QuicStreamChannel) ctx.channel();
-            attributes.encoderStream(stream);
+            attributes.encoderStreamCreated(stream);
 
             try {
                 encoder.configureDynamicTable(attributes, maxTableCapacity, toIntOrThrow(blockedStreams));
             } catch (QpackException e) {
                 connectionError(ctx, new Http3Exception(QPACK_ENCODER_STREAM_ERROR,
                         "Dynamic table configuration failed.", e), true);
+            } finally {
+                // Only notify the listeners once the dynamic table is configured. Otherwise, headers that were
+                // buffered until the encoder stream became available would be encoded against an unconfigured table.
+                attributes.notifyEncoderStreamAvailable();
             }
         }
 

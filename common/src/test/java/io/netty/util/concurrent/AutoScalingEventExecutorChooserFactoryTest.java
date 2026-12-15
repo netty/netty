@@ -19,14 +19,24 @@ import io.netty.util.concurrent.AutoScalingEventExecutorChooserFactory.AutoScali
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -41,14 +51,32 @@ public class AutoScalingEventExecutorChooserFactoryTest {
 
     private static final class TestEventExecutor extends SingleThreadEventExecutor {
         private final AtomicBoolean highLoad = new AtomicBoolean(false);
+        private final AtomicInteger registeredChannels = new AtomicInteger(0);
 
         TestEventExecutor(EventExecutorGroup parent, Executor executor) {
-            super(parent, executor, true, true, DEFAULT_MAX_PENDING_EXECUTOR_TASKS,
+            this(parent, executor, true);
+        }
+
+        TestEventExecutor(EventExecutorGroup parent, Executor executor, boolean supportSuspension) {
+            super(parent, executor, true, supportSuspension, DEFAULT_MAX_PENDING_EXECUTOR_TASKS,
                   RejectedExecutionHandlers.reject());
         }
 
         void setHighLoad(boolean highLoad) {
             this.highLoad.set(highLoad);
+        }
+
+        @Override
+        protected int getNumOfRegisteredChannels() {
+            return registeredChannels.get();
+        }
+
+        int getAndIncrementRegisteredChannels() {
+            return registeredChannels.incrementAndGet();
+        }
+
+        int getAndDecrementRegisteredChannels() {
+            return registeredChannels.decrementAndGet();
         }
 
         @Override
@@ -91,17 +119,23 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         private static final Object[] ARGS = new Object[0];
 
         TestEventExecutorGroup(int minThreads, int maxThreads, long checkPeriod, TimeUnit unit) {
+            this(minThreads, maxThreads, checkPeriod, unit, true);
+        }
+
+        TestEventExecutorGroup(int minThreads, int maxThreads, long checkPeriod, TimeUnit unit,
+                               boolean supportSuspension) {
             super(maxThreads,
                   new ThreadPerTaskExecutor(Executors.defaultThreadFactory()),
                   new AutoScalingEventExecutorChooserFactory(
-                          minThreads, maxThreads, checkPeriod, unit, 0.4, 0.6,
+                          minThreads, maxThreads, checkPeriod, unit, 0.4, 0.7,
                           maxThreads, maxThreads, 2),
-                  ARGS);
+                  // newChild(...) is called from the super constructor, so pass the flag as an argument.
+                  supportSuspension ? ARGS : new Object[] { Boolean.FALSE });
         }
 
         @Override
         protected EventExecutor newChild(Executor executor, Object... args) {
-            return new TestEventExecutor(this, executor);
+            return new TestEventExecutor(this, executor, args.length == 0);
         }
     }
 
@@ -337,6 +371,192 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                                                "Suspended executor should have 0.0 utilization.");
                               });
         } finally {
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void testIdleExecutorsWithZeroMinChildren() throws InterruptedException {
+        int maxThreads = 2;
+        int minThreads = 0;
+        int timeWindowMs = 50;
+        TestEventExecutorGroup group = new TestEventExecutorGroup(minThreads, maxThreads,
+                timeWindowMs, TimeUnit.MILLISECONDS);
+        try {
+            startAllExecutors(group);
+            // With the idle cycles, the active executor count should be the minimum threads
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (group.activeExecutorCount() > minThreads && System.nanoTime() < deadline) {
+                Thread.sleep(timeWindowMs);
+            }
+            assertEquals(minThreads, group.activeExecutorCount(),
+                         "Group should scale down to 0 active executors");
+
+            // Ensure that all of the active executors are suspended
+            boolean executorActive = false;
+            for (EventExecutor executor: group) {
+                SingleThreadEventExecutor stee = (SingleThreadEventExecutor) executor;
+                executorActive |= !stee.isSuspended();
+            }
+            assertFalse(executorActive,
+                    "At least one executor was found to be active when all should be suspended.");
+
+            // Calling group.next() while no executor is active must wake one up.
+            group.next();
+            assertTrue(group.activeExecutorCount() > 0,
+                    "There should be at least one active executor after calling group.next().");
+
+            // After scaling up, the active executor count should go back down again to minChildren
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (group.activeExecutorCount() > minThreads && System.nanoTime() < deadline) {
+                Thread.sleep(timeWindowMs);
+            }
+            assertEquals(minThreads, group.activeExecutorCount(),
+                         "Group should scale down to 0 active executors");
+        } finally {
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void testIdleExecutorsWithActiveConnectionsAreNotSuspended() throws InterruptedException {
+        int maxThreads = 2;
+        int minThreads = 1;
+        int timeWindowMs = 50;
+        TestEventExecutorGroup group = new TestEventExecutorGroup(minThreads, maxThreads,
+                timeWindowMs, TimeUnit.MILLISECONDS);
+        try {
+            startAllExecutors(group);
+            // Simulate active connections happening in the executor
+            for (EventExecutor executor: group) {
+                TestEventExecutor tee = (TestEventExecutor) executor;
+                tee.getAndIncrementRegisteredChannels();
+            }
+
+            // With the idle cycles, the active executor count should be the minimum threads
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (group.activeExecutorCount() > minThreads && System.nanoTime() < deadline) {
+                Thread.sleep(timeWindowMs);
+            }
+            assertEquals(minThreads, group.activeExecutorCount(),
+                         "Group should scale down to 1 active executor");
+
+            // Ensure that even if there is only one active executor, that all of them are NOT suspended
+            boolean executorSuspended = false;
+            for (EventExecutor executor: group) {
+                SingleThreadEventExecutor stee = (SingleThreadEventExecutor) executor;
+                executorSuspended |= stee.isSuspended();
+            }
+            assertFalse(executorSuspended,
+                    "At least one executor was found to be suspended when all should be active.");
+
+            // Ensure the calling group.next() gives always the same executor
+            EventExecutor activeExecutor = group.next();
+            boolean foundDifferentExecutor = false;
+            for (int i = 0; i < 5 && !foundDifferentExecutor; i++) {
+                foundDifferentExecutor = !group.next().equals(activeExecutor);
+            }
+            assertFalse(foundDifferentExecutor,
+                    "There should only be one active executor but group.next() returned a different one.");
+
+            // Decrement active channels on the executor which is not active
+            TestEventExecutor pausedExecutor = null;
+            for (EventExecutor executor: group) {
+                if (!executor.equals(activeExecutor)) {
+                    TestEventExecutor tee = (TestEventExecutor) executor;
+                    tee.getAndDecrementRegisteredChannels();
+                    pausedExecutor = tee;
+                    break;
+                }
+            }
+            assertNotNull(pausedExecutor, "Did not find an executor which should have been paused.");
+
+            // Wait a few cycles and ensure that the executor is now suspended
+            while (!pausedExecutor.isSuspended() && System.nanoTime() < deadline) {
+                Thread.sleep(timeWindowMs);
+            }
+            assertTrue(pausedExecutor.isSuspended(), "Executor that was paused after idle cycles was not suspended.");
+        } finally {
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void testIdleExecutorsThatCanNotBeSuspendedStayActive() throws InterruptedException {
+        final int maxThreads = 3;
+        final int timeWindowMs = 20;
+        TestEventExecutorGroup group = new TestEventExecutorGroup(1, maxThreads,
+                timeWindowMs, TimeUnit.MILLISECONDS, false);
+        try {
+            startAllExecutors(group);
+            // Without registered channels there is nothing to drain, so executors that fail to suspend must not be
+            // taken out of rotation. Give the monitor plenty of cycles (the patience is 2 cycles) to prove it.
+            Thread.sleep(timeWindowMs * 20);
+
+            assertEquals(maxThreads, group.activeExecutorCount());
+            Set<EventExecutor> chosen = new HashSet<>();
+            for (int i = 0; i < 4 * maxThreads; i++) {
+                chosen.add(group.next());
+            }
+            assertEquals(maxThreads, chosen.size());
+        } finally {
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void testConcurrentNextWithAllExecutorsPausedKeepsStateConsistent() throws Exception {
+        final int maxThreads = 8;
+        final int threads = 16;
+        final int timeWindowMs = 1000;
+        TestEventExecutorGroup group = new TestEventExecutorGroup(0, maxThreads, timeWindowMs, TimeUnit.MILLISECONDS);
+        ExecutorService callers = Executors.newFixedThreadPool(threads);
+        try {
+            startAllExecutors(group);
+            // Registered channels prevent the idle executors from being suspended, so they end up paused instead.
+            for (EventExecutor executor : group) {
+                ((TestEventExecutor) executor).getAndIncrementRegisteredChannels();
+            }
+
+            for (int round = 0; round < 2; round++) {
+                // Wait until all executors are paused, which leaves the group without any active executor.
+                final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                while (group.activeExecutorCount() > 0 && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                assertEquals(0, group.activeExecutorCount(), "All executors should have been paused");
+
+                // Many threads racing to recover the group while there is no active executor.
+                final Set<EventExecutor> returned = ConcurrentHashMap.newKeySet();
+                final CyclicBarrier barrier = new CyclicBarrier(threads);
+                List<Future<?>> futures = new ArrayList<>(threads);
+                for (int i = 0; i < threads; i++) {
+                    futures.add(callers.submit(() -> {
+                        barrier.await();
+                        returned.add(group.next());
+                        return null;
+                    }));
+                }
+                for (Future<?> future : futures) {
+                    future.get(10, TimeUnit.SECONDS);
+                }
+
+                // Every executor handed out must be part of the active executors, otherwise it was woken without
+                // being tracked and will not receive any further work.
+                Set<EventExecutor> active = new HashSet<>();
+                for (int i = 0; i < 4 * maxThreads; i++) {
+                    active.add(group.next());
+                }
+                assertTrue(active.containsAll(returned),
+                        "Returned executors " + returned + " are not all active: " + active);
+                assertEquals(active.size(), group.activeExecutorCount());
+            }
+        } finally {
+            callers.shutdownNow();
             group.shutdownGracefully().syncUninterruptibly();
         }
     }

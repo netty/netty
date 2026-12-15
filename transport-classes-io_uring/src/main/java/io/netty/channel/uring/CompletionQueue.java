@@ -72,10 +72,11 @@ final class CompletionQueue {
         if (extraCqeDataNeeded) {
             // Let's create the slices up front to reduce GC-pressure and also ensure that the user
             // can not escape the memory range.
-            // We slice every Native.CQE_SIZE to support IORING_SETUP_CQE32 and IORING_SETUP_CQE_MIXED.
+            // The extra data is the last 16 bytes of a fixed CQE32, or a whole 16-byte slot in mixed mode.
+            int extraDataOffset = cqeLength - Native.CQE_SIZE;
             this.extraCqeData = new ByteBuffer[ringEntries];
             for (int i = 0; i < ringEntries; i++) {
-                int position = i * cqeLength;
+                int position = i * cqeLength + extraDataOffset;
                 completionQueueArray.position(position).limit(position + Native.CQE_SIZE);
                 extraCqeData[i] = completionQueueArray.slice();
                 completionQueueArray.clear();
@@ -141,7 +142,7 @@ final class CompletionQueue {
                     // We used mixed mode and this was a 32 byte CQE, let's increment the head once more.
                     ringHead++;
                 } else if (cqeLength == Native.CQE32_SIZE) {
-                    extraCqeData = extraCqeData(cqeIdx + 1);
+                    extraCqeData = extraCqeData(cqeIdx);
                 } else {
                     extraCqeData = null;
                 }

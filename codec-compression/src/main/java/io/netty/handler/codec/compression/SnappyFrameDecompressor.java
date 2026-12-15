@@ -44,8 +44,10 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
     private static final int MIN_UNCOMPRESSED_DATA_SIZE = 4;
     // See https://github.com/google/snappy/blob/1.1.9/framing_format.txt#L82
     private static final int MAX_DECOMPRESSED_DATA_SIZE = 65536;
-    // See https://github.com/google/snappy/blob/1.1.9/framing_format.txt#L82
-    private static final int MAX_COMPRESSED_CHUNK_SIZE = 16777216 - 1;
+    // The largest chunk that can decode to MAX_DECOMPRESSED_DATA_SIZE: a 4-byte checksum, a preamble of up to
+    // 5 bytes, and 6 bytes per decoded byte, which is a 1-byte literal with a 4-byte length.
+    // The chunk header could declare up to 16777215 bytes, and all of them are buffered before decoding.
+    private static final int MAX_COMPRESSED_CHUNK_SIZE = 4 + 5 + 6 * MAX_DECOMPRESSED_DATA_SIZE;
     // A compressed chunk contains a 4-byte masked checksum followed by a Snappy stream.
     private static final int MIN_COMPRESSED_CHUNK_SIZE = 5;
 
@@ -206,8 +208,13 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
 
                     in.skipBytes(4);
                     int checksum = in.readIntLE();
+                    // Decode only within the boundary of this chunk.
+                    ByteBuf compressed = in.readSlice(chunkLength - 4);
 
-                    int uncompressedSize = snappy.getPreamble(in);
+                    int uncompressedSize = snappy.peekPreamble(compressed);
+                    if (uncompressedSize < 0) {
+                        throw new DecompressionException("Received COMPRESSED_DATA with an incomplete preamble");
+                    }
                     if (uncompressedSize > MAX_DECOMPRESSED_DATA_SIZE) {
                         throw new DecompressionException("Received COMPRESSED_DATA that contains" +
                                 " uncompressed data that exceeds " + MAX_DECOMPRESSED_DATA_SIZE + " bytes");
@@ -215,17 +222,19 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
 
                     ByteBuf uncompressed = allocator.buffer(uncompressedSize, MAX_DECOMPRESSED_DATA_SIZE);
                     try {
+                        snappy.decode(compressed, uncompressed);
+                        if (compressed.isReadable() || !snappy.isAtElementBoundary()) {
+                            throw new DecompressionException("Received COMPRESSED_DATA that ends with " +
+                                    "trailing or incomplete data");
+                        }
+                        if (uncompressed.readableBytes() != uncompressedSize) {
+                            throw new DecompressionException("Received COMPRESSED_DATA that decodes to " +
+                                    uncompressed.readableBytes() + " bytes, but its preamble declares " +
+                                    uncompressedSize + " bytes");
+                        }
                         if (validateChecksums) {
-                            int oldWriterIndex = in.writerIndex();
-                            try {
-                                in.writerIndex(in.readerIndex() + chunkLength - 4);
-                                snappy.decode(in, uncompressed);
-                            } finally {
-                                in.writerIndex(oldWriterIndex);
-                            }
-                            validateChecksum(checksum, uncompressed, 0, uncompressed.writerIndex());
-                        } else {
-                            snappy.decode(in.readSlice(chunkLength - 4), uncompressed);
+                            validateChecksum(checksum, uncompressed, uncompressed.readerIndex(),
+                                    uncompressed.readableBytes());
                         }
                         pendingOutput = uncompressed;
                         uncompressed = null;
@@ -233,8 +242,8 @@ public final class SnappyFrameDecompressor extends InputBufferingDecompressor {
                         if (uncompressed != null) {
                             uncompressed.release();
                         }
+                        snappy.reset();
                     }
-                    snappy.reset();
                     return;
             }
         }
