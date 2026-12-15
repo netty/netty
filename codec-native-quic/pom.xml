@@ -55,7 +55,7 @@
     <boringsslBranch>main</boringsslBranch>
     <!-- If this is changed, quicheBoringVersion below might need to be changed as well: the boring crate must only call
          BoringSSL APIs that exist in the BoringSSL commit we build against. -->
-    <boringsslCommitSha>1008a51a02ec2201d94231580b76781de5dd4eed</boringsslCommitSha>
+    <boringsslCommitSha>2f4ec20ed2b12697d08bca029597f9fbf7d9bb0f</boringsslCommitSha>
     <quicheSourceDir>${project.build.directory}/quiche-source</quicheSourceDir>
     <quicheBuildDir>${quicheSourceDir}/target/release</quicheBuildDir>
     <quicheHomeDir>${project.build.directory}/quiche</quicheHomeDir>
@@ -68,7 +68,7 @@
          pick the newest release on every build. A new boring release can call BoringSSL APIs that are newer than
          boringsslCommitSha and break the build (as boring 5.7.2 did against d03dbc3e), so pin the exact version we
          have verified against that commit. When bumping boringsslCommitSha, this can be bumped together with it. -->
-    <quicheBoringVersion>5.6.1</quicheBoringVersion>
+    <quicheBoringVersion>5.7.2</quicheBoringVersion>
     <generatedSourcesDir>${project.build.directory}/generated-sources</generatedSourcesDir>
     <templateDir>${project.build.directory}/template</templateDir>
     <cargoTarget />
