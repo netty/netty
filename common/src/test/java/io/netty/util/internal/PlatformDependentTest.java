@@ -45,6 +45,8 @@ public class PlatformDependentTest {
                 PlatformDependent.newMpscQueue(16).getClass().getName());
         assertEquals("org.jctools.queues.varhandle.SpscLinkedVarHandleQueue",
                 PlatformDependent.newSpscQueue().getClass().getName());
+        assertEquals("org.jctools.queues.varhandle.SpscUnboundedVarHandleArrayQueue",
+                PlatformDependent.newChunkedSpscQueue(16).getClass().getName());
         assertEquals("org.jctools.queues.varhandle.MpscVarHandleArrayQueue",
                 PlatformDependent.newFixedMpscQueue(16).getClass().getName());
         assertEquals("org.jctools.queues.varhandle.unpadded.MpscVarHandleUnpaddedArrayQueue",

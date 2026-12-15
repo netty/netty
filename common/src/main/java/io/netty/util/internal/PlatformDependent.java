@@ -23,11 +23,13 @@ import org.jctools.queues.MpscArrayQueue;
 import org.jctools.queues.MpscChunkedArrayQueue;
 import org.jctools.queues.MpscUnboundedArrayQueue;
 import org.jctools.queues.SpscLinkedQueue;
+import org.jctools.queues.SpscUnboundedArrayQueue;
 import org.jctools.queues.atomic.MpmcAtomicArrayQueue;
 import org.jctools.queues.atomic.MpscAtomicArrayQueue;
 import org.jctools.queues.atomic.MpscChunkedAtomicArrayQueue;
 import org.jctools.queues.atomic.MpscUnboundedAtomicArrayQueue;
 import org.jctools.queues.atomic.SpscLinkedAtomicQueue;
+import org.jctools.queues.atomic.SpscUnboundedAtomicArrayQueue;
 import org.jctools.queues.atomic.unpadded.MpscAtomicUnpaddedArrayQueue;
 import org.jctools.queues.unpadded.MpscUnpaddedArrayQueue;
 import org.jctools.queues.varhandle.MpmcVarHandleArrayQueue;
@@ -35,6 +37,7 @@ import org.jctools.queues.varhandle.MpscChunkedVarHandleArrayQueue;
 import org.jctools.queues.varhandle.MpscUnboundedVarHandleArrayQueue;
 import org.jctools.queues.varhandle.MpscVarHandleArrayQueue;
 import org.jctools.queues.varhandle.SpscLinkedVarHandleQueue;
+import org.jctools.queues.varhandle.SpscUnboundedVarHandleArrayQueue;
 import org.jctools.queues.varhandle.unpadded.MpscVarHandleUnpaddedArrayQueue;
 import org.jctools.util.Pow2;
 import org.jctools.util.UnsafeAccess;
@@ -1319,6 +1322,10 @@ public final class PlatformDependent {
             return new SpscLinkedVarHandleQueue<T>();
         }
 
+        static <T> Queue<T> newSpscUnboundedQueue(final int chunkSize) {
+            return new SpscUnboundedVarHandleArrayQueue<T>(chunkSize);
+        }
+
         static <T> Queue<T> newFixedMpscQueue(final int capacity) {
             return new MpscVarHandleArrayQueue<T>(capacity);
         }
@@ -1369,6 +1376,22 @@ public final class PlatformDependent {
         return hasJctoolsVarHandle() ?
                 VarHandleQueueHolder.newSpscQueue() :
                 new SpscLinkedAtomicQueue<T>();
+    }
+
+    /**
+     * Create a new unbounded {@link Queue} which is safe to use for single producer (one thread!) and a single
+     * consumer (one thread!).
+     * The queue grows in units of the given chunk size.
+     *
+     * @param chunkSize the number of elements per chunk; rounded up to a power of two.
+     */
+    public static <T> Queue<T> newChunkedSpscQueue(final int chunkSize) {
+        if (hasUnsafe()) {
+            return new SpscUnboundedArrayQueue<T>(chunkSize);
+        }
+        return hasJctoolsVarHandle() ?
+                VarHandleQueueHolder.<T>newSpscUnboundedQueue(chunkSize) :
+                new SpscUnboundedAtomicArrayQueue<T>(chunkSize);
     }
 
     /**
