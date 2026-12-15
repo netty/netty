@@ -62,6 +62,17 @@ final class SignatureAlgorithmConverter {
         if ("ed448".equalsIgnoreCase(opensslName)) {
             return "Ed448";
         }
+        // ML-DSA names carry no hash either.
+        // BoringSSL, see SSL_get_signature_algorithm_name(...), and OpenSSL, see OBJ_nid2ln(...).
+        if ("mldsa44".equals(opensslName) || "ML-DSA-44".equals(opensslName)) {
+            return "ML-DSA-44";
+        }
+        if ("mldsa65".equals(opensslName) || "ML-DSA-65".equals(opensslName)) {
+            return "ML-DSA-65";
+        }
+        if ("mldsa87".equals(opensslName) || "ML-DSA-87".equals(opensslName)) {
+            return "ML-DSA-87";
+        }
         Matcher matcher = PATTERN.matcher(opensslName);
         if (matcher.matches()) {
             String group1 = matcher.group(1);
