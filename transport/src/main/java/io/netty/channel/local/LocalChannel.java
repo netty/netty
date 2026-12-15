@@ -149,6 +149,14 @@ public class LocalChannel extends AbstractChannel {
         return state == State.CONNECTED;
     }
 
+    /**
+     * Create the message queue for the channel.
+     * The queue must have at least single-producer/single-consumer safety properties.
+     * <p>
+     * <strong>Note:</strong> This method is called during object construction,
+     * and must not share the {@code this} reference.
+     * @return The queue implementation to use.
+     */
     protected Queue<Object> newQueue() {
         return PlatformDependent.newChunkedSpscQueue(CHUNK_SIZE);
     }
