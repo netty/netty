@@ -181,6 +181,10 @@ public interface ChannelConfig {
 
     /**
      * Set the {@link RecvByteBufAllocator} which is used for the channel to allocate receive buffers.
+     * <p>
+     * If the allocator is a {@link DefaultMaxMessagesRecvByteBufAllocator} whose
+     * {@link MaxMessagesRecvByteBufAllocator#maxMessagesPerRead()} was never set, it is modified to use this
+     * channel's current value. An instance shared between channels keeps the value of the first channel it was set on.
      */
     ChannelConfig setRecvByteBufAllocator(RecvByteBufAllocator allocator);
 

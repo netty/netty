@@ -27,12 +27,16 @@ import java.util.List;
 
 /**
  * Decompresses a {@link ByteBuf} encoded with the brotli format.
- *
+ * <p>
  * See <a href="https://github.com/google/brotli">brotli</a>.
  */
 public final class BrotliDecoder extends ByteToMessageDecoder {
 
     private static final int DEFAULT_MAX_FORWARD_BYTES = CompressionUtil.DEFAULT_MAX_FORWARD_BYTES;
+    private static final int DEFAULT_INPUT_BUFFER_SIZE = 8 * 1024;
+    // Output buffer size while the forwarding threshold is zero or negative: such a threshold forwards every buffer
+    // that has content, but cannot size one.
+    static final int DEFAULT_OUTPUT_BUFFER_SIZE = 64 * 1024;
 
     private enum State {
         DONE, NEEDS_MORE_INPUT, ERROR
@@ -47,16 +51,19 @@ public final class BrotliDecoder extends ByteToMessageDecoder {
     }
 
     private final int inputBufferSize;
+    private final int outputBufferSize;
+    private final int maxForwardBytes;
     private DecoderJNI.Wrapper decoder;
     private boolean destroyed;
     private boolean needsRead;
+    private boolean pulledSinceLastPush;
     private ByteBuf accumBuffer;
 
     /**
      * Creates a new BrotliDecoder with a default 8kB input buffer
      */
     public BrotliDecoder() {
-        this(8 * 1024);
+        this(DEFAULT_INPUT_BUFFER_SIZE);
     }
 
     /**
@@ -64,11 +71,47 @@ public final class BrotliDecoder extends ByteToMessageDecoder {
      * @param inputBufferSize desired size of the input buffer in bytes
      */
     public BrotliDecoder(int inputBufferSize) {
+        this(inputBufferSize == 0 ? DEFAULT_INPUT_BUFFER_SIZE : inputBufferSize, 0, DEFAULT_MAX_FORWARD_BYTES);
+    }
+
+    /**
+     * Creates a new BrotliDecoder
+     * @param inputBufferSize desired size of the input buffer in bytes
+     * @param outputBufferSize desired max size of the output buffer in bytes
+     *                         (produce multiple output buffers if exceeded)
+     */
+    public BrotliDecoder(int inputBufferSize, int outputBufferSize) {
+        this(ObjectUtil.checkPositive(inputBufferSize, "inputBufferSize"),
+                ObjectUtil.checkPositive(outputBufferSize, "outputBufferSize"), DEFAULT_MAX_FORWARD_BYTES);
+    }
+
+    // An outputBufferSize of 0 takes defaultMaxForwardBytes instead. Package-private for testing, as that default is
+    // read from a system property once per JVM.
+    BrotliDecoder(int inputBufferSize, int outputBufferSize, int defaultMaxForwardBytes) {
         this.inputBufferSize = ObjectUtil.checkPositive(inputBufferSize, "inputBufferSize");
+        this.maxForwardBytes = outputBufferSize > 0 ? outputBufferSize : defaultMaxForwardBytes;
+        this.outputBufferSize = maxForwardBytes > 0 ? maxForwardBytes : DEFAULT_OUTPUT_BUFFER_SIZE;
+    }
+
+    /**
+     * Creates a new {@link BrotliDecoder} that use the {@code maxAllocation}
+     * semantics: the supplied value bounds the size of the emitted decompressed chunks.
+     * The input buffer size stays at the decoder's default.
+     *
+     * @param maxAllocation maximum size, in bytes, of each decompressed output
+     *                      buffer forwarded downstream; if {@code 0}, the
+     *                      decoder's default output cap is used.
+     */
+    public static BrotliDecoder newDecoderWithMaxAllocation(int maxAllocation) {
+        ObjectUtil.checkPositiveOrZero(maxAllocation, "maxAllocation");
+        return maxAllocation > 0 ?
+                new BrotliDecoder(DEFAULT_INPUT_BUFFER_SIZE, maxAllocation) :
+                new BrotliDecoder();
     }
 
     private void forwardOutput(ChannelHandlerContext ctx) {
-        ByteBuffer nativeBuffer = decoder.pull();
+        ByteBuffer nativeBuffer = decoder.pull(outputBufferSize);
+        pulledSinceLastPush = true;
         // nativeBuffer actually wraps brotli's internal buffer so we need to copy its content
         int remaining = nativeBuffer.remaining();
         if (accumBuffer == null) {
@@ -76,7 +119,7 @@ public final class BrotliDecoder extends ByteToMessageDecoder {
         }
         accumBuffer.writeBytes(nativeBuffer);
         needsRead = false;
-        if (accumBuffer.readableBytes() >= DEFAULT_MAX_FORWARD_BYTES) {
+        if (accumBuffer.isReadable() && accumBuffer.readableBytes() >= maxForwardBytes) {
             ctx.fireChannelRead(accumBuffer);
             accumBuffer = null;
         }
@@ -98,22 +141,29 @@ public final class BrotliDecoder extends ByteToMessageDecoder {
                     return State.DONE;
 
                 case OK:
-                    decoder.push(0);
+                    push(0);
                     break;
 
                 case NEEDS_MORE_INPUT:
-                    if (decoder.hasOutput()) {
+                    while (decoder.hasOutput()) {
                         forwardOutput(ctx);
                     }
 
                     if (!input.isReadable()) {
+                        if (pulledSinceLastPush) {
+                            // After a pull, the decoder reports NEEDS_MORE_INPUT as soon as all pushed input is
+                            // consumed, even if it could still produce more output from its internal state
+                            // (e.g. a long back-reference). Push without new input to find out.
+                            push(0);
+                            break;
+                        }
                         return State.NEEDS_MORE_INPUT;
                     }
 
                     ByteBuffer decoderInputBuffer = decoder.getInputBuffer();
                     decoderInputBuffer.clear();
                     int readBytes = readBytes(input, decoderInputBuffer);
-                    decoder.push(readBytes);
+                    push(readBytes);
                     break;
 
                 case NEEDS_MORE_OUTPUT:
@@ -124,6 +174,11 @@ public final class BrotliDecoder extends ByteToMessageDecoder {
                     return State.ERROR;
             }
         }
+    }
+
+    private void push(int length) {
+        pulledSinceLastPush = false;
+        decoder.push(length);
     }
 
     private static int readBytes(ByteBuf in, ByteBuffer dest) {

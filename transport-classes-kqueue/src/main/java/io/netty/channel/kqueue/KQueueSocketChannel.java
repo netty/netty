@@ -23,11 +23,9 @@ import io.netty.channel.socket.ServerSocketChannel;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.SocketProtocolFamily;
 import io.netty.channel.unix.IovArray;
-import io.netty.util.concurrent.GlobalEventExecutor;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
-import java.util.concurrent.Executor;
 
 public final class KQueueSocketChannel extends AbstractKQueueStreamChannel implements SocketChannel {
     private final KQueueSocketChannelConfig config;
@@ -97,7 +95,8 @@ public final class KQueueSocketChannel extends AbstractKQueueStreamChannel imple
                         int bytesSent = socket.connectx(
                                 (InetSocketAddress) localAddress, (InetSocketAddress) remoteAddress, iov, true);
                         writeFilter(true);
-                        outbound.removeBytes(Math.abs(bytesSent));
+                        // The written data is removed once the connect is complete.
+                        fastOpenDataSent(outbound, initialData, Math.abs(bytesSent));
                         // The `connectx` method returns a negative number if connection is in-progress.
                         // So we should return `true` to indicate that connection was established, if it's positive.
                         return bytesSent > 0;
@@ -108,33 +107,5 @@ public final class KQueueSocketChannel extends AbstractKQueueStreamChannel imple
             }
         }
         return super.doConnect0(remoteAddress, localAddress);
-    }
-
-    @Override
-    protected AbstractKQueueUnsafe newUnsafe() {
-        return new KQueueSocketChannelUnsafe();
-    }
-
-    private final class KQueueSocketChannelUnsafe extends KQueueStreamUnsafe {
-        @Override
-        protected Executor prepareToClose() {
-            try {
-                // Check isOpen() first as otherwise it will throw a RuntimeException
-                // when call getSoLinger() as the fd is not valid anymore.
-                if (isOpen() && config().getSoLinger() > 0) {
-                    // We need to cancel this key of the channel so we may not end up in a eventloop spin
-                    // because we try to read or write until the actual close happens which may be later due
-                    // SO_LINGER handling.
-                    // See https://github.com/netty/netty/issues/4449
-                    doDeregister();
-                    return GlobalEventExecutor.INSTANCE;
-                }
-            } catch (Throwable ignore) {
-                // Ignore the error as the underlying channel may be closed in the meantime and so
-                // getSoLinger() may produce an exception. In this case we just return null.
-                // See https://github.com/netty/netty/issues/4449
-            }
-            return null;
-        }
     }
 }

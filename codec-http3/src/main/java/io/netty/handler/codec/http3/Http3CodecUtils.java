@@ -29,8 +29,11 @@ import io.netty.util.internal.StringUtil;
 import org.jetbrains.annotations.Nullable;
 
 import static io.netty.channel.ChannelFutureListener.CLOSE_ON_FAILURE;
+import static io.netty.handler.codec.http.HttpScheme.HTTP;
+import static io.netty.handler.codec.http.HttpScheme.HTTPS;
 import static io.netty.handler.codec.http3.Http3ErrorCode.H3_INTERNAL_ERROR;
 import static io.netty.handler.codec.quic.QuicStreamType.UNIDIRECTIONAL;
+import static io.netty.util.AsciiString.contentEqualsIgnoreCase;
 
 final class Http3CodecUtils {
 
@@ -56,6 +59,15 @@ final class Http3CodecUtils {
     static final int HTTP3_PUSH_STREAM_TYPE = 0x01;
     static final int HTTP3_QPACK_ENCODER_STREAM_TYPE = 0x02;
     static final int HTTP3_QPACK_DECODER_STREAM_TYPE = 0x03;
+
+    /**
+     * Default is unlimited in the RFC but we want to enforce some "security" default limit.
+     * See <a href="https://datatracker.ietf.org/doc/html/rfc9114#section-4.2.2">RFC9114 Section 4.2.2</a>.
+     */
+    static final long DEFAULT_MAX_FIELD_SECTION_SIZE = 8192;
+
+    // Let's use 32kb as max
+    static final int DEFAULT_MAX_UNKNOWN_FRAME_PAYLOAD_LENGTH = 32 * 1024;
 
     private Http3CodecUtils() { }
 
@@ -321,5 +333,16 @@ final class Http3CodecUtils {
         if (ch.type() != UNIDIRECTIONAL) {
             throw new IllegalArgumentException("Invalid stream type: " + ch.type() + " for stream: " + ch.streamId());
         }
+    }
+
+    /**
+     * Returns {@code true} if the scheme is either HTTP or HTTPS.
+     *
+     * @param scheme    the scheme
+     * @return          {@code true} if the scheme is either HTTP or HTTPS.
+     */
+    static boolean isHttpOrHttpsScheme(@Nullable CharSequence scheme) {
+        return scheme != null && (contentEqualsIgnoreCase(scheme, HTTP.name()) ||
+            contentEqualsIgnoreCase(scheme, HTTPS.name()));
     }
 }

@@ -26,6 +26,8 @@ import io.netty.handler.codec.http2.Http2FrameWriter.Configuration;
 import io.netty.handler.codec.http2.Http2HeadersEncoder.SensitivityDetector;
 import io.netty.util.LeakPresenceDetector;
 import io.netty.util.internal.PlatformDependent;
+import io.netty.util.internal.logging.InternalLogger;
+import io.netty.util.internal.logging.InternalLoggerFactory;
 
 import static io.netty.buffer.Unpooled.directBuffer;
 import static io.netty.buffer.Unpooled.unreleasableBuffer;
@@ -72,6 +74,8 @@ import static java.lang.Math.min;
  * A {@link Http2FrameWriter} that supports all frame types defined by the HTTP/2 specification.
  */
 public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSizePolicy, Configuration {
+    private static final InternalLogger logger = InternalLoggerFactory.getInstance(DefaultHttp2FrameWriter.class);
+
     private static final String STREAM_ID = "Stream ID";
     private static final String STREAM_DEPENDENCY = "Stream Dependency";
     /**
@@ -322,6 +326,7 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
         try {
             checkNotNull(settings, "settings");
             int payloadLength = SETTING_ENTRY_LENGTH * settings.size();
+            verifyPayloadLength(SETTINGS, payloadLength);
             ByteBuf buf = ctx.alloc().buffer(FRAME_HEADER_LENGTH + payloadLength);
             writeFrameHeaderInternal(buf, payloadLength, SETTINGS, new Http2Flags(), 0);
             for (Http2Settings.PrimitiveEntry<Long> entry : settings.entries()) {
@@ -360,6 +365,7 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
     public ChannelFuture writePushPromise(ChannelHandlerContext ctx, int streamId,
             int promisedStreamId, Http2Headers headers, int padding, ChannelPromise promise) {
         ByteBuf headerBlock = null;
+        ByteBuf fragment = null;
         SimpleChannelPromiseAggregator promiseAggregator =
                 new SimpleChannelPromiseAggregator(promise, ctx.channel(), ctx.executor());
         try {
@@ -376,7 +382,7 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             // INT_FIELD_LENGTH is for the length of the promisedStreamId
             int nonFragmentLength = INT_FIELD_LENGTH + padding;
             int maxFragmentLength = maxFrameSize - nonFragmentLength;
-            ByteBuf fragment = headerBlock.readRetainedSlice(min(headerBlock.readableBytes(), maxFragmentLength));
+            fragment = headerBlock.readRetainedSlice(min(headerBlock.readableBytes(), maxFragmentLength));
 
             flags.endOfHeaders(!headerBlock.isReadable());
 
@@ -391,6 +397,7 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
 
             // Write the first fragment.
             ctx.write(fragment, promiseAggregator.newPromise());
+            fragment = null;
 
             // Write out the padding, if any.
             if (paddingBytes(padding) > 0) {
@@ -407,6 +414,9 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             promiseAggregator.doneAllocatingPromises();
             PlatformDependent.throwException(t);
         } finally {
+            if (fragment != null) {
+                fragment.release();
+            }
             if (headerBlock != null) {
                 headerBlock.release();
             }
@@ -422,6 +432,15 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
         try {
             verifyStreamOrConnectionId(lastStreamId, "Last Stream ID");
             verifyErrorCode(errorCode);
+
+            // GOAWAY must still be sent, so instead of rejecting oversized debug data truncate it to fit into
+            // SETTINGS_MAX_FRAME_SIZE together with the 8 bytes of last stream id and error code.
+            int maxDebugDataLength = maxFrameSize - 8;
+            if (debugData.readableBytes() > maxDebugDataLength) {
+                logger.warn("GOAWAY debug data of {} bytes exceeds the maximum of {} bytes allowed by " +
+                        "SETTINGS_MAX_FRAME_SIZE, truncating it.", debugData.readableBytes(), maxDebugDataLength);
+                debugData = debugData.readSlice(maxDebugDataLength);
+            }
 
             int payloadLength = 8 + debugData.readableBytes();
             ByteBuf buf = ctx.alloc().buffer(GO_AWAY_FRAME_HEADER_LENGTH);
@@ -472,6 +491,9 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
                 new SimpleChannelPromiseAggregator(promise, ctx.channel(), ctx.executor());
         try {
             verifyStreamOrConnectionId(streamId, STREAM_ID);
+            // RFC 9113 Section 4.2: SETTINGS_MAX_FRAME_SIZE applies to the payload of every frame. The semantics of
+            // a generic frame are unknown so it cannot be split, the write must fail instead.
+            verifyPayloadLength(frameType, payload.readableBytes());
             ByteBuf buf = ctx.alloc().buffer(FRAME_HEADER_LENGTH);
             // Assume nothing below will throw until buf is written. That way we don't have to take care of ownership
             // in the catch block.
@@ -498,13 +520,14 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             int streamId, Http2Headers headers, int padding, boolean endStream,
             boolean hasPriority, int streamDependency, short weight, boolean exclusive, ChannelPromise promise) {
         ByteBuf headerBlock = null;
+        ByteBuf fragment = null;
         SimpleChannelPromiseAggregator promiseAggregator =
                 new SimpleChannelPromiseAggregator(promise, ctx.channel(), ctx.executor());
         try {
             verifyStreamId(streamId, STREAM_ID);
+            verifyPadding(padding);
             if (hasPriority) {
                 verifyStreamOrConnectionId(streamDependency, STREAM_DEPENDENCY);
-                verifyPadding(padding);
                 verifyWeight(weight);
             }
 
@@ -518,7 +541,7 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             // Read the first fragment (possibly everything).
             int nonFragmentBytes = padding + flags.getNumPriorityBytes();
             int maxFragmentLength = maxFrameSize - nonFragmentBytes;
-            ByteBuf fragment = headerBlock.readRetainedSlice(min(headerBlock.readableBytes(), maxFragmentLength));
+            fragment = headerBlock.readRetainedSlice(min(headerBlock.readableBytes(), maxFragmentLength));
 
             // Set the end of headers flag for the first frame.
             flags.endOfHeaders(!headerBlock.isReadable());
@@ -538,6 +561,7 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
 
             // Write the first fragment.
             ctx.write(fragment, promiseAggregator.newPromise());
+            fragment = null;
 
             // Write out the padding, if any.
             if (paddingBytes(padding) > 0) {
@@ -554,6 +578,9 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             promiseAggregator.doneAllocatingPromises();
             PlatformDependent.throwException(t);
         } finally {
+            if (fragment != null) {
+                fragment.release();
+            }
             if (headerBlock != null) {
                 headerBlock.release();
             }
@@ -569,33 +596,46 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
         Http2Flags flags = new Http2Flags();
 
         if (headerBlock.isReadable()) {
-
             int fragmentReadableBytes;
             ByteBuf buf = null;
-
-            do {
-                fragmentReadableBytes = min(headerBlock.readableBytes(), maxFrameSize);
-                ByteBuf fragment = headerBlock.readRetainedSlice(fragmentReadableBytes);
-
-                if (headerBlock.isReadable()) {
-                    if (buf == null) {
-                        buf = ctx.alloc().buffer(CONTINUATION_FRAME_HEADER_LENGTH);
-                        writeFrameHeaderInternal(buf, fragmentReadableBytes, CONTINUATION, flags, streamId);
+            try {
+                do {
+                    fragmentReadableBytes = min(headerBlock.readableBytes(), maxFrameSize);
+                    ByteBuf fragment = headerBlock.readRetainedSlice(fragmentReadableBytes);
+                    boolean fragmentWritten = false;
+                    try {
+                        if (headerBlock.isReadable()) {
+                            if (buf == null) {
+                                buf = ctx.alloc().buffer(CONTINUATION_FRAME_HEADER_LENGTH);
+                                writeFrameHeaderInternal(buf, fragmentReadableBytes, CONTINUATION, flags, streamId);
+                            }
+                            ctx.write(buf.retainedSlice(), promiseAggregator.newPromise());
+                        } else {
+                            // The frame header is different for the last frame, so re-allocate and release
+                            // the old buffer
+                            if (buf != null) {
+                                buf.release();
+                                buf = null;
+                            }
+                            flags = flags.endOfHeaders(true);
+                            buf = ctx.alloc().buffer(CONTINUATION_FRAME_HEADER_LENGTH);
+                            writeFrameHeaderInternal(buf, fragmentReadableBytes, CONTINUATION, flags, streamId);
+                            ctx.write(buf, promiseAggregator.newPromise());
+                            buf = null;
+                        }
+                        ctx.write(fragment, promiseAggregator.newPromise());
+                        fragmentWritten = true;
+                    } finally {
+                        if (!fragmentWritten) {
+                            fragment.release();
+                        }
                     }
-                    ctx.write(buf.retainedSlice(), promiseAggregator.newPromise());
-                } else {
-                    // The frame header is different for the last frame, so re-allocate and release the old buffer
-                    if (buf != null) {
-                       buf.release();
-                    }
-                    flags = flags.endOfHeaders(true);
-                    buf = ctx.alloc().buffer(CONTINUATION_FRAME_HEADER_LENGTH);
-                    writeFrameHeaderInternal(buf, fragmentReadableBytes, CONTINUATION, flags, streamId);
-                    ctx.write(buf, promiseAggregator.newPromise());
+                } while (headerBlock.isReadable());
+            } finally {
+                if (buf != null) {
+                    buf.release();
                 }
-                ctx.write(fragment, promiseAggregator.newPromise());
-
-            } while (headerBlock.isReadable());
+            }
         }
         return promiseAggregator;
     }
@@ -634,6 +674,14 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
     private static void verifyErrorCode(long errorCode) {
         if (errorCode < 0 || errorCode > MAX_UNSIGNED_INT) {
             throw new IllegalArgumentException("Invalid errorCode: " + errorCode);
+        }
+    }
+
+    private void verifyPayloadLength(byte frameType, int payloadLength) {
+        if (payloadLength > maxFrameSize) {
+            throw new IllegalArgumentException("Payload length " + payloadLength + " of frame type 0x" +
+                    Integer.toHexString(frameType & 0xFF) + " exceeds the maximum frame size " + maxFrameSize +
+                    " advertised by the remote peer.");
         }
     }
 

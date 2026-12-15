@@ -18,15 +18,20 @@ package io.netty.handler.codec.stomp;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.EncoderException;
 import io.netty.util.AsciiString;
 import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 
 import static io.netty.handler.codec.stomp.StompTestConstants.SEND_FRAME_UTF8;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -124,13 +129,79 @@ public class StompSubframeEncoderTest {
     }
 
     @Test
+    void mustRejectNulCharacterInHeaders() {
+        // The NUL character has no escape and is always rejected.
+        StompFrame frame1 = new DefaultStompFrame(StompCommand.MESSAGE);
+        frame1.headers()
+                .add("header\0", "value");
+        assertThatThrownBy(() -> channel.writeOutbound(frame1))
+                .isInstanceOf(EncoderException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("illegal character");
+
+        StompFrame frame2 = new DefaultStompFrame(StompCommand.CONNECT);
+        frame2.headers()
+                .add("header", "value\0");
+        assertThatThrownBy(() -> channel.writeOutbound(frame2))
+                .isInstanceOf(EncoderException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("illegal character");
+    }
+
+    @Test
+    void mustRejectNulCharacterInContentWithoutContentLength() {
+        // Without a content-length header the receiver ends the frame at the first NUL octet and parses
+        // the rest of the content as further frames.
+        StompFrame frame = new DefaultStompFrame(StompCommand.MESSAGE,
+                Unpooled.copiedBuffer("hello\0ERROR\nmessage:injected\n\n", CharsetUtil.UTF_8));
+        frame.headers().set(StompHeaders.SUBSCRIPTION, "0");
+        assertThatThrownBy(() -> channel.writeOutbound(frame))
+                .isInstanceOf(EncoderException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("content-length");
+        assertEquals(0, frame.refCnt());
+    }
+
+    @Test
+    void testNulCharacterInContentWithContentLength() {
+        String body = "hello\0world";
+        StompFrame frame = new DefaultStompFrame(StompCommand.MESSAGE, Unpooled.copiedBuffer(body, CharsetUtil.UTF_8));
+        frame.headers().set(StompHeaders.CONTENT_LENGTH, Integer.toString(body.length()));
+        assertTrue(channel.writeOutbound(frame));
+
+        ByteBuf stompBuffer = channel.readOutbound();
+        assertNotNull(stompBuffer);
+        assertNull(channel.readOutbound());
+
+        EmbeddedChannel decoder = new EmbeddedChannel(new StompSubframeDecoder(), new StompSubframeAggregator(1024));
+        assertTrue(decoder.writeInbound(stompBuffer));
+        StompFrame decoded = decoder.readInbound();
+        assertNotNull(decoded);
+        assertEquals(body, decoded.content().toString(CharsetUtil.UTF_8));
+        assertTrue(decoded.release());
+        assertNull(decoder.readInbound());
+        assertFalse(decoder.finish());
+    }
+
+    @Test
+    void mustRejectEmptyHeaderNames() {
+        StompFrame frame1 = new DefaultStompFrame(StompCommand.MESSAGE);
+        frame1.headers()
+                .add("", "value");
+        assertThatThrownBy(() -> channel.writeOutbound(frame1))
+                .isInstanceOf(EncoderException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("empty header name");
+    }
+
+    @Test
     void testNotEscapeStompHeadersForConnectCommand() {
         String expectedStompFrame = "CONNECT\n"
-                + "colonHeaderName-::colonHeaderValue-:\n"
+                + "backslashHeaderName-\\:backslashHeaderValue-\\\n"
                 + '\n' + '\0';
         StompFrame connectFrame = new DefaultStompFrame(StompCommand.CONNECT);
         connectFrame.headers()
-                  .add("colonHeaderName-:", "colonHeaderValue-:");
+                  .add("backslashHeaderName-\\", "backslashHeaderValue-\\");
 
         assertTrue(channel.writeOutbound(connectFrame));
 
@@ -142,14 +213,61 @@ public class StompSubframeEncoderTest {
         assertTrue(stompBuffer.release());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "CONNECT, '\r'", "CONNECT, '\n'", "CONNECT, '\0'", "CONNECT, ':'",
+            "CONNECTED, '\r'", "CONNECTED, '\n'", "CONNECTED, '\0'", "CONNECTED, ':'"
+    })
+    void mustRejectIllegalCharsInConnectionCommandHeaderNames(StompCommand command, char illegalChar) {
+        StompFrame frame = new DefaultStompFrame(command);
+        frame.headers()
+                .add("header" + illegalChar, "value");
+        assertThatThrownBy(() -> channel.writeOutbound(frame))
+                .isInstanceOf(EncoderException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("illegal character");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "CONNECT, '\r'", "CONNECT, '\n'", "CONNECT, '\0'",
+            "CONNECTED, '\r'", "CONNECTED, '\n'", "CONNECTED, '\0'"
+    })
+    void mustRejectIllegalCharsInConnectionCommandHeaderValues(StompCommand command, char illegalChar) {
+        StompFrame frame = new DefaultStompFrame(command);
+        frame.headers()
+                .add("header", "value" + illegalChar);
+        assertThatThrownBy(() -> channel.writeOutbound(frame))
+                .isInstanceOf(EncoderException.class)
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("illegal character");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CONNECT", "CONNECTED"})
+    void mustAllowColonInConnectionCommandHeaderValues(String commandName) {
+        StompFrame frame = new DefaultStompFrame(StompCommand.valueOf(commandName));
+        frame.headers().add("url", "http://example.com:8080/path");
+
+        assertTrue(channel.writeOutbound(frame));
+
+        ByteBuf stompBuffer = channel.readOutbound();
+        assertNotNull(stompBuffer);
+        assertNull(channel.readOutbound());
+
+        assertEquals(commandName + "\nurl:http://example.com:8080/path\n\n\0",
+                stompBuffer.toString(StandardCharsets.UTF_8));
+        assertTrue(stompBuffer.release());
+    }
+
     @Test
     void testNotEscapeStompHeadersForConnectedCommand() {
         String expectedStompFrame = "CONNECTED\n"
-                                    + "colonHeaderName-::colonHeaderValue-:\n"
+                                    + "backslashHeaderName-\\:backslashHeaderValue-\\\n"
                                     + '\n' + '\0';
         StompFrame connectedFrame = new DefaultStompFrame(StompCommand.CONNECTED);
         connectedFrame.headers()
-                    .add("colonHeaderName-:", "colonHeaderValue-:");
+                    .add("backslashHeaderName-\\", "backslashHeaderValue-\\");
 
         assertTrue(channel.writeOutbound(connectedFrame));
 

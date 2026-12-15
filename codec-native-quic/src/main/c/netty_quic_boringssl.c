@@ -97,6 +97,7 @@ static int sslTaskIdx = -1;
 static int sessionTicketCallbackIdx = -1;
 static int alpn_data_idx = -1;
 static int crypto_buffer_pool_idx = -1;
+static int verifyModeIdx = -1;
 
 static jint netty_boringssl_ssl_verify_none(JNIEnv* env, jclass clazz) {
     return SSL_VERIFY_NONE;
@@ -187,9 +188,15 @@ static STACK_OF(CRYPTO_BUFFER)* arrayToStack(JNIEnv* env, jobjectArray array, CR
         return NULL;
     }
     STACK_OF(CRYPTO_BUFFER) *stack = sk_CRYPTO_BUFFER_new_null();
+    if (stack == NULL) {
+        return NULL;
+    }
     int arrayLen = (*env)->GetArrayLength(env, array);
     for (int i = 0; i < arrayLen; i++) {
         jbyteArray bytes = (*env)->GetObjectArrayElement(env, array, i);
+        if (bytes == NULL) {
+            goto cleanup;
+        }
         int data_len = (*env)->GetArrayLength(env, bytes);
         uint8_t* data = (uint8_t*) (*env)->GetByteArrayElements(env, bytes, 0);
         if (data == NULL) {
@@ -245,7 +252,7 @@ static jobjectArray stackToArray(JNIEnv *e, const STACK_OF(CRYPTO_BUFFER)* stack
         (*e)->SetObjectArrayElement(e, array, i, bArray);
         // Delete the local reference as we not know how long the chain is and local references are otherwise
         // only freed once jni method returns.
-        (*e)->DeleteLocalRef(e, bArray);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, bArray);
         bArray = NULL;
     }
     return array;
@@ -290,6 +297,18 @@ static netty_boringssl_ssl_task_t* netty_boringssl_ssl_task_new(JNIEnv* e, jobje
     return sslTask;
 }
 
+// Clears a pending exception (if any) and returns 1 if there was one.
+// The callbacks below are called by BoringSSL while it processes the handshake, so we must not return to BoringSSL
+// (and so later call into Java again) with a pending exception, as JNI does not allow calling most JNI functions while
+// an exception is pending.
+static int netty_boringssl_clear_exception(JNIEnv* e) {
+    if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+        (*e)->ExceptionClear(e);
+        return 1;
+    }
+    return 0;
+}
+
 static void netty_boringssl_ssl_task_free(JNIEnv* e, netty_boringssl_ssl_task_t* sslTask) {
     if (sslTask == NULL) {
         return;
@@ -298,6 +317,7 @@ static void netty_boringssl_ssl_task_free(JNIEnv* e, netty_boringssl_ssl_task_t*
     if (sslTask->task != NULL) {
         // Execute the destroy method
         (*e)->CallVoidMethod(e, sslTask->task, sslTaskDestroyMethod);
+        netty_boringssl_clear_exception(e);
 
         // As we created a Global reference before we need to delete the reference as otherwise we will leak memory.
         (*e)->DeleteGlobalRef(e, sslTask->task);
@@ -565,7 +585,16 @@ const SSL_PRIVATE_KEY_METHOD netty_boringssl_private_key_method = {
 
 // See https://www.openssl.org/docs/man1.0.2/man3/SSL_set_cert_cb.html for return values.
 static int quic_certificate_cb(SSL* ssl, void* arg) {
+    // Declare and initialize everything that is used in the done: block up-front as jumping to it would otherwise
+    // skip the initialization and so result in using uninitialized variables.
     jclass certificateTaskClass = NULL;
+    jobjectArray authMethods = NULL;
+    jobjectArray issuers = NULL;
+    jbyteArray types = NULL;
+    EVP_PKEY* pkey = NULL;
+    const STACK_OF(CRYPTO_BUFFER) *cchain = NULL;
+    CRYPTO_BUFFER** certs = NULL;
+    int ret = 0;
     JNIEnv *e = NULL;
     if (quic_get_java_env(&e) != JNI_OK) {
         return 0;
@@ -575,9 +604,6 @@ static int quic_certificate_cb(SSL* ssl, void* arg) {
 
     // Let's check if we retried the operation and so have stored a sslTask that runs the certificiate callback.
     if (ssl_task == NULL) {
-        jobjectArray authMethods = NULL;
-        jobjectArray issuers = NULL;
-        jbyteArray types = NULL;
         if (SSL_is_server(ssl) == 1) {
             const STACK_OF(SSL_CIPHER) *ciphers = SSL_get_ciphers(ssl);
             int len = sk_SSL_CIPHER_num(ciphers);
@@ -589,10 +615,12 @@ static int quic_certificate_cb(SSL* ssl, void* arg) {
             for (int i = 0; i < len; i++) {
                 jstring methodString = (*e)->NewStringUTF(e, SSL_CIPHER_get_kx_name(sk_SSL_CIPHER_value(ciphers, i)));
                 if (methodString == NULL) {
+                    NETTY_JNI_UTIL_DELETE_LOCAL(e, authMethods);
                     // Out of memory
                     return 0;
                 }
                 (*e)->SetObjectArrayElement(e, authMethods, i, methodString);
+                NETTY_JNI_UTIL_DELETE_LOCAL(e, methodString);
             }
 
             // TODO: Consider filling these somehow.
@@ -608,11 +636,20 @@ static int quic_certificate_cb(SSL* ssl, void* arg) {
         // SSL.getTask(ssl) and run it.
         NETTY_JNI_UTIL_NEW_LOCAL_FROM_WEAK(e, certificateTaskClass, certificateTaskClassWeak, done);
         jobject task = (*e)->NewObject(e, certificateTaskClass, certificateTaskClassInitMethod, (jlong) ssl, types, issuers, authMethods, arg);
+
         NETTY_JNI_UTIL_DELETE_LOCAL(e, certificateTaskClass);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, types);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, issuers);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, authMethods);
+
         if (task == NULL) {
             return 0;
         }
-        if ((ssl_task = netty_boringssl_ssl_task_new(e, task)) == NULL) {
+
+        ssl_task = netty_boringssl_ssl_task_new(e, task);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, task);
+
+        if (ssl_task == NULL) {
             return 0;
         }
 
@@ -634,9 +671,8 @@ static int quic_certificate_cb(SSL* ssl, void* arg) {
         return 0;
     }
 
-    int ret = 0;
-    EVP_PKEY* pkey = (EVP_PKEY *) (*e)->GetLongField(e, ssl_task->task, certificateTaskClassKeyField);
-    const STACK_OF(CRYPTO_BUFFER) *cchain = (STACK_OF(CRYPTO_BUFFER) *) (*e)->GetLongField(e, ssl_task->task, certificateTaskClassChainField);
+    pkey = (EVP_PKEY *) (*e)->GetLongField(e, ssl_task->task, certificateTaskClassKeyField);
+    cchain = (STACK_OF(CRYPTO_BUFFER) *) (*e)->GetLongField(e, ssl_task->task, certificateTaskClassChainField);
 
     // Set both fields to 0 so destroy() will not destroy the native allocated memory.
     (*e)->SetLongField(e, ssl_task->task, certificateTaskClassKeyField, 0);
@@ -654,7 +690,7 @@ static int quic_certificate_cb(SSL* ssl, void* arg) {
     if (numCerts == 0) {
         goto done;
     }
-    CRYPTO_BUFFER** certs = OPENSSL_malloc(sizeof(CRYPTO_BUFFER*) * numCerts);
+    certs = OPENSSL_malloc(sizeof(CRYPTO_BUFFER*) * numCerts);
 
     if (certs == NULL) {
         goto done;
@@ -680,6 +716,9 @@ done:
         sk_CRYPTO_BUFFER_pop_free((STACK_OF(CRYPTO_BUFFER) *) cchain, CRYPTO_BUFFER_free);
     }
     NETTY_JNI_UTIL_DELETE_LOCAL(e, certificateTaskClass);
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, types);
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, issuers);
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, authMethods);
 
     return ret;
 }
@@ -703,6 +742,12 @@ int BoringSSL_callback_alpn_select_proto(SSL* ssl, const unsigned char **out, un
     while (i < supported_protos_len) {
         target_proto_len = *supported_protos;
         ++supported_protos;
+
+        // Ensure the protocol does not extend past the end of the supported protocols. The list is validated on the
+        // Java side but let's be defensive here as otherwise we might read out of bounds.
+        if (target_proto_len == 0 || target_proto_len > supported_protos_len - i - 1) {
+            break;
+        }
 
         p = (unsigned char*) in;
         end = p + inlen;
@@ -862,9 +907,20 @@ void quic_SSL_info_callback(const SSL *ssl, int type, int value) {
         jbyteArray alpnSelected = netty_boringssl_SSL_getAlpnSelected(e, ssl);
         jboolean sessionReused = SSL_session_reused((SSL *) ssl) == 1 ? JNI_TRUE : JNI_FALSE;
 
-        // Execute the java callback
-        (*e)->CallVoidMethod(e, handshakeCompleteCallback, handshakeCompleteCallbackMethod,
-                 (jlong) ssl, session_id, cipher, version, peerCert, certChain, creationTime, timeout, alpnSelected, sessionReused);
+        // Creating the arguments might have failed (e.g. OOME), in this case we must not call into Java.
+        if (netty_boringssl_clear_exception(e) == 0) {
+            // Execute the java callback
+            (*e)->CallVoidMethod(e, handshakeCompleteCallback, handshakeCompleteCallbackMethod,
+                     (jlong) ssl, session_id, cipher, version, peerCert, certChain, creationTime, timeout, alpnSelected, sessionReused);
+            netty_boringssl_clear_exception(e);
+        }
+
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, session_id);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, cipher);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, version);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, peerCert);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, certChain);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, alpnSelected);
     }
 }
 
@@ -901,6 +957,8 @@ int quic_tlsext_servername_callback(SSL *ssl, int *out_alert, void *arg) {
 
     jlong result = (*e)->CallLongMethod(e, servernameCallback, servernameCallbackMethod, (jlong) ssl, servername);
 
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, servername);
+
     if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
         // Some exception was thrown. Let's fail.
         (*e)->ExceptionClear(e);
@@ -917,6 +975,10 @@ int quic_tlsext_servername_callback(SSL *ssl, int *out_alert, void *arg) {
         // Setting the SSL_CTX failed.
         return SSL_TLSEXT_ERR_ALERT_FATAL;
     }
+    // SSL_set_SSL_CTX(...) does not change the verify mode, which was taken from the initial SSL_CTX when the
+    // SSL was created. Apply the one of the selected SSL_CTX so its ClientAuth mode is enforced.
+    int verifyMode = (int) (intptr_t) SSL_CTX_get_ex_data(newCtx, verifyModeIdx);
+    SSL_set_custom_verify(ssl, verifyMode, quic_SSL_cert_custom_verify);
     return resultValue;
 }
 
@@ -941,12 +1003,16 @@ void keylog_callback(const SSL* ssl, const char* line) {
     if (line != NULL) {
         keyString = (*e)->NewStringUTF(e, line);
         if (keyString == NULL) {
+            netty_boringssl_clear_exception(e);
             return;
         }
     }
 
     // Execute the java callback
     (*e)->CallVoidMethod(e, keylogCallback, keylogCallbackMethod, (jlong) ssl, keyString);
+    netty_boringssl_clear_exception(e);
+
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, keyString);
 }
 
 // Always return 0 as we serialize the session / params to byte[] and so no take ownership.
@@ -980,6 +1046,7 @@ int new_session_callback(SSL *ssl, SSL_SESSION *session) {
     OPENSSL_free((void *)session_data);
     if (sessionBytes == NULL) {
         // Get session error
+        netty_boringssl_clear_exception(e);
         return 0;
     }
 
@@ -995,9 +1062,15 @@ int new_session_callback(SSL *ssl, SSL_SESSION *session) {
 
     jboolean singleUse = SSL_SESSION_should_be_single_use(session) == 1 ? JNI_TRUE : JNI_FALSE;
 
-    // Execute the java callback
-    (*e)->CallVoidMethod(e, sessionCallback, sessionCallbackMethod, (jlong) ssl, (jlong) SSL_SESSION_get_time(session), (jlong) SSL_SESSION_get_timeout(session), sessionBytes, singleUse, peerParamsBytes);
+    // Creating the peer params might have failed (e.g. OOME), in this case we must not call into Java.
+    if (netty_boringssl_clear_exception(e) == 0) {
+        // Execute the java callback
+        (*e)->CallVoidMethod(e, sessionCallback, sessionCallbackMethod, (jlong) ssl, (jlong) SSL_SESSION_get_time(session), (jlong) SSL_SESSION_get_timeout(session), sessionBytes, singleUse, peerParamsBytes);
+        netty_boringssl_clear_exception(e);
+    }
 
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, sessionBytes);
+    NETTY_JNI_UTIL_DELETE_LOCAL(e, peerParamsBytes);
     return 0;
 }
 
@@ -1057,6 +1130,9 @@ static jlong netty_boringssl_SSLContext_new0(JNIEnv* env, jclass clazz, jboolean
     }
 
     ctx = SSL_CTX_new(TLS_with_buffers_method());
+    if (ctx == NULL) {
+        goto error;
+    }
     // When using BoringSSL we want to use CRYPTO_BUFFER to reduce memory usage and minimize overhead as we do not need
     // X509* at all and just need the raw bytes of the certificates to construct our Java X509Certificate.
     //
@@ -1070,6 +1146,9 @@ static jlong netty_boringssl_SSLContext_new0(JNIEnv* env, jclass clazz, jboolean
     // Set callback which will inform when handshake is done
     SSL_CTX_set_ex_data(ctx, handshakeCompleteCallbackIdx, handshakeCompleteCallbackRef);
     SSL_CTX_set_info_callback(ctx, quic_SSL_info_callback);
+
+    // For preserving the verification mode on SNI context switch
+    SSL_CTX_set_ex_data(ctx, verifyModeIdx, (void*) (intptr_t) verifyMode);
 
     // So we can access this in quic_SSL_cert_custom_verify
     SSL_CTX_set_ex_data(ctx, verifyCallbackIdx, verifyCallbackRef);
@@ -1111,7 +1190,7 @@ static jlong netty_boringssl_SSLContext_new0(JNIEnv* env, jclass clazz, jboolean
 
     if (alpn_protos != NULL) {
         int alpn_length = (*env)->GetArrayLength(env, alpn_protos);
-        alpn_data* alpn = (alpn_data*) OPENSSL_malloc(sizeof(alpn_data));
+        alpn = (alpn_data*) OPENSSL_malloc(sizeof(alpn_data));
         if (alpn != NULL) {
             // Fill the alpn_data struct
             alpn->proto_data = OPENSSL_malloc(alpn_length);
@@ -1122,11 +1201,15 @@ static jlong netty_boringssl_SSLContext_new0(JNIEnv* env, jclass clazz, jboolean
             alpn->proto_len = alpn_length;
             (*env)->GetByteArrayRegion(env, alpn_protos, 0, alpn_length, (jbyte*) alpn->proto_data);
 
-            SSL_CTX_set_ex_data(ctx, alpn_data_idx, alpn);
+            if (SSL_CTX_set_ex_data(ctx, alpn_data_idx, alpn) == 0) {
+                goto error;
+            }
             if (server == JNI_TRUE) {
                 SSL_CTX_set_alpn_select_cb(ctx, BoringSSL_callback_alpn_select_proto, (void*) alpn);
-            } else {
-                SSL_CTX_set_alpn_protos(ctx, alpn->proto_data, alpn->proto_len);
+            } else if (SSL_CTX_set_alpn_protos(ctx, alpn->proto_data, alpn->proto_len) != 0) {
+                // Unlike most functions, SSL_CTX_set_alpn_protos(...) returns 0 on success and 1 on failure,
+                // for example if the protocol list is not valid.
+                goto error;
             }
         } else {
            // malloc failed, most likely OOM.
@@ -1246,6 +1329,17 @@ static jlong netty_boringssl_SSLContext_setSessionCacheSize(JNIEnv* env, jclass 
     return 0;
 }
 
+static jboolean netty_boringssl_SSLContext_setSessionIdContext(JNIEnv* env, jclass clazz, jlong ctx, jbyteArray sid_ctx) {
+    int len = (*env)->GetArrayLength(env, sid_ctx);
+    uint8_t* data = (uint8_t*) (*env)->GetByteArrayElements(env, sid_ctx, 0);
+    if (data == NULL) {
+        return JNI_FALSE;
+    }
+    int result = SSL_CTX_set_session_id_context((SSL_CTX*) ctx, data, len);
+    (*env)->ReleaseByteArrayElements(env, sid_ctx, (jbyte*) data, JNI_ABORT);
+    return result == 1 ? JNI_TRUE : JNI_FALSE;
+}
+
 static void netty_boringssl_SSLContext_set_early_data_enabled(JNIEnv* env, jclass clazz, jlong ctx, jboolean enabled){
     SSL_CTX_set_early_data_enabled((SSL_CTX*) ctx, enabled == JNI_TRUE ? 1 : 0);
 }
@@ -1296,18 +1390,24 @@ void netty_boringssl_SSL_cleanup(JNIEnv* env, jclass clazz, jlong ssl) {
 
 int netty_boringssl_password_callback(char *buf, int bufsiz, int verify, void *cb) {
     char *password = (char *) cb;
-    if (password == NULL) {
+    if (password == NULL || bufsiz <= 0) {
         return 0;
     }
-    strncpy(buf, password, bufsiz);
-    return (int) strlen(buf);
+    size_t len = strlen(password);
+    if (len > (size_t) bufsiz) {
+        // The password does not fit into the buffer. Signal failure instead of silently truncating it.
+        return 0;
+    }
+    // The returned length is used by the caller, so there is no need to NUL-terminate the buffer.
+    memcpy(buf, password, len);
+    return (int) len;
 }
 
 jlong netty_boringssl_EVP_PKEY_parse(JNIEnv* env, jclass clazz, jbyteArray array, jstring password) {
     int dataLen = (*env)->GetArrayLength(env, array);
     char* data = (char*) (*env)->GetByteArrayElements(env, array, 0);
     if (data == NULL) {
-        return -1;
+        return 0;
     }
     BIO* bio = BIO_new_mem_buf(data, dataLen);
 
@@ -1326,9 +1426,7 @@ jlong netty_boringssl_EVP_PKEY_parse(JNIEnv* env, jclass clazz, jbyteArray array
         (*env)->ReleaseStringUTFChars(env, password, charPass);
     }
     (*env)->ReleaseByteArrayElements(env, array, (jbyte*)data, JNI_ABORT);
-    if (key == NULL) {
-        return -1;
-    }
+    // If parsing failed key is NULL and so we return 0, which the Java side treats as failure.
     return (jlong) key;
 }
 
@@ -1381,6 +1479,11 @@ static int netty_boringssl_tlsext_ticket_key_cb(SSL *s, unsigned char key_name[1
 
     if (enc) { /* create new session */
         jbyteArray key = (jbyteArray) (*env)->CallObjectMethod(env, sessionTicketCallback, sessionTicketCallbackMethod, NULL);
+        if (netty_boringssl_clear_exception(env)) {
+            // Treat it as if no ticket key is configured, so no ticket is issued.
+            NETTY_JNI_UTIL_DELETE_LOCAL(env, key);
+            return 0;
+        }
         if (key != NULL) {
             int keyLen = (*env)->GetArrayLength(env, key);
             if (keyLen != SSL_SESSION_TICKET_KEY_LEN) {
@@ -1408,7 +1511,19 @@ static int netty_boringssl_tlsext_ticket_key_cb(SSL *s, unsigned char key_name[1
         return 0;
     } else { /* retrieve session */
         jbyteArray name = to_byte_array(env, (uint8_t*) key_name, 16);
+        if (name == NULL) {
+            // Treat it as if we could not decrypt the ticket, which will result in a full handshake.
+            netty_boringssl_clear_exception(env);
+            return 0;
+        }
         jbyteArray key = (jbyteArray) (*env)->CallObjectMethod(env, sessionTicketCallback, sessionTicketCallbackMethod, name);
+
+        NETTY_JNI_UTIL_DELETE_LOCAL(env, name);
+        if (netty_boringssl_clear_exception(env)) {
+            // Treat it as if we could not decrypt the ticket, which will result in a full handshake.
+            NETTY_JNI_UTIL_DELETE_LOCAL(env, key);
+            return 0;
+        }
 
         if (key != NULL) {
             int keyLen = (*env)->GetArrayLength(env, key);
@@ -1498,6 +1613,7 @@ static const JNINativeMethod fixed_method_table[] = {
   { "SSLContext_free", "(J)V", (void *) netty_boringssl_SSLContext_free },
   { "SSLContext_setSessionCacheTimeout", "(JJ)J", (void *) netty_boringssl_SSLContext_setSessionCacheTimeout },
   { "SSLContext_setSessionCacheSize", "(JJ)J", (void *) netty_boringssl_SSLContext_setSessionCacheSize },
+  { "SSLContext_setSessionIdContext", "(J[B)Z", (void *) netty_boringssl_SSLContext_setSessionIdContext },
   { "SSLContext_set_early_data_enabled", "(JZ)V", (void *) netty_boringssl_SSLContext_set_early_data_enabled },
   { "SSLContext_setSessionTicketKeys", "(JZ)V", (void *) netty_boringssl_SSLContext_setSessionTicketKeys },
   { "SSLContext_set1_groups_list", "(JLjava/lang/String;)I", (void *) netty_boringssl_SSLContext_set1_groups_list },
@@ -1668,6 +1784,7 @@ jint netty_boringssl_JNI_OnLoad(JNIEnv* env, const char* packagePrefix) {
     sslTaskIdx = SSL_get_ex_new_index(0, NULL, NULL, NULL, NULL);
     alpn_data_idx = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
     crypto_buffer_pool_idx = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+    verifyModeIdx = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
     sessionTicketCallbackIdx = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
 
     ret = NETTY_JNI_UTIL_JNI_VERSION;

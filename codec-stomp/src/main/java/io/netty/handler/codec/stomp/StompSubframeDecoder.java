@@ -42,6 +42,9 @@ import static io.netty.util.internal.ObjectUtil.*;
  * {@code maxChunkSize} The maximum length of the content or each chunk.  If the content length (or the length of each
  * chunk) exceeds this value, the content or chunk ill be split into multiple {@link StompContentSubframe}s whose length
  * is {@code maxChunkSize} at maximum.
+ * <br>
+ * {@code maxNumHeaders} The maximum number of headers per frame.
+ * If this limit exceeded a {@link TooLongFrameException} will be raised.
  *
  * <h3>Chunked Content</h3>
  * <p>
@@ -54,6 +57,7 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
 
     private static final int DEFAULT_CHUNK_SIZE = 8132;
     private static final int DEFAULT_MAX_LINE_LENGTH = 1024;
+    private static final int DEFAULT_MAX_NUMBER_HEADERS = 128;
 
     /**
      * @deprecated this should never be used by an user!
@@ -74,13 +78,17 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
     private int alreadyReadChunkSize;
     private LastStompContentSubframe lastContent;
     private long contentLength = -1;
+    // The frame whose command and complete header lines were already consumed, while its header block is still
+    // incomplete. It allows resuming at the first unparsed header line instead of parsing the whole block again
+    // every time ReplayingDecoder replays decode() because more bytes are needed.
+    private StompHeadersSubframe pendingHeaders;
 
     public StompSubframeDecoder() {
         this(DEFAULT_MAX_LINE_LENGTH, DEFAULT_CHUNK_SIZE);
     }
 
     public StompSubframeDecoder(boolean validateHeaders) {
-        this(DEFAULT_MAX_LINE_LENGTH, DEFAULT_CHUNK_SIZE, validateHeaders);
+        this(DEFAULT_MAX_LINE_LENGTH, DEFAULT_CHUNK_SIZE, DEFAULT_MAX_NUMBER_HEADERS, validateHeaders);
     }
 
     public StompSubframeDecoder(int maxLineLength, int maxChunkSize) {
@@ -88,12 +96,18 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
     }
 
     public StompSubframeDecoder(int maxLineLength, int maxChunkSize, boolean validateHeaders) {
+        this(maxLineLength, maxChunkSize, DEFAULT_MAX_NUMBER_HEADERS, validateHeaders);
+    }
+
+    public StompSubframeDecoder(int maxLineLength, int maxChunkSize, int maxNumHeaders, boolean validateHeaders) {
         super(State.SKIP_CONTROL_CHARACTERS);
         checkPositive(maxLineLength, "maxLineLength");
         checkPositive(maxChunkSize, "maxChunkSize");
+        checkPositive(maxNumHeaders, "maxNumHeaders");
+
         this.maxChunkSize = maxChunkSize;
         commandParser = new Utf8LineParser(new AppendableCharSequence(16), maxLineLength);
-        headerParser = new HeaderParser(new AppendableCharSequence(128), maxLineLength, validateHeaders);
+        headerParser = new HeaderParser(new AppendableCharSequence(128), maxLineLength, maxNumHeaders, validateHeaders);
     }
 
     @Override
@@ -105,13 +119,22 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                 // Fall through.
             case READ_HEADERS:
                 StompCommand command = StompCommand.UNKNOWN;
-                StompHeadersSubframe frame = null;
+                StompHeadersSubframe frame = pendingHeaders;
                 try {
-                    command = readCommand(in);
-                    frame = new DefaultStompHeadersSubframe(command);
-                    checkpoint(readHeaders(in, frame));
+                    if (frame == null) {
+                        command = readCommand(in);
+                        frame = new DefaultStompHeadersSubframe(command);
+                        headerParser.resetNumHeaders();
+                        pendingHeaders = frame;
+                        // The command line is complete, don't read it again if the headers are incomplete.
+                        checkpoint();
+                    }
+                    State nextState = readHeaders(in, frame);
+                    pendingHeaders = null;
+                    checkpoint(nextState);
                     out.add(frame);
                 } catch (Exception e) {
+                    pendingHeaders = null;
                     if (frame == null) {
                         frame = new DefaultStompHeadersSubframe(command);
                     }
@@ -179,16 +202,25 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                     resetDecoder();
             }
         } catch (Exception e) {
-            if (lastContent != null) {
-                lastContent.release();
-                lastContent = null;
-            }
+            releaseLastContentIfNeeded();
 
             StompContentSubframe errorContent = new DefaultLastStompContentSubframe(Unpooled.EMPTY_BUFFER);
             errorContent.setDecoderResult(DecoderResult.failure(e));
             out.add(errorContent);
             checkpoint(State.BAD_FRAME);
         }
+    }
+
+    private void releaseLastContentIfNeeded() {
+        if (lastContent != null) {
+            lastContent.release();
+            lastContent = null;
+        }
+    }
+
+    @Override
+    protected void handlerRemoved0(ChannelHandlerContext ctx) throws Exception {
+        releaseLastContentIfNeeded();
     }
 
     private StompCommand readCommand(ByteBuf in) {
@@ -217,6 +249,8 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                 }
                 return State.READ_CONTENT;
             }
+            // The header line is complete: if a later line is incomplete, ReplayingDecoder resumes after this one.
+            checkpoint();
         }
     }
 
@@ -224,6 +258,10 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
         long contentLength = headers.getLong(StompHeaders.CONTENT_LENGTH, 0L);
         if (contentLength < 0) {
             throw new DecoderException(StompHeaders.CONTENT_LENGTH + " must be non-negative");
+        }
+        if (contentLength > Integer.MAX_VALUE) {
+            throw new TooLongFrameException(StompHeaders.CONTENT_LENGTH + " exceeds the maximum allowed value: "
+                    + contentLength);
         }
         return contentLength;
     }
@@ -235,7 +273,7 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
         }
     }
 
-    private static void skipControlCharacters(ByteBuf buffer) {
+    private void skipControlCharacters(ByteBuf buffer) {
         byte b;
         for (;;) {
             if (!buffer.isReadable()) {
@@ -246,6 +284,8 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                 buffer.readerIndex(buffer.readerIndex() - 1);
                 break;
             }
+            // Don't skip the already consumed CR / LF again if more bytes are needed.
+            checkpoint();
         }
     }
 
@@ -287,17 +327,19 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
 
         @Override
         public boolean process(byte nextByte) throws Exception {
-            if (nextByte == StompConstants.CR) {
-                ++lineLength;
-                return true;
-            }
-
             if (nextByte == StompConstants.LF) {
                 return false;
             }
 
+            // Also count CR so a line that only consists of CR bytes can't bypass the limit.
             if (++lineLength > maxLineLength) {
                 throw new TooLongFrameException("An STOMP line is larger than " + maxLineLength + " bytes.");
+            }
+
+            if (nextByte == StompConstants.CR) {
+                interim = 0;
+                nextRead = false;
+                return true;
             }
 
             // 1 byte   -   0xxxxxxx                    -  7 bits
@@ -340,25 +382,36 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
     private static final class HeaderParser extends Utf8LineParser {
 
         private final boolean validateHeaders;
-
+        private final int maxNumHeaders;
+        private int numHeaders;
         private String name;
         private boolean valid;
 
         private boolean shouldUnescape;
         private boolean unescapeInProgress;
 
-        HeaderParser(AppendableCharSequence charSeq, int maxLineLength, boolean validateHeaders) {
+        HeaderParser(AppendableCharSequence charSeq, int maxLineLength, int maxNumHeaders, boolean validateHeaders) {
             super(charSeq, maxLineLength);
             this.validateHeaders = validateHeaders;
+            this.maxNumHeaders = maxNumHeaders;
+        }
+
+        void resetNumHeaders() {
+            numHeaders = 0;
         }
 
         boolean parseHeader(StompHeadersSubframe headersSubframe, ByteBuf buf) {
             shouldUnescape = shouldUnescape(headersSubframe.command());
             AppendableCharSequence value = super.parse(buf);
             if (value == null || (name == null && value.length() == 0)) {
+                numHeaders = 0;
                 return false;
             }
 
+            numHeaders++;
+            if (maxNumHeaders < numHeaders) {
+                throw new TooLongFrameException("maximum number of headers exceeded: " + maxNumHeaders);
+            }
             if (valid) {
                 headersSubframe.headers().add(name, value.toString());
             } else if (validateHeaders) {
@@ -385,7 +438,8 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                     } else {
                         name = StringUtil.EMPTY_STRING;
                     }
-                } else {
+                } else if (shouldUnescape) {
+                    // CONNECT and CONNECTED header values do not escape colons (STOMP 1.2, Value Encoding).
                     valid = false;
                 }
             }

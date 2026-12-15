@@ -24,6 +24,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.EncoderException;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
@@ -287,6 +288,63 @@ public class Http2StreamFrameToHttpObjectCodecTest {
     }
 
     @Test
+    public void testDowngradeExtendedConnectHeaders() throws Exception {
+        EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
+        Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.CONNECT.asciiName());
+        headers.authority("ws.example:443");
+        headers.scheme("https");
+        headers.path("/admin/ws");
+        headers.add(Http2Headers.PseudoHeaderName.PROTOCOL.value(), "websocket");
+
+        assertTrue(ch.writeInbound(new DefaultHttp2HeadersFrame(headers, true)));
+
+        FullHttpRequest request = ch.readInbound();
+        try {
+            // The request-target/URI stays the authority, matching regular CONNECT: this fix does not
+            // change wire-level CONNECT behavior for downstream code that only understands regular CONNECT.
+            assertEquals("ws.example:443", request.uri());
+            assertEquals(HttpMethod.CONNECT, request.method());
+            assertEquals("ws.example:443", request.headers().get("host"));
+
+            // But the Extended CONNECT (RFC 8441) state is preserved via extension headers, so a
+            // protocol-aware policy can distinguish this from a regular CONNECT tunnel request.
+            assertEquals("websocket",
+                    request.headers().get(HttpConversionUtil.ExtensionHeaderNames.PROTOCOL.text()));
+            assertEquals("/admin/ws",
+                    request.headers().get(HttpConversionUtil.ExtensionHeaderNames.PATH.text()));
+        } finally {
+            request.release();
+        }
+
+        assertNull(ch.readInbound());
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testDowngradeRegularConnectHeadersHaveNoExtendedConnectState() throws Exception {
+        EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
+        Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.CONNECT.asciiName());
+        headers.authority("ws.example:443");
+
+        assertTrue(ch.writeInbound(new DefaultHttp2HeadersFrame(headers, true)));
+
+        FullHttpRequest request = ch.readInbound();
+        try {
+            assertEquals("ws.example:443", request.uri());
+            assertEquals(HttpMethod.CONNECT, request.method());
+            assertFalse(request.headers().contains(HttpConversionUtil.ExtensionHeaderNames.PROTOCOL.text()));
+            assertFalse(request.headers().contains(HttpConversionUtil.ExtensionHeaderNames.PATH.text()));
+        } finally {
+            request.release();
+        }
+
+        assertNull(ch.readInbound());
+        assertFalse(ch.finish());
+    }
+
+    @Test
     public void testDowngradeHeaders() throws Exception {
         EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
         Http2Headers headers = new DefaultHttp2Headers();
@@ -325,6 +383,125 @@ public class Http2StreamFrameToHttpObjectCodecTest {
 
         assertNull(ch.readInbound());
         assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testDowngradeHeadersRejectsHttpsAuthorityWithUserInfo() {
+        final EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method("GET");
+        headers.scheme("https");
+        headers.authority("trusted.example@attacker.example");
+        headers.path("/admin");
+
+        try {
+            DecoderException exception = assertThrows(DecoderException.class,
+                () -> ch.writeInbound(new DefaultHttp2HeadersFrame(headers)));
+            assertThat(exception.getCause()).isInstanceOf(Http2Exception.class);
+            assertEquals(Http2Error.PROTOCOL_ERROR, ((Http2Exception) exception.getCause()).error());
+            assertNull(ch.readInbound());
+        } finally {
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testDowngradeFullHeadersRejectsHttpAuthorityWithUserInfo() {
+        final EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method("GET");
+        headers.scheme("http");
+        headers.authority("trusted.example@attacker.example");
+        headers.path("/admin");
+
+        try {
+            DecoderException exception = assertThrows(DecoderException.class,
+                () -> ch.writeInbound(new DefaultHttp2HeadersFrame(headers, true)));
+            assertThat(exception.getCause()).isInstanceOf(Http2Exception.class);
+            assertEquals(Http2Error.PROTOCOL_ERROR, ((Http2Exception) exception.getCause()).error());
+            assertNull(ch.readInbound());
+        } finally {
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testDowngradeHeadersRejectsNonHttpSchemeAuthorityWithUserInfo() {
+        for (String scheme : new String[] {"ftp", "foo", "https\t"}) {
+            for (boolean endStream : new boolean[] {false, true}) {
+                final EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
+                final Http2Headers headers = new DefaultHttp2Headers();
+                headers.method("GET");
+                headers.scheme(scheme);
+                headers.authority("trusted.example@attacker.example");
+                headers.path("/admin");
+
+                try {
+                    DecoderException exception = assertThrows(DecoderException.class,
+                        () -> ch.writeInbound(new DefaultHttp2HeadersFrame(headers, endStream)), scheme);
+                    assertThat(exception.getCause()).isInstanceOf(Http2Exception.class);
+                    assertEquals(Http2Error.PROTOCOL_ERROR, ((Http2Exception) exception.getCause()).error());
+                    assertNull(ch.readInbound());
+                } finally {
+                    ch.finishAndReleaseAll();
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testDowngradeConnectRejectsAuthorityWithUserInfo() {
+        final EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method("CONNECT");
+        headers.authority("trusted.example@attacker.example:443");
+
+        try {
+            DecoderException exception = assertThrows(DecoderException.class,
+                () -> ch.writeInbound(new DefaultHttp2HeadersFrame(headers)));
+            assertThat(exception.getCause()).isInstanceOf(Http2Exception.class);
+            assertEquals(Http2Error.PROTOCOL_ERROR, ((Http2Exception) exception.getCause()).error());
+            assertNull(ch.readInbound());
+        } finally {
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testDowngradeHeadersRejectsAuthorityWithUserInfoWithoutScheme() {
+        final EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method("GET");
+        headers.authority("trusted.example@attacker.example");
+        headers.path("/admin");
+
+        try {
+            DecoderException exception = assertThrows(DecoderException.class,
+                    () -> ch.writeInbound(new DefaultHttp2HeadersFrame(headers)));
+            assertThat(exception.getCause()).isInstanceOf(Http2Exception.class);
+            assertEquals(Http2Error.PROTOCOL_ERROR, ((Http2Exception) exception.getCause()).error());
+            assertNull(ch.readInbound());
+        } finally {
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testDowngradeConnectRejectsAuthorityWithUserInfoNoPort() {
+        final EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method("CONNECT");
+        headers.authority("trusted.example@attacker.example");
+
+        try {
+            DecoderException exception = assertThrows(DecoderException.class,
+                () -> ch.writeInbound(new DefaultHttp2HeadersFrame(headers)));
+            assertThat(exception.getCause()).isInstanceOf(Http2Exception.class);
+            assertEquals(Http2Error.PROTOCOL_ERROR, ((Http2Exception) exception.getCause()).error());
+            assertNull(ch.readInbound());
+        } finally {
+            ch.finishAndReleaseAll();
+        }
     }
 
     @Test

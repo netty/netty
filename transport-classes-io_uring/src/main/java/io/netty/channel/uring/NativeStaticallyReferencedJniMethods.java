@@ -54,6 +54,7 @@ final class NativeStaticallyReferencedJniMethods {
     static native int sockaddrUnOffsetofSunPath();
     static native int maxSunPathLen();
     static native int sizeofSizeT();
+    static native int sizeofInt();
     static native int sizeofIovec();
     static native int iovecOffsetofIovBase();
     static native int iovecOffsetofIovLen();
@@ -67,6 +68,7 @@ final class NativeStaticallyReferencedJniMethods {
     static native int msghdrOffsetofMsgFlags();
     static native int etime();
     static native int ecanceled();
+    static native int econnaborted();
     static native int enobufs();
     static native int pollin();
     static native int pollout();
@@ -74,10 +76,12 @@ final class NativeStaticallyReferencedJniMethods {
     static native int ioringEnterGetevents();
     static native int iosqeAsync();
     static native int iosqeLink();
+    static native int iosqeHardlink();
     static native int iosqeDrain();
     static native int msgDontwait();
     static native int iosqeBufferSelect();
     static native int msgFastopen();
+    static native int msgCtrunc();
     static native int cmsgSpace();
     static native int cmsgSpaceForFd();
     static native int cmsgLen();

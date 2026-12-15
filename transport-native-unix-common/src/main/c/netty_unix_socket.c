@@ -21,10 +21,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/un.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+
+#if defined(__linux__) && ((defined(__x86_64__) && defined(__LP64__)) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64))
+// On these architectures the struct stat of the C library has the same layout as the one the kernel fills in.
+#include <sys/syscall.h>
+#define NETTY_UNIX_LSTAT_SYSCALL 1
+#endif
 
 #include "netty_unix_errors.h"
 #include "netty_unix_jni.h"
@@ -60,6 +67,20 @@ extern int accept4(int sockFd, struct sockaddr* addr, socklen_t* addrlen, int fl
 // macro to calculate the length of a sockaddr_un struct for a given path length.
 // see sys/un.h#SUN_LEN, this is modified to allow nul bytes
 #define _UNIX_ADDR_LENGTH(path_len) ((uintptr_t) offsetof(struct sockaddr_un, sun_path) + (uintptr_t) path_len)
+
+// lstat(...) that does not depend on the glibc version we compile against.
+//
+// Compiled against glibc >= 2.33 headers, lstat(...) is linked against lstat@GLIBC_2.33, which would raise the
+// minimum glibc version that is required to load the native library. Before 2.33 it is linked against __lxstat(...),
+// which musl does not provide. Using the syscall directly avoids both. newfstatat is used as aarch64 and riscv64
+// don't have the lstat syscall.
+static int netty_unix_socket_lstat(const char* path, struct stat* st) {
+#ifdef NETTY_UNIX_LSTAT_SYSCALL
+    return (int) syscall(SYS_newfstatat, AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
+#else
+    return lstat(path, st);
+#endif
+}
 
 int netty_unix_socket_nonBlockingSocket(int domain, int type, int protocol) {
 #ifdef SOCK_NONBLOCK
@@ -401,7 +422,8 @@ static jint _sendToDomainSocket(JNIEnv* env, jint fd, void* buffer, jint pos, ji
     }
     socket_path_len = (*env)->GetArrayLength(env, socketPath);
     if (socket_path_len > sizeof(addr.sun_path)) {
-        socket_path_len = sizeof(addr.sun_path);
+        (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
+        return -ENAMETOOLONG;
     }
     memcpy(addr.sun_path, socket_path, socket_path_len);
 
@@ -670,7 +692,14 @@ static jint netty_unix_socket_accept(JNIEnv* env, jclass clazz, jint fd, jbyteAr
     struct sockaddr_storage addr;
     socklen_t address_len = sizeof(addr);
 
+    // The kernel only fills in the address family (and not the rest of the address) for AF_UNIX peers, so make sure
+    // we never read uninitialized memory when we encode the address below.
+    memset(&addr, 0, sizeof(addr));
+
     for (;;) {
+        // Reset the length on every attempt, so a retried accept always sees the full size of the buffer.
+        address_len = sizeof(addr);
+
 #ifdef SOCK_NONBLOCK
         if (accept4) {
             socketFd = accept4(fd, (struct sockaddr*) &addr, &address_len, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -684,7 +713,8 @@ static jint netty_unix_socket_accept(JNIEnv* env, jclass clazz, jint fd, jbyteAr
         if (socketFd != -1) {
             break;
         }
-        if ((err = errno) != EINTR) {
+        err = errno;
+        if (err != EINTR && err != ECONNABORTED) {
             return -err;
         }
     }
@@ -701,9 +731,11 @@ static jint netty_unix_socket_accept(JNIEnv* env, jclass clazz, jint fd, jbyteAr
     }
     // accept4 was not present so need two more sys-calls ...
     if (fcntl(socketFd, F_SETFD, FD_CLOEXEC) == -1 || fcntl(socketFd, F_SETFL, O_NONBLOCK) == -1) {
+        // Remember the errno before we close the fd, as close(...) may overwrite it.
+        err = errno;
         // close the fd before report the error so we don't leak it.
         close(socketFd);
-        return -errno;
+        return -err;
     }
     return socketFd;
 }
@@ -827,13 +859,16 @@ static jint netty_unix_socket_sendToAddressesDomainSocket(JNIEnv* env, jclass cl
     }
     socket_path_len = (*env)->GetArrayLength(env, socketPath);
     if (socket_path_len > sizeof(addr.sun_path)) {
-        socket_path_len = sizeof(addr.sun_path);
+        (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
+        return -ENAMETOOLONG;
     }
     memcpy(addr.sun_path, socket_path, socket_path_len);
 
     struct msghdr m = { 0 };
     m.msg_name = (void*) &addr;
-    m.msg_namelen = sizeof(struct sockaddr_un);
+    // Use the same length as the other domain socket operations do. For abstract addresses the length is part of
+    // the name, so we must not include the unused bytes of sun_path.
+    m.msg_namelen = (socklen_t) _UNIX_ADDR_LENGTH(socket_path_len);
     m.msg_iov = (struct iovec*) (intptr_t) memoryAddress;
     m.msg_iovlen = length;
 
@@ -882,14 +917,27 @@ static jint netty_unix_socket_bindDomainSocket(JNIEnv* env, jclass clazz, jint f
     }
     jint socket_path_len = (*env)->GetArrayLength(env, socketPath);
 
-    if (socket_path_len > sizeof(addr.sun_path) || (socket_path_len == sizeof(addr.sun_path) && socket_path[socket_path_len] != '\0')) {
+    // A path that fills sun_path completely is valid and does not need to be NUL terminated.
+    if (socket_path_len > sizeof(addr.sun_path)) {
         (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
         return -ENAMETOOLONG;
     }
     memcpy(addr.sun_path, socket_path, socket_path_len);
     (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
 
-    if (unlink((const char*) addr.sun_path) == -1 && errno != ENOENT) {
+    // sun_path is not NUL terminated if the path fills it completely, so use a terminated copy for lstat/unlink.
+    char path[sizeof(addr.sun_path) + 1];
+    memcpy(path, addr.sun_path, sizeof(addr.sun_path));
+    path[sizeof(addr.sun_path)] = '\0';
+
+    // Only remove a stale socket left behind by a previous run. Never remove any other kind of file (regular file,
+    // directory, symlink, ...); if something else exists at the path bind(...) will fail with EADDRINUSE.
+    struct stat st;
+    if (netty_unix_socket_lstat(path, &st) == 0) {
+        if (S_ISSOCK(st.st_mode) && unlink(path) == -1 && errno != ENOENT) {
+            return -errno;
+        }
+    } else if (errno != ENOENT && errno != ENOTDIR) {
         return -errno;
     }
 
@@ -914,7 +962,8 @@ static jint netty_unix_socket_connectDomainSocket(JNIEnv* env, jclass clazz, jin
     }
     socket_path_len = (*env)->GetArrayLength(env, socketPath);
 
-    if (socket_path_len > sizeof(addr.sun_path) || (socket_path_len == sizeof(addr.sun_path) && socket_path[socket_path_len] != '\0')) {
+    // A path that fills sun_path completely is valid and does not need to be NUL terminated.
+    if (socket_path_len > sizeof(addr.sun_path)) {
         (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
         return -ENAMETOOLONG;
     }
@@ -940,10 +989,6 @@ static jint netty_unix_socket_recvFd(JNIEnv* env, jclass clazz, jint fd) {
     char control[CMSG_SPACE(sizeof(int))] = { 0 };
     char iovecData[1];
 
-    descriptorMessage.msg_control = control;
-    descriptorMessage.msg_controllen = sizeof(control);
-    descriptorMessage.msg_iov = iov;
-    descriptorMessage.msg_iovlen = 1;
     iov[0].iov_base = iovecData;
     iov[0].iov_len = sizeof(iovecData);
 
@@ -951,6 +996,14 @@ static jint netty_unix_socket_recvFd(JNIEnv* env, jclass clazz, jint fd) {
     int err;
 
     for (;;) {
+        // Reset descriptorMessage to an initial start at the beginning of the loop as we might run it multiple
+        // times.
+        memset(&descriptorMessage, 0, sizeof(descriptorMessage));
+        descriptorMessage.msg_control = control;
+        descriptorMessage.msg_controllen = sizeof(control);
+        descriptorMessage.msg_iov = iov;
+        descriptorMessage.msg_iovlen = 1;
+
         do {
             res = recvmsg(fd, &descriptorMessage, 0);
             // Keep on reading if we was interrupted
@@ -964,21 +1017,60 @@ static jint netty_unix_socket_recvFd(JNIEnv* env, jclass clazz, jint fd) {
             return -err;
         }
 
-        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&descriptorMessage);
-        if (!cmsg) {
-            return -errno;
+        // Walk every cmsg; close any SCM_RIGHTS fds we cannot use so they
+        // are never silently leaked (e.g. peer sent more than one fd).
+        jint result = -1;
+        err = 0;
+
+        // If ancillary data was truncated the kernel auto-closes fds that
+        // did not fit but it is still an error we must not retry and so should report it back to the caller.
+        // Beside this we also need to ensure we close all other fds so they not leak.
+        if (descriptorMessage.msg_flags & MSG_CTRUNC) {
+            err = EMSGSIZE;
         }
 
-        if ((cmsg->cmsg_len == CMSG_LEN(sizeof(int))) && (cmsg->cmsg_level == SOL_SOCKET) && (cmsg->cmsg_type == SCM_RIGHTS)) {
-            socketFd = *((int *) CMSG_DATA(cmsg));
-            // set as non blocking as we want to use it with kqueue/epoll
-            if (fcntl(socketFd, F_SETFL, O_NONBLOCK) == -1) {
-                err = errno;
-                close(socketFd);
-                return -err;
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&descriptorMessage);
+        while (cmsg != NULL) {
+            if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+                int nfds = (int) ((cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+                int* fds  = (int*) CMSG_DATA(cmsg);
+
+                if (nfds == 1 && err == 0) {
+                    socketFd = fds[0];
+
+                    // set as non blocking as we want to use it with kqueue/epoll
+                    if (fcntl(socketFd, F_SETFL, O_NONBLOCK) == -1) {
+                        err = errno;
+                        close(socketFd);
+                    } else {
+                        result = socketFd;
+                    }
+                } else {
+                    // Peer sent an unexpected number of fds; close them all
+                    // and signal an error so the caller does not retry blindly.
+                    for (int i = 0; i < nfds; i++) {
+                        close(fds[i]);
+                    }
+                    if (result >= 0) {
+                        // Already accepted one fd above; undo it.
+                        close(result);
+                        result = -1;
+                    }
+                    // check if we need to update the err or if we already did set it to an error.
+                    if (err == 0) {
+                        err = EINVAL;
+                    }
+                }
             }
-            return socketFd;
+            cmsg = CMSG_NXTHDR(&descriptorMessage, cmsg);
         }
+        if (result != -1) {
+            return result;
+        }
+        if (err != 0) {
+            return -err;
+        }
+        // No SCM_RIGHTS cmsg found and no error; try again.
     }
 }
 
@@ -986,7 +1078,8 @@ static jint netty_unix_socket_sendFd(JNIEnv* env, jclass clazz, jint socketFd, j
     struct msghdr descriptorMessage = { 0 };
     struct iovec iov[1] = { { 0 } };
     char control[CMSG_SPACE(sizeof(int))] = { 0 };
-    char iovecData[1];
+    // This byte is sent to the remote peer together with the fd, so make sure it is initialized.
+    char iovecData[1] = { 0 };
 
     descriptorMessage.msg_control = control;
     descriptorMessage.msg_controllen = sizeof(control);
@@ -1359,7 +1452,7 @@ jint netty_unix_socket_JNI_OnLoad(JNIEnv* env, const char* packagePrefix) {
             dynamicMethodsTableSize()) != 0) {
         goto done;
     }
-  
+
     NETTY_JNI_UTIL_PREPEND(packagePrefix, "io/netty/channel/unix/DatagramSocketAddress", nettyClassName, done);
 
     NETTY_JNI_UTIL_LOAD_CLASS_WEAK(env, datagramSocketAddressClassWeak, nettyClassName, done);

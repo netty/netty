@@ -17,6 +17,7 @@ package io.netty.channel.uring;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelException;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelMetadata;
@@ -25,20 +26,39 @@ import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.DefaultFileRegion;
 import io.netty.channel.EventLoop;
+import io.netty.channel.FileRegion;
 import io.netty.channel.IoRegistration;
 import io.netty.channel.socket.DuplexChannel;
 import io.netty.channel.unix.IovArray;
+import io.netty.channel.unix.UnixChannelUtil;
+import io.netty.util.ReferenceCounted;
+import io.netty.util.internal.SystemPropertyUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
 import java.io.IOException;
 import java.net.SocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.WritableByteChannel;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import static io.netty.channel.unix.Errors.ioResult;
 
 abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel implements DuplexChannel {
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(AbstractIoUringStreamChannel.class);
     private static final ChannelMetadata METADATA = new ChannelMetadata(false, 16);
+
+    /**
+     * Maximum bytes per chunk when converting a generic {@link FileRegion} to a {@link ByteBuf}
+     * for the io_uring async send path. Overridable via the {@code io.netty.iouring.fileRegionChunkSize}
+     * system property; capped at 16 MiB to guard against pathological configurations that would
+     * risk direct-memory OOM.
+     */
+    private static final int FILE_REGION_MAX_CHUNK_SIZE = Math.min(16 * 1024 * 1024,
+            Math.max(1, SystemPropertyUtil.getInt("io.netty.iouring.fileRegionChunkSize", 64 * 1024)));
 
     // Store the opCode so we know if we used WRITE or WRITEV.
     byte writeOpCode;
@@ -95,7 +115,7 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
     }
 
     @Override
-    protected final void doShutdownOutput() throws Exception {
+    protected final void doShutdownOutput0() throws Exception {
         socket.shutdown(false, true);
     }
 
@@ -227,18 +247,80 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
 
     @Override
     protected Object filterOutboundMessage(Object msg) {
-        // Since we cannot use synchronous sendfile,
-        // the channel can only support DefaultFileRegion instead of FileRegion.
         if (IoUring.isSpliceSupported() && msg instanceof DefaultFileRegion) {
-            return new IoUringFileRegion((DefaultFileRegion) msg);
+            DefaultFileRegion region = (DefaultFileRegion) msg;
+            FileChannel fileChannel = fileChannel(region);
+            // An unopened region uses RandomAccessFile when opened. Keep opening it deferred until the write.
+            if (fileChannel == null || UnixChannelUtil.isFileChannelImpl(fileChannel)) {
+                return new IoUringFileRegion(region);
+            }
+        }
+
+        if (msg instanceof FileRegion) {
+            // Generic FileRegion -- pass through to the write path for chunked conversion.
+            return msg;
         }
 
         return super.filterOutboundMessage(msg);
     }
 
+    /**
+     * Collects and retains the messages backing a submitted iov prefix. Keep the non-empty NIO segment
+     * counting aligned with {@link IovArray#add(ByteBuf, int, int)}. The readable ranges must still match
+     * those used at submission; the shared iov memory itself may already have been reused.
+     */
+    static final class IovBufferCollector implements ChannelOutboundBuffer.MessageProcessor {
+        private List<ReferenceCounted> buffers;
+        private int remaining;
+
+        List<ReferenceCounted> collect(ChannelOutboundBuffer buffer, int count) {
+            if (count == 0) {
+                return Collections.emptyList();
+            }
+            ByteBuf first = (ByteBuf) buffer.current();
+            // A single message or iov only needs one retained owner, even for a partial composite write.
+            if (buffer.size() == 1 || count == 1 && first.isReadable()) {
+                return Collections.<ReferenceCounted>singletonList(first.retain());
+            }
+            buffers = new ArrayList<>(Math.min(count, buffer.size()));
+            remaining = count;
+            try {
+                buffer.forEachFlushedMessage(this);
+                return buffers;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        public boolean processMessage(Object msg) {
+            ByteBuf buf = (ByteBuf) msg;
+            if (buf.isReadable()) {
+                buffers.add(buf.retain());
+                remaining = remainingIovs(buf, remaining);
+            }
+            return remaining != 0;
+        }
+
+        static int remainingIovs(ByteBuf buf, int remaining) {
+            if (buf.nioBufferCount() == 1) {
+                return remaining - 1;
+            }
+            for (ByteBuffer nioBuffer : buf.nioBuffers(buf.readerIndex(), buf.readableBytes())) {
+                if (nioBuffer.remaining() != 0 && --remaining == 0) {
+                    break;
+                }
+            }
+            return remaining;
+        }
+    }
+
     protected class IoUringStreamUnsafe extends AbstractUringUnsafe {
 
         private ByteBuf readBuffer;
+
+        // Chunk buffer for generic FileRegion writes. Non-null while a send is in flight.
+        private ByteBuf fileRegionChunkBuf;
 
         @Override
         protected int scheduleWriteMultiple(ChannelOutboundBuffer in) {
@@ -251,7 +333,7 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
             int offset = iovArray.count();
 
             try {
-                in.forEachFlushedMessage(filterWriteMultiple(iovArray));
+                in.forEachFlushedMessage(iovArray);
             } catch (Exception e) {
                 // This should never happen, anyway fallback to single write.
                 return scheduleWriteSingle(in.current());
@@ -260,18 +342,13 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
             int iovArrayLength = iovArray.count() - offset;
             // Should not use sendmsg_zc, just use normal writev.
             IoUringIoOps ops = IoUringIoOps.newWritev(fd, (byte) 0, 0, iovArrayAddress, iovArrayLength, nextOpsId());
-
             byte opCode = ops.opcode();
-            writeId = registration.submit(ops);
+            writeId = submitWrite(ops);
             writeOpCode = opCode;
             if (writeId == 0) {
                 return 0;
             }
             return 1;
-        }
-
-        protected ChannelOutboundBuffer.MessageProcessor filterWriteMultiple(IovArray iovArray) {
-           return iovArray;
         }
 
         @Override
@@ -290,21 +367,93 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
                     return 0;
                 }
                 ops = fileRegion.splice(fd);
+            } else if (msg instanceof FileRegion) {
+                return scheduleWriteFileRegion(fd, registration, (FileRegion) msg);
             } else {
                 ByteBuf buf = (ByteBuf) msg;
                 long address = IoUring.memoryAddress(buf) + buf.readerIndex();
                 int length = buf.readableBytes();
-                short opsid = nextOpsId();
-
-                ops = IoUringIoOps.newSend(fd, (byte) 0, 0, address, length, opsid);
+                ops = IoUringIoOps.newSend(fd, (byte) 0, 0, address, length, nextOpsId());
             }
             byte opCode = ops.opcode();
-            writeId = registration.submit(ops);
+            writeId = submitWrite(ops);
             writeOpCode = opCode;
             if (writeId == 0) {
                 return 0;
             }
             return 1;
+        }
+
+        // Read a chunk from a generic FileRegion into a direct ByteBuf and submit it as an
+        // io_uring async send. If fileRegionChunkBuf is non-null, re-submits the remaining
+        // bytes from a previous partial/failed send.
+        private int scheduleWriteFileRegion(int fd, IoRegistration registration, FileRegion region) {
+            ByteBuf buf = fileRegionChunkBuf;
+            if (buf == null) {
+                long remaining = region.count() - region.transferred();
+                if (remaining > 0) {
+                    int chunkSize = (int) Math.min(remaining, FILE_REGION_MAX_CHUNK_SIZE);
+                    buf = alloc().directBuffer(chunkSize);
+                    try {
+                        ByteBufWritableByteChannel ch = new ByteBufWritableByteChannel(buf);
+                        // Mirror epoll's writeFileRegion(): stop calling transferTo() once
+                        // the region reports it has been fully transferred. The FileRegion
+                        // contract permits implementations to assume no further invocations
+                        // past transferred() == count().
+                        while (buf.writableBytes() > 0 && region.transferred() < region.count()) {
+                            long t = region.transferTo(ch, region.transferred());
+                            if (t <= 0) {
+                                break;
+                            }
+                        }
+                        if (buf.readableBytes() == 0) {
+                            buf.release();
+                            handleWriteError(new ChannelException(
+                                    "FileRegion.transferTo(...) produced 0 bytes (count="
+                                            + region.count() + ", transferred=" + region.transferred() + ')'));
+                            return 0;
+                        }
+                    } catch (Exception e) {
+                        buf.release();
+                        handleWriteError(e);
+                        return 0;
+                    }
+                } else {
+                    // Empty or fully-transferred region. Submit a 0-byte send so the completion
+                    // path removes it from the outbound buffer via the normal async flow.
+                    buf = alloc().directBuffer(0);
+                }
+                fileRegionChunkBuf = buf;
+            }
+            long address = IoUring.memoryAddress(buf) + buf.readerIndex();
+            int length = buf.readableBytes();
+            IoUringIoOps ops = IoUringIoOps.newSend(fd, (byte) 0, 0, address, length, nextOpsId());
+            try {
+                byte opCode = ops.opcode();
+                writeId = submitWrite(ops);
+                writeOpCode = opCode;
+                if (writeId == 0) {
+                    return 0;
+                }
+                return 1;
+            } finally {
+                if (writeId == 0) {
+                    releaseFileRegionChunkBuf();
+                }
+            }
+        }
+
+        @Override
+        List<ReferenceCounted> retainWriteBuffers(ChannelOutboundBuffer buffer) {
+            if (currentWrite.opcode() == Native.IORING_OP_WRITEV) {
+                return new IovBufferCollector().collect(buffer, currentWrite.len());
+            }
+            Object msg = buffer.current();
+            // A generic FileRegion owns an independent chunk buffer until its SEND completes.
+            if (msg instanceof ByteBuf || msg instanceof IoUringFileRegion) {
+                return Collections.singletonList(((ReferenceCounted) msg).retain());
+            }
+            return Collections.emptyList();
         }
 
         private int calculateRecvFlags(boolean first) {
@@ -350,9 +499,10 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
                 IoRegistration registration = registration();
                 short ioPrio = calculateRecvIoPrio(first, socketIsEmpty);
                 int recvFlags = calculateRecvFlags(first);
+                short opsId = nextOpsId();
 
                 IoUringIoOps ops = IoUringIoOps.newRecv(fd, (byte) 0, ioPrio, recvFlags,
-                        IoUring.memoryAddress(byteBuf) + byteBuf.writerIndex(), byteBuf.writableBytes(), nextOpsId());
+                        IoUring.memoryAddress(byteBuf) + byteBuf.writerIndex(), byteBuf.writableBytes(), opsId);
                 readId = registration.submit(ops);
                 readOpCode = Native.IORING_OP_RECV;
                 if (readId == 0) {
@@ -391,9 +541,10 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
                 }
                 IoRegistration registration = registration();
                 int fd = fd().intValue();
+                short opsId = nextOpsId();
                 IoUringIoOps ops = IoUringIoOps.newRecv(
                         fd, flags, ioPrio, recvFlags, 0,
-                        0, nextOpsId(), bgId
+                        0, opsId, bgId
                 );
                 readId = registration.submit(ops);
                 readOpCode = Native.IORING_OP_RECV;
@@ -430,7 +581,7 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
             short bid = (short) (flags >> Native.IORING_CQE_BUFFER_SHIFT);
             boolean more = (flags & Native.IORING_CQE_F_BUF_MORE) != 0;
 
-            boolean empty = socketIsEmpty(flags);
+            boolean completeRead = shouldCompleteReadLoop(flags, isReadMultishot());
             if (rearm) {
                 // Only reset if we don't use multi-shot or we need to re-arm because the multi-shot was cancelled.
                 readId = 0;
@@ -472,6 +623,13 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
                         int read = res;
                         for (;;) {
                             int attemptedBytesRead = bufferRing.attemptedBytesRead(bid);
+                            // Snapshot the number of allocated buffers before calling useBuffer(...) as that call
+                            // might grow the ring (and so change allocatedBuffers) once the last posted buffer is
+                            // consumed. The bundle completion we are walking here was produced by the kernel using
+                            // the ring size as it was *before* any such growth, so the wrap-around for the next bid
+                            // in this bundle must be computed with that same (old) size to stay in sync with the
+                            // kernel.
+                            int allocatedBuffers = bufferRing.allocatedBuffers();
                             byteBuf = bufferRing.useBuffer(bid, read, more);
                             read -= byteBuf.readableBytes();
                             allocHandle.attemptedBytesRead(attemptedBytesRead);
@@ -486,7 +644,7 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
                             allocHandle.incMessagesRead(1);
                             pipeline.fireChannelRead(byteBuf);
                             byteBuf = null;
-                            bid = bufferRing.nextBid(bid);
+                            bid = bufferRing.nextBid(bid, allocatedBuffers);
                             if (!allocHandle.continueReading()) {
                                 // We should call fireChannelReadComplete() to mimic a normal read loop.
                                 allocHandle.readComplete();
@@ -524,15 +682,17 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
                 allocHandle.incMessagesRead(1);
                 pipeline.fireChannelRead(byteBuf);
                 byteBuf = null;
-                scheduleNextRead(pipeline, allocHandle, rearm, empty);
+                scheduleNextRead(pipeline, allocHandle, rearm, completeRead);
             } catch (Throwable t) {
                 handleReadException(pipeline, byteBuf, t, allDataRead, allocHandle);
             }
         }
 
         private void scheduleNextRead(ChannelPipeline pipeline, IoUringRecvByteAllocatorHandle allocHandle,
-                                      boolean rearm, boolean empty) {
-            if (allocHandle.continueReading() && !empty) {
+                                      boolean rearm, boolean completeRead) {
+            // After POLLRDHUP the last bytes can arrive without IORING_CQE_F_SOCK_NONEMPTY.
+            // We still need another recv to observe the pending reset or EOF.
+            if (allocHandle.continueReading() && (!completeRead || allocHandle.isRdHupReceived())) {
                 if (rearm) {
                     // We only should schedule another read if we need to rearm.
                     // See https://github.com/axboe/liburing/wiki/io_uring-and-networking-in-2023#multi-shot
@@ -558,7 +718,10 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
             allocHandle.readComplete();
             pipeline.fireChannelReadComplete();
             pipeline.fireExceptionCaught(cause);
-            if (allDataRead || cause instanceof IOException) {
+            if (cause instanceof IOException) {
+                // The connection is broken (for example reset), so there is nothing to half-close.
+                closeAfterReadFailure();
+            } else if (allDataRead) {
                 shutdownInput(true);
             }
         }
@@ -588,7 +751,7 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
         }
 
         @Override
-        boolean writeComplete0(byte op, int res, int flags, short data, int outstanding) {
+        boolean writeComplete0(byte op, int res, int flags, long data, int outstanding) {
             if ((flags & Native.IORING_CQE_F_NOTIF) == 0) {
                 // We only want to reset these if IORING_CQE_F_NOTIF is not set.
                 // If it's set we know this is only an extra notification for a write but we already handled
@@ -598,10 +761,21 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
                 writeOpCode = 0;
             }
             ChannelOutboundBuffer channelOutboundBuffer = unsafe().outboundBuffer();
+            if (channelOutboundBuffer == null) {
+                // The completion may arrive after close() or shutdownOutput() already dropped the buffer.
+                releaseFileRegionChunkBuf();
+                return true;
+            }
             Object current = channelOutboundBuffer.current();
             if (current instanceof IoUringFileRegion) {
                 IoUringFileRegion fileRegion = (IoUringFileRegion) current;
-                return handleWriteCompleteFileRegion(channelOutboundBuffer, fileRegion, res, data);
+                // A splice picks its own data to tell its two stages apart, so narrowing here can not drop bits.
+                return handleWriteCompleteFileRegion(channelOutboundBuffer, fileRegion, res, (short) data);
+            }
+
+            if (current instanceof FileRegion) {
+                return handleWriteCompleteGenericFileRegion(
+                        channelOutboundBuffer, (FileRegion) current, res);
             }
 
             if (res >= 0) {
@@ -620,10 +794,60 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
             return true;
         }
 
+        // Returns true when the completion can be treated as "written all" for this SQE
+        // (the framework may still schedule further writes from the outbound buffer); returns
+        // false to signal the framework that POLLOUT should be armed so the chunk buffer is
+        // resubmitted once the socket becomes writable again.
+        private boolean handleWriteCompleteGenericFileRegion(
+                ChannelOutboundBuffer channelOutboundBuffer, FileRegion region, int res) {
+            try {
+                if (res == Native.ERRNO_ECANCELED_NEGATIVE) {
+                    releaseFileRegionChunkBuf();
+                    return true;
+                }
+                if (res >= 0) {
+                    ByteBuf buf = fileRegionChunkBuf;
+                    assert buf != null;
+                    buf.skipBytes(res);
+                    channelOutboundBuffer.progress(res);
+                    if (!buf.isReadable()) {
+                        // Chunk fully sent.
+                        releaseFileRegionChunkBuf();
+                        if (region.transferred() >= region.count()) {
+                            channelOutboundBuffer.remove();
+                        }
+                    } else {
+                        // Partial send -- schedule POLLOUT to re-send the remainder.
+                        return false;
+                    }
+                } else {
+                    // Keep the chunk buffer -- on retryable errors (EAGAIN) ioResult returns 0
+                    // and scheduleWriteFileRegion() will re-submit the same fileRegionChunkBuf
+                    // once POLLOUT fires. On a non-retryable error ioResult throws, and the
+                    // outer catch releases the buffer.
+                    if (ioResult("io_uring write", res) == 0) {
+                        return false;
+                    }
+                }
+            } catch (Throwable cause) {
+                releaseFileRegionChunkBuf();
+                handleWriteError(cause);
+            }
+            return true;
+        }
+
+        private void releaseFileRegionChunkBuf() {
+            if (fileRegionChunkBuf != null) {
+                fileRegionChunkBuf.release();
+                fileRegionChunkBuf = null;
+            }
+        }
+
         @Override
         public void unregistered() {
             super.unregistered();
             assert readBuffer == null;
+            releaseFileRegionChunkBuf();
         }
     }
 
@@ -657,8 +881,52 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
         return IoUring.isCqeFSockNonEmptySupported() && (flags & Native.IORING_CQE_F_SOCK_NONEMPTY) == 0;
     }
 
+    protected boolean shouldCompleteReadLoop(int flags, boolean multishot) {
+        return socketIsEmpty(flags);
+    }
+
     @Override
     boolean isPollInFirst() {
         return bufferRing == null || !bufferRing.isUsable();
+    }
+
+    /**
+     * A {@link WritableByteChannel} backed by a {@link ByteBuf}.
+     * Writes are capped to {@link ByteBuf#writableBytes()} to prevent overflow
+     * when {@link FileRegion#transferTo} writes more than the chunk size.
+     */
+    private static final class ByteBufWritableByteChannel implements WritableByteChannel {
+        private final ByteBuf buf;
+
+        ByteBufWritableByteChannel(ByteBuf buf) {
+            this.buf = buf;
+        }
+
+        @Override
+        public int write(ByteBuffer src) {
+            int toWrite = Math.min(src.remaining(), buf.writableBytes());
+            if (toWrite == 0) {
+                return 0;
+            }
+            if (toWrite < src.remaining()) {
+                int oldLimit = src.limit();
+                src.limit(src.position() + toWrite);
+                buf.writeBytes(src);
+                src.limit(oldLimit);
+                return toWrite;
+            }
+            buf.writeBytes(src);
+            return toWrite;
+        }
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+
+        @Override
+        public void close() {
+            // NOOP
+        }
     }
 }

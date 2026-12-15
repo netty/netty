@@ -19,7 +19,8 @@ import io.netty.buffer.ByteBuf;
 import io.netty.util.CharsetUtil;
 import io.netty.util.internal.ObjectUtil;
 
-import static io.netty.util.internal.ObjectUtil.checkNonEmptyAfterTrim;
+import java.util.Locale;
+
 import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
 
 /**
@@ -31,6 +32,8 @@ public class HttpVersion implements Comparable<HttpVersion> {
 
     static final String HTTP_1_0_STRING = "HTTP/1.0";
     static final String HTTP_1_1_STRING = "HTTP/1.1";
+    private static final int MAX_INT_DIV_10 = Integer.MAX_VALUE / 10;
+    private static final int MAX_INT_MOD_10 = Integer.MAX_VALUE % 10;
 
     /**
      * HTTP/1.0
@@ -64,8 +67,6 @@ public class HttpVersion implements Comparable<HttpVersion> {
         if (text == HTTP_1_0_STRING) {
             return HTTP_1_0;
         }
-
-        text = text.trim();
 
         if (text.isEmpty()) {
             throw new IllegalArgumentException("text is empty (possibly HTTP/0.9)");
@@ -119,7 +120,15 @@ public class HttpVersion implements Comparable<HttpVersion> {
     }
 
     HttpVersion(String text, boolean strict, boolean keepAliveDefault) {
-        text = checkNonEmptyAfterTrim(text, "text").toUpperCase();
+        // toUpperCase() without an explicit Locale uses the JVM default. In Turkish locale
+        // (tr_TR) 'i' uppercases to 'İ' (U+0130), which would corrupt protocol strings such
+        // as "icap/1.0" or any custom HTTP-derived scheme that contains a lowercase 'i'.
+        // Control characters or whitespace at the token boundary must fail the checks below.
+        ObjectUtil.checkNotNull(text, "text");
+        if (text.isEmpty()) {
+            throw new IllegalArgumentException("text must not be empty");
+        }
+        text = text.toUpperCase(Locale.US);
 
         if (strict) {
             // Only single digit major / minor version is allowed.
@@ -137,7 +146,7 @@ public class HttpVersion implements Comparable<HttpVersion> {
             int dotIndex = text.indexOf('.', slashIndex + 1);
 
             if (slashIndex <= 0 || dotIndex <= slashIndex + 1
-                    || dotIndex >= text.length() - 1 || hasWhitespace(text, slashIndex)) {
+                    || dotIndex >= text.length() - 1 || hasControlOrWhitespace(text, slashIndex)) {
                 throw new IllegalArgumentException("invalid version format: " + text);
             }
 
@@ -151,9 +160,10 @@ public class HttpVersion implements Comparable<HttpVersion> {
         bytes = null;
     }
 
-    private static boolean hasWhitespace(String s, int end) {
+    private static boolean hasControlOrWhitespace(String s, int end) {
         for (int i = 0; i < end; i++) {
-            if (Character.isWhitespace(s.charAt(i))) {
+            char c = s.charAt(i);
+            if (Character.isISOControl(c) || Character.isWhitespace(c)) {
                 return true;
             }
         }
@@ -163,8 +173,11 @@ public class HttpVersion implements Comparable<HttpVersion> {
     private static int parseInt(String text, int start, int end) {
         int result = 0;
         for (int i = start; i < end; i++) {
-            char ch = text.charAt(i);
-            result = result * 10 + toDecimal(ch);
+            int digit = toDecimal(text.charAt(i));
+            if (result > MAX_INT_DIV_10 || result == MAX_INT_DIV_10 && digit > MAX_INT_MOD_10) {
+                throw new IllegalArgumentException("Invalid version number, too large: " + text);
+            }
+            result = result * 10 + digit;
         }
         return result;
     }
@@ -197,13 +210,16 @@ public class HttpVersion implements Comparable<HttpVersion> {
     private HttpVersion(
             String protocolName, int majorVersion, int minorVersion,
             boolean keepAliveDefault, boolean bytes) {
-        protocolName = checkNonEmptyAfterTrim(protocolName, "protocolName").toUpperCase();
+        // See the comment in the (text, strict, keepAliveDefault) constructor for why this needs
+        // an explicit Locale.US: avoids the Turkish-locale 'i' -> 'İ' corruption.
+        ObjectUtil.checkNotNull(protocolName, "protocolName");
+        if (protocolName.isEmpty()) {
+            throw new IllegalArgumentException("protocolName must not be empty");
+        }
+        protocolName = protocolName.toUpperCase(Locale.US);
 
-        for (int i = 0; i < protocolName.length(); i ++) {
-            if (Character.isISOControl(protocolName.charAt(i)) ||
-                    Character.isWhitespace(protocolName.charAt(i))) {
-                throw new IllegalArgumentException("invalid character in protocolName");
-            }
+        if (hasControlOrWhitespace(protocolName, protocolName.length())) {
+            throw new IllegalArgumentException("invalid character in protocolName");
         }
 
         checkPositiveOrZero(majorVersion, "majorVersion");

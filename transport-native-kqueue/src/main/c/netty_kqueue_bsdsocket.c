@@ -38,6 +38,7 @@
 // Those are initialized in the init(...) method and cached for performance reasons
 static jclass stringClass = NULL;
 static jweak peerCredentialsClassWeak = NULL;
+static jclass fileChannelImplClass = NULL;
 static jfieldID fileChannelFieldId = NULL;
 static jfieldID transferredFieldId = NULL;
 static jfieldID fdFieldId = NULL;
@@ -49,6 +50,12 @@ static jlong netty_kqueue_bsdsocket_sendFile(JNIEnv* env, jclass clazz, jint soc
     jobject fileChannel = (*env)->GetObjectField(env, fileRegion, fileChannelFieldId);
     if (fileChannel == NULL) {
         netty_unix_errors_throwRuntimeException(env, "failed to get DefaultFileRegion.file");
+        return -1;
+    }
+    // The field id of FileChannelImpl.fd is only valid for instances of this class. Using it with any other
+    // FileChannel implementation is undefined behaviour.
+    if ((*env)->IsInstanceOf(env, fileChannel, fileChannelImplClass) == JNI_FALSE) {
+        netty_unix_errors_throwRuntimeException(env, "DefaultFileRegion.file is not a sun.nio.ch.FileChannelImpl");
         return -1;
     }
     jobject fileDescriptor = (*env)->GetObjectField(env, fileChannel, fileDescriptorFieldId);
@@ -95,7 +102,7 @@ static jint netty_kqueue_bsdsocket_connectx(JNIEnv* env, jclass clazz,
         jboolean sourceIPv6, jbyteArray sourceAddress, jint sourceScopeId, jint sourcePort,
         jboolean destinationIPv6, jbyteArray destinationAddress, jint destinationScopeId, jint destinationPort,
         jint flags,
-        jlong iovAddress, jint iovCount, jint iovDataLength) {
+        jlong iovAddress, jint iovCount, jint iovDataLength, jintArray bytesWritten) {
 #ifdef __APPLE__ // connectx(2) is only defined on Darwin.
     sa_endpoints_t endpoints;
     endpoints.sae_srcif = (unsigned int) socketInterface;
@@ -135,7 +142,18 @@ static jint netty_kqueue_bsdsocket_connectx(JNIEnv* env, jclass clazz,
     size_t len = (size_t) iovDataLength;
     int result = connectx(socket, &endpoints, SAE_ASSOCID_ANY, flags, iov, iovcnt, &len, NULL);
     if (result == -1) {
-        return -errno;
+        int err = errno;
+        if (err == EINPROGRESS && bytesWritten != NULL) {
+            // The kernel also reports the number of bytes that were copied to the socket send buffer when the
+            // connect is still in progress. This might be less than iovDataLength if the send buffer could not
+            // hold all the data.
+            // See:
+            // - https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/tcp_usrreq.c#L750-L768
+            // - https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/uipc_syscalls.c#L966-L976
+            jint written = len > (size_t) iovDataLength ? iovDataLength : (jint) len;
+            (*env)->SetIntArrayRegion(env, bytesWritten, 0, 1, &written);
+        }
+        return -err;
     }
     return (jint) len;
 #else
@@ -147,10 +165,11 @@ static void netty_kqueue_bsdsocket_setAcceptFilter(JNIEnv* env, jclass clazz, ji
 #ifdef SO_ACCEPTFILTER
     struct accept_filter_arg af;
     const char* tmpString = NULL;
-    af.af_name[0] = af.af_arg[0] ='\0';
+    memset(&af, 0, sizeof(af));
 
     jsize len = (*env)->GetStringUTFLength(env, afName);
-    if (len > sizeof(af.af_name)) {
+    // We need space for the terminating NUL as well.
+    if (len >= sizeof(af.af_name)) {
          // Too large and so can't be stored
         netty_unix_errors_throwChannelExceptionErrorNo(env, "setsockopt() failed: ", EOVERFLOW);
         return;
@@ -166,7 +185,8 @@ static void netty_kqueue_bsdsocket_setAcceptFilter(JNIEnv* env, jclass clazz, ji
     (*env)->ReleaseStringUTFChars(env, afName, tmpString);
 
     len = (*env)->GetStringUTFLength(env, afArg);
-    if (len > sizeof(af.af_arg)) {
+    // We need space for the terminating NUL as well.
+    if (len >= sizeof(af.af_arg)) {
          // Too large and so can't be stored
         netty_unix_errors_throwChannelExceptionErrorNo(env, "setsockopt() failed: ", EOVERFLOW);
         return;
@@ -190,10 +210,14 @@ static void netty_kqueue_bsdsocket_setAcceptFilter(JNIEnv* env, jclass clazz, ji
 static jobjectArray netty_kqueue_bsdsocket_getAcceptFilter(JNIEnv* env, jclass clazz, jint fd) {
 #ifdef SO_ACCEPTFILTER
     struct accept_filter_arg af;
+    memset(&af, 0, sizeof(af));
     if (netty_unix_socket_getOption(env, fd, SOL_SOCKET, SO_ACCEPTFILTER, &af, sizeof(af)) == -1) {
-        netty_unix_errors_throwChannelExceptionErrorNo(env, "getsockopt() failed: ", errno);
+        // netty_unix_socket_getOption(...) already did throw an exception.
         return NULL;
     }
+    // Ensure the strings are always NUL-terminated.
+    af.af_name[sizeof(af.af_name) - 1] = '\0';
+    af.af_arg[sizeof(af.af_arg) - 1] = '\0';
     jobjectArray resultArray = (*env)->NewObjectArray(env, 2, stringClass, NULL);
     if (resultArray == NULL) {
         return NULL;
@@ -246,7 +270,7 @@ static jint netty_kqueue_bsdsocket_getSndLowAt(JNIEnv* env, jclass clazz, jint f
 static jint netty_kqueue_bsdsocket_isTcpFastOpen(JNIEnv* env, jclass clazz, jint fd) {
     int optval = 0;
     if (netty_unix_socket_getOption(env, fd, IPPROTO_TCP, TCP_FASTOPEN, &optval, sizeof(optval)) == -1) {
-        netty_unix_socket_getOptionHandleError(env, errno);
+        // netty_unix_socket_getOption(...) already did throw an exception.
         return 0;
     }
     return optval;
@@ -279,7 +303,7 @@ static jobject netty_kqueue_bsdsocket_getPeerCredentials(JNIEnv *env, jclass cla
 #ifdef LOCAL_PEERPID
     socklen_t len = sizeof(pid);
     // Getting the LOCAL_PEERPID is expected to return error in some cases (e.g. server socket FDs) - just return 0.
-    if (netty_unix_socket_getOption0(fd, SOCK_STREAM, LOCAL_PEERPID, &pid, len) < 0) {
+    if (netty_unix_socket_getOption0(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, len) < 0) {
         pid = 0;
     }
 #endif
@@ -304,7 +328,7 @@ static const JNINativeMethod fixed_method_table[] = {
   { "getTcpNoPush", "(I)I", (void *) netty_kqueue_bsdsocket_getTcpNoPush },
   { "getSndLowAt", "(I)I", (void *) netty_kqueue_bsdsocket_getSndLowAt },
   { "isTcpFastOpen", "(I)I", (void *) netty_kqueue_bsdsocket_isTcpFastOpen },
-  { "connectx", "(IIZ[BIIZ[BIIIJII)I", (void *) netty_kqueue_bsdsocket_connectx }
+  { "connectx", "(IIZ[BIIZ[BIIIJII[I)I", (void *) netty_kqueue_bsdsocket_connectx }
 };
 
 static const jint fixed_method_table_size = sizeof(fixed_method_table) / sizeof(fixed_method_table[0]);
@@ -352,7 +376,6 @@ jint netty_kqueue_bsdsocket_JNI_OnLoad(JNIEnv* env, const char* packagePrefix) {
     int ret = JNI_ERR;
     char* nettyClassName = NULL;
     jclass fileRegionCls = NULL;
-    jclass fileChannelCls = NULL;
     jclass fileDescriptorCls = NULL;
     jclass peerCredentialsClass = NULL;
     // Register the methods which are not referenced by static member variables
@@ -376,8 +399,8 @@ jint netty_kqueue_bsdsocket_JNI_OnLoad(JNIEnv* env, const char* packagePrefix) {
     NETTY_JNI_UTIL_GET_FIELD(env, fileRegionCls, fileChannelFieldId, "file", "Ljava/nio/channels/FileChannel;", done);
     NETTY_JNI_UTIL_GET_FIELD(env, fileRegionCls, transferredFieldId, "transferred", "J", done);
 
-    NETTY_JNI_UTIL_FIND_CLASS(env, fileChannelCls, "sun/nio/ch/FileChannelImpl", done);
-    NETTY_JNI_UTIL_GET_FIELD(env, fileChannelCls, fileDescriptorFieldId, "fd", "Ljava/io/FileDescriptor;", done);
+    NETTY_JNI_UTIL_LOAD_CLASS(env, fileChannelImplClass, "sun/nio/ch/FileChannelImpl", done);
+    NETTY_JNI_UTIL_GET_FIELD(env, fileChannelImplClass, fileDescriptorFieldId, "fd", "Ljava/io/FileDescriptor;", done);
 
     NETTY_JNI_UTIL_FIND_CLASS(env, fileDescriptorCls, "java/io/FileDescriptor", done);
     NETTY_JNI_UTIL_GET_FIELD(env, fileDescriptorCls, fdFieldId, "fd", "I", done);
@@ -396,6 +419,9 @@ done:
     netty_jni_util_free_dynamic_methods_table(dynamicMethods, fixed_method_table_size, dynamicMethodsTableSize());
     free(nettyClassName);
 
+    if (ret == JNI_ERR) {
+        NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
+    }
     NETTY_JNI_UTIL_DELETE_LOCAL(env, peerCredentialsClass);
 
     return ret;
@@ -404,6 +430,7 @@ done:
 void netty_kqueue_bsdsocket_JNI_OnUnLoad(JNIEnv* env, const char* packagePrefix) {
     NETTY_JNI_UTIL_UNLOAD_CLASS_WEAK(env, peerCredentialsClassWeak);
     NETTY_JNI_UTIL_UNLOAD_CLASS(env, stringClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
 
     netty_jni_util_unregister_natives(env, packagePrefix, BSDSOCKET_CLASSNAME);
 }

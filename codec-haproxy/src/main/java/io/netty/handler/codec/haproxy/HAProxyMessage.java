@@ -18,7 +18,6 @@ package io.netty.handler.codec.haproxy;
 import io.netty.buffer.ByteBuf;
 import io.netty.handler.codec.haproxy.HAProxyProxiedProtocol.AddressFamily;
 import io.netty.util.AbstractReferenceCounted;
-import io.netty.util.ByteProcessor;
 import io.netty.util.CharsetUtil;
 import io.netty.util.NetUtil;
 import io.netty.util.ResourceLeakDetector;
@@ -101,8 +100,8 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
         ObjectUtil.checkNotNull(tlvs, "tlvs");
         AddressFamily addrFamily = proxiedProtocol.addressFamily();
 
-        checkAddress(sourceAddress, addrFamily);
-        checkAddress(destinationAddress, addrFamily);
+        checkAddress(sourceAddress, addrFamily, protocolVersion);
+        checkAddress(destinationAddress, addrFamily, protocolVersion);
         checkPort(sourcePort, addrFamily);
         checkPort(destinationPort, addrFamily);
 
@@ -121,18 +120,55 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
     /**
      * Decodes a version 2, binary proxy protocol header.
      *
+     * <p>The header starts at the current reader index and must contain the full
+     * {@code 16 + address information length} bytes. The binary prefix is validated.
+     * On success the reader index is advanced to the end of the header, so trailing
+     * bytes (for example a payload) are left unread. The returned message is
+     * reference-counted and must be released by the caller.
+     *
      * @param header                     a version 2 proxy protocol header
      * @return                           {@link HAProxyMessage} instance
      * @throws HAProxyProtocolException  if any portion of the header is invalid
      */
-    static HAProxyMessage decodeHeader(ByteBuf header) {
+    public static HAProxyMessage decodeHeader(ByteBuf header) {
         ObjectUtil.checkNotNull(header, "header");
 
-        if (header.readableBytes() < 16) {
+        final int start = header.readerIndex();
+        final int readable = header.readableBytes();
+        if (readable < 16) {
             throw new HAProxyProtocolException(
-                    "incomplete header: " + header.readableBytes() + " bytes (expected: 16+ bytes)");
+                    "incomplete header: " + readable + " bytes (expected: 16+ bytes)");
+        }
+        if (!hasBinaryPrefix(header, start)) {
+            throw new HAProxyProtocolException("invalid binary prefix");
         }
 
+        // Per spec, the 15th and 16th bytes contain the address information length.
+        final int headerLength = 16 + header.getUnsignedShort(start + 14);
+        if (readable < headerLength) {
+            throw new HAProxyProtocolException(
+                    "incomplete header: " + readable + " bytes (expected: " + headerLength + " bytes)");
+        }
+
+        final HAProxyMessage message = decodeHeaderFrame(header.slice(start, headerLength));
+        header.readerIndex(start + headerLength);
+        return message;
+    }
+
+    private static boolean hasBinaryPrefix(ByteBuf header, int index) {
+        for (int i = 0; i < HAProxyConstants.BINARY_PREFIX.length; i++) {
+            if (header.getByte(index + i) != HAProxyConstants.BINARY_PREFIX[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Decodes a frame that starts at the binary prefix and contains exactly the header.
+     * The caller is responsible for validating the prefix and bounding the frame.
+     */
+    static HAProxyMessage decodeHeaderFrame(ByteBuf header) {
         // Per spec, the 13th byte is the protocol version and command byte
         header.skipBytes(12);
         final byte verCmdByte = header.readByte();
@@ -251,13 +287,48 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
         // In most cases there are less than 4 TLVs available
         List<HAProxyTLV> haProxyTLVs = new ArrayList<HAProxyTLV>(4);
 
-        do {
-            haProxyTLVs.add(haProxyTLV);
-            if (haProxyTLV instanceof HAProxySSLTLV) {
-                haProxyTLVs.addAll(((HAProxySSLTLV) haProxyTLV).encapsulatedTLVs());
-            }
-        } while ((haProxyTLV = readNextTLV(header, 0)) != null);
+        try {
+            do {
+                haProxyTLVs.add(haProxyTLV);
+                if (haProxyTLV instanceof HAProxySSLTLV) {
+                    haProxyTLVs.addAll(((HAProxySSLTLV) haProxyTLV).encapsulatedTLVs());
+                }
+            } while ((haProxyTLV = readNextTLV(header, 0)) != null);
+        } catch (Throwable t) {
+            // Release all previously read TLVs before rethrowing as otherwise we would leak.
+            releaseTlvs(haProxyTLVs);
+            throw t;
+        }
         return haProxyTLVs;
+    }
+
+    private static void releaseDeep(List<HAProxyTLV> children) {
+        for (HAProxyTLV child : children) {
+            child.release();
+            if (child instanceof HAProxySSLTLV) {
+                releaseDeep(((HAProxySSLTLV) child).encapsulatedTLVs());
+            }
+        }
+    }
+
+    private static void releaseTlvs(List<HAProxyTLV> tlvs) {
+        int skip = 0;
+        for (HAProxyTLV tlv : tlvs) {
+            if (skip > 0) {
+                skip--;
+                // This TLV is a flattened depth-1 child. If it encapsulates anything (depth-2+),
+                // those deeper children were NOT flattened, so we must release them recursively.
+                if (tlv instanceof HAProxySSLTLV) {
+                    releaseDeep(((HAProxySSLTLV) tlv).encapsulatedTLVs());
+                }
+            } else if (tlv instanceof HAProxySSLTLV) {
+                // This is a top-level (depth-0) SSL TLV.
+                // Its immediate children (depth-1) were flattened into this list,
+                // so we must skip them in the outer loop to avoid treating them as top-level TLVs.
+                skip = ((HAProxySSLTLV) tlv).encapsulatedTLVs().size();
+            }
+            tlv.release();
+        }
     }
 
     private static HAProxyTLV readNextTLV(final ByteBuf header, int nestingLevel) {
@@ -265,8 +336,8 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
             throw new HAProxyProtocolException(
                     "Maximum TLV nesting level reached: " + nestingLevel + " (expected: < " + MAX_NESTING_LEVEL + ')');
         }
-        // We need at least 4 bytes for a TLV
-        if (header.readableBytes() < 4) {
+        // We need at least 3 bytes for a TLV: the type and the length, the value may be empty
+        if (header.readableBytes() < 3) {
             return null;
         }
 
@@ -274,27 +345,42 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
         final HAProxyTLV.Type type = HAProxyTLV.Type.typeForByteValue(typeAsByte);
 
         final int length = header.readUnsignedShort();
+        if (length > header.readableBytes()) {
+            throw new HAProxyProtocolException("TLV length must be smaller or equal the readable bytes (" +
+                    header.readableBytes() + ") but was: " + length);
+        }
         switch (type) {
         case PP2_TYPE_SSL:
-            final ByteBuf rawContent = header.retainedSlice(header.readerIndex(), length);
+            if (length < 5) {
+                throw new HAProxyProtocolException("TLV length must be at least 5 but was: " + length);
+            }
+            // Slice the rawContent but only retain it if we didn't see an error as otherwise we might
+            // leak.
+            final ByteBuf rawContent = header.slice(header.readerIndex(), length);
             final ByteBuf byteBuf = header.readSlice(length);
             final byte client = byteBuf.readByte();
             final int verify = byteBuf.readInt();
 
-            if (byteBuf.readableBytes() >= 4) {
+            if (byteBuf.readableBytes() >= 3) {
 
                 final List<HAProxyTLV> encapsulatedTlvs = new ArrayList<HAProxyTLV>(4);
-                do {
-                    final HAProxyTLV haProxyTLV = readNextTLV(byteBuf, nestingLevel + 1);
-                    if (haProxyTLV == null) {
-                        break;
-                    }
-                    encapsulatedTlvs.add(haProxyTLV);
-                } while (byteBuf.readableBytes() >= 4);
+                try {
+                    do {
+                        final HAProxyTLV haProxyTLV = readNextTLV(byteBuf, nestingLevel + 1);
+                        if (haProxyTLV == null) {
+                            break;
+                        }
+                        encapsulatedTlvs.add(haProxyTLV);
+                    } while (byteBuf.readableBytes() >= 3);
+                }  catch (Throwable t) {
+                    // Release all previously read TLVs before rethrowing as otherwise we would leak.
+                    releaseDeep(encapsulatedTlvs);
+                    throw t;
+                }
 
-                return new HAProxySSLTLV(verify, client, encapsulatedTlvs, rawContent);
+                return new HAProxySSLTLV(verify, client, encapsulatedTlvs, rawContent.retain());
             }
-            return new HAProxySSLTLV(verify, client, Collections.<HAProxyTLV>emptyList(), rawContent);
+            return new HAProxySSLTLV(verify, client, Collections.<HAProxyTLV>emptyList(), rawContent.retain());
         // If we're not dealing with an SSL Type, we can use the same mechanism
         case PP2_TYPE_ALPN:
         case PP2_TYPE_AUTHORITY:
@@ -311,11 +397,14 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
     /**
      * Decodes a version 1, human-readable proxy protocol header.
      *
+     * <p>The header must not include a trailing CRLF. The returned message is
+     * reference-counted and must be released by the caller.
+     *
      * @param header                     a version 1 proxy protocol header
      * @return                           {@link HAProxyMessage} instance
      * @throws HAProxyProtocolException  if any portion of the header is invalid
      */
-    static HAProxyMessage decodeHeader(String header) {
+    public static HAProxyMessage decodeHeader(String header) {
         if (header == null) {
             throw new HAProxyProtocolException("header");
         }
@@ -421,11 +510,12 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
     /**
      * Validate an address (IPv4, IPv6, Unix Socket)
      *
-     * @param address                    human-readable address
-     * @param addrFamily                 the {@link AddressFamily} to check the address against
-     * @throws IllegalArgumentException  if the address is invalid
+     * @param address    human-readable address
+     * @param addrFamily the {@link AddressFamily} to check the address against
+     * @param version    the protocol version
+     * @throws IllegalArgumentException if the address is invalid
      */
-    private static void checkAddress(String address, AddressFamily addrFamily) {
+    private static void checkAddress(String address, AddressFamily addrFamily, HAProxyProtocolVersion version) {
         ObjectUtil.checkNotNull(addrFamily, "addrFamily");
 
         switch (addrFamily) {
@@ -439,6 +529,15 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
                 if (address.getBytes(CharsetUtil.US_ASCII).length > 108) {
                     throw new IllegalArgumentException("invalid AF_UNIX address: " + address);
                 }
+                if (version == HAProxyProtocolVersion.V1) {
+                    // V1 is text-based and uses CR LF as header delimiters, and space as field delimiter.
+                    for (int i = 0, len = address.length(); i < len; i++) {
+                        char c = address.charAt(i);
+                        if (c == '\r' || c == '\n' || c == ' ') {
+                            throw new IllegalArgumentException("invalid AF_UNIX address: " + address);
+                        }
+                    }
+                }
                 return;
         }
 
@@ -451,7 +550,9 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
                 }
                 break;
             case AF_IPv6:
-                if (!NetUtil.isValidIpV6Address(address)) {
+                // V1 is text-based and its IPv6 addresses cannot carry a zone id.
+                if (!NetUtil.isValidIpV6Address(address) ||
+                        version == HAProxyProtocolVersion.V1 && address.indexOf('%') >= 0) {
                     throw new IllegalArgumentException("invalid IPv6 address: " + address);
                 }
                 break;
@@ -546,10 +647,28 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
 
     int tlvNumBytes() {
         int tlvNumBytes = 0;
-        for (int i = 0; i < tlvs.size(); i++) {
+        for (int i = 0; i < tlvs.size(); i += 1 + flattenedChildren(tlvs, i)) {
             tlvNumBytes += tlvs.get(i).totalNumBytes();
         }
         return tlvNumBytes;
+    }
+
+    /**
+     * Returns how many entries directly following {@link HAProxySSLTLV} at {@code index}
+     * are its encapsulated TLVs.
+     */
+    static int flattenedChildren(List<HAProxyTLV> tlvs, int index) {
+        HAProxyTLV tlv = tlvs.get(index);
+        if (!(tlv instanceof HAProxySSLTLV)) {
+            return 0;
+        }
+        List<HAProxyTLV> children = ((HAProxySSLTLV) tlv).encapsulatedTLVs();
+        int n = 0;
+        while (n < children.size() && (index + 1 + n) < tlvs.size() &&
+                children.get(n) == tlvs.get(index + 1 + n)) {
+            n++;
+        }
+        return n;
     }
 
     @Override
@@ -599,9 +718,7 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
     @Override
     protected void deallocate() {
         try {
-            for (HAProxyTLV tlv : tlvs) {
-                tlv.release();
-            }
+            releaseTlvs(tlvs);
         } finally {
             final ResourceLeakTracker<HAProxyMessage> leak = this.leak;
             if (leak != null) {

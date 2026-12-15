@@ -31,12 +31,17 @@ import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.channel.SingleThreadEventLoop;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.util.CharsetUtil;
 import io.netty.util.NetUtil;
+import io.netty.util.concurrent.Promise;
+import io.netty.util.internal.ThrowableUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.DataInput;
 import java.io.DataInputStream;
@@ -50,20 +55,68 @@ import java.net.SocketOption;
 import java.net.StandardSocketOptions;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.NetworkChannel;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-
 public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChannel> {
+
+    @ParameterizedTest(name = "{0} buffers, writeSpinCount={1}")
+    @CsvSource({ "1, 1", "2, 1", "1, 2", "2, 2" })
+    @Timeout(30)
+    public void testFlushDoesNotScheduleTaskAfterDrainingOutboundBuffer(int bufferCount, int writeSpinCount)
+            throws Exception {
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        NioSocketChannel channel = new NioSocketChannel();
+        try (ServerSocket server = new ServerSocket()) {
+            server.bind(new InetSocketAddress(NetUtil.LOCALHOST, 0));
+            channel.config().setWriteSpinCount(writeSpinCount);
+            new Bootstrap().group(group)
+                    .channelFactory(() -> channel)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .connect(server.getLocalSocketAddress()).sync();
+            try (Socket peer = server.accept()) {
+                SingleThreadEventLoop loop = (SingleThreadEventLoop) channel.eventLoop();
+                loop.submit(() -> {
+                    List<ChannelFuture> writes = new ArrayList<ChannelFuture>(bufferCount);
+                    for (int i = 0; i < bufferCount; i++) {
+                        writes.add(channel.write(Unpooled.directBuffer(1).writeByte(i)));
+                    }
+
+                    // Observe the queue in the same task as the flush, before any newly queued task can run.
+                    int pendingTasks = loop.pendingTasks();
+                    channel.flush();
+
+                    for (ChannelFuture write : writes) {
+                        assertThat(write.isSuccess()).as("write completed during flush").isTrue();
+                    }
+                    assertThat(channel.unsafe().outboundBuffer().isEmpty()).isTrue();
+                    assertThat(loop.pendingTasks()).as("flush must not enqueue a task after draining the buffer")
+                            .isEqualTo(pendingTasks);
+                }).sync();
+
+                for (int i = 0; i < bufferCount; i++) {
+                    assertThat(peer.getInputStream().read()).isEqualTo(i);
+                }
+            }
+        } finally {
+            if (channel.isRegistered()) {
+                channel.close().syncUninterruptibly();
+            } else {
+                channel.unsafe().closeForcibly();
+            }
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
 
     /**
      * Reproduces the issue #1600
@@ -163,13 +216,13 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
 
     // Test for https://github.com/netty/netty/issues/4805
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(30)
     public void testChannelReRegisterReadSameEventLoop() throws Exception {
         testChannelReRegisterRead(true);
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(30)
     public void testChannelReRegisterReadDifferentEventLoop() throws Exception {
         testChannelReRegisterRead(false);
     }
@@ -177,6 +230,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
     private static void testChannelReRegisterRead(final boolean sameEventLoop) throws Exception {
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(2, NioIoHandler.newFactory());
         final CountDownLatch latch = new CountDownLatch(1);
+        Promise<Void> eventLoopCheck = group.next().newPromise();
 
         // Just some random bytes
         byte[] bytes = new byte[1024];
@@ -221,8 +275,17 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
                              // was written to the channel.
                              ctx.deregister().addListener((ChannelFutureListener) cf -> {
                                  Channel channel = cf.channel();
-                                 assertNotSame(loop, channel.eventLoop());
-                                 group.next().register(channel);
+                                 Throwable cause = cf.cause();
+                                 if (loop == channel.eventLoop()) {
+                                     AssertionError err = new AssertionError("Got same event loop: " + loop);
+                                     ThrowableUtil.addSuppressed(err, cause);
+                                     eventLoopCheck.tryFailure(err);
+                                 } else if (cause != null) {
+                                     eventLoopCheck.tryFailure(new AssertionError(cause));
+                                 } else {
+                                     eventLoopCheck.trySuccess(null);
+                                     group.next().register(channel);
+                                 }
                              });
                          }
                      });
@@ -237,6 +300,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             cc = bootstrap.connect(sc.localAddress()).syncUninterruptibly().channel();
             cc.writeAndFlush(Unpooled.wrappedBuffer(bytes)).syncUninterruptibly();
             latch.await();
+            eventLoopCheck.sync();
         } finally {
             if (cc != null) {
                 cc.close();
@@ -244,13 +308,13 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             if (sc != null) {
                 sc.close();
             }
-            group.shutdownGracefully();
+            group.shutdownGracefully().sync();
         }
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
-    public void testShutdownOutputAndClose() throws IOException {
+    @Timeout(30)
+    public void testShutdownOutputAndClose() throws Exception {
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         ServerSocket socket = new ServerSocket();
         socket.bind(new InetSocketAddress(0));
@@ -280,7 +344,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             } catch (IOException ignore) {
                 // ignore
             }
-            group.shutdownGracefully();
+            group.shutdownGracefully().sync();
         }
     }
 

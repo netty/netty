@@ -51,7 +51,7 @@ final class Native {
             // Just ignore
         }
 
-        // Preload all classes that will be used in the OnLoad(...) function of JNI to eliminate the possiblity of a
+        // Preload all classes that will be used in the OnLoad(...) function of JNI to eliminate the possibility of a
         // class-loader deadlock. This is a workaround for https://github.com/netty/netty/issues/11209.
 
         // This needs to match all the classes that are loaded via NETTY_JNI_UTIL_LOAD_CLASS or looked up via
@@ -116,6 +116,7 @@ final class Native {
             NativeStaticallyReferencedJniMethods.sockaddrIn6OffsetofSin6ScopeId();
     static final int IN6_ADDRESS_OFFSETOF_S6_ADDR = NativeStaticallyReferencedJniMethods.in6AddressOffsetofS6Addr();
     static final int SIZEOF_SIZE_T = NativeStaticallyReferencedJniMethods.sizeofSizeT();
+    static final int SIZEOF_INT = NativeStaticallyReferencedJniMethods.sizeofInt();
     static final int SIZEOF_IOVEC = NativeStaticallyReferencedJniMethods.sizeofIovec();
     static final int CMSG_SPACE = NativeStaticallyReferencedJniMethods.cmsgSpace();
     static final int CMSG_SPACE_FOR_FD = NativeStaticallyReferencedJniMethods.cmsgSpaceForFd();
@@ -142,7 +143,11 @@ final class Native {
     static final int POLLIN = NativeStaticallyReferencedJniMethods.pollin();
     static final int POLLOUT = NativeStaticallyReferencedJniMethods.pollout();
     static final int POLLRDHUP = NativeStaticallyReferencedJniMethods.pollrdhup();
+    // POLLERR is always reported by poll, it can't be requested. The value is part of the stable Linux ABI.
+    static final int POLLERR = 0x0008;
+    static final int POLLHUP = 0x0010;
     static final int ERRNO_ECANCELED_NEGATIVE = -NativeStaticallyReferencedJniMethods.ecanceled();
+    static final int ERRNO_ECONNABORTED_NEGATIVE = -NativeStaticallyReferencedJniMethods.econnaborted();
     static final int ERRNO_ETIME_NEGATIVE = -NativeStaticallyReferencedJniMethods.etime();
     static final int ERRNO_NOBUFS_NEGATIVE = -NativeStaticallyReferencedJniMethods.enobufs();
 
@@ -253,6 +258,7 @@ final class Native {
     static final int IORING_FEAT_NODROP = 1 << 1;
     static final int IORING_FEAT_SUBMIT_STABLE = 1 << 2;
     static final int IORING_FEAT_RECVSEND_BUNDLE = 1 << 14;
+    static final int IORING_FEAT_NO_IOWAIT = 1 << 17;
 
     static final int IORING_SQ_NEED_WAKEUP = 1 << 0;
     static final int IORING_SQ_CQ_OVERFLOW = 1 << 1;
@@ -316,13 +322,16 @@ final class Native {
 
     static final int IORING_ENTER_GETEVENTS = NativeStaticallyReferencedJniMethods.ioringEnterGetevents();
     static final int IORING_ENTER_REGISTERED_RING = 1 << 4;
+    static final int IORING_ENTER_NO_IOWAIT = 1 << 7;
     static final int IOSQE_ASYNC = NativeStaticallyReferencedJniMethods.iosqeAsync();
     static final int IOSQE_LINK = NativeStaticallyReferencedJniMethods.iosqeLink();
+    static final int IOSQE_HARDLINK = NativeStaticallyReferencedJniMethods.iosqeHardlink();
     static final int IOSQE_IO_DRAIN = NativeStaticallyReferencedJniMethods.iosqeDrain();
     static final int IOSQE_BUFFER_SELECT = NativeStaticallyReferencedJniMethods.iosqeBufferSelect();
     static final int IOSQE_CQE_SKIP_SUCCESS = 1 << 6;
     static final int MSG_DONTWAIT = NativeStaticallyReferencedJniMethods.msgDontwait();
     static final int MSG_FASTOPEN = NativeStaticallyReferencedJniMethods.msgFastopen();
+    static final int MSG_CTRUNC = NativeStaticallyReferencedJniMethods.msgCtrunc();
     static final int SOL_UDP = NativeStaticallyReferencedJniMethods.solUdp();
     static final int SOL_SOCKET = NativeStaticallyReferencedJniMethods.solSocket();
     static final int UDP_SEGMENT = NativeStaticallyReferencedJniMethods.udpSegment();
@@ -412,6 +421,13 @@ final class Native {
         int cqringFd = (int) values[8];
         int cqringCapacity = (int) values[9];
         int cqeLength = (setupFlags & IORING_SETUP_CQE32) == 0 ? CQE_SIZE : CQE32_SIZE;
+        if (cqArrayAddress - cqringAddress + (long) cqringEntries * cqeLength > cqringSize) {
+            // The mapped completion queue ring does not cover all CQEs, this should never happen.
+            // Fail fast instead of accessing memory outside of the mapping later on.
+            ioUringExit(values[15], (int) values[13], values[17], (int) values[16],
+                    cqringAddress, cqringSize, cqringFd, cqringFd);
+            throw new IllegalStateException("completion queue ring too small: " + cqringSize);
+        }
         boolean extraCqeDataNeeded = (setupFlags & (IORING_SETUP_CQE32 | IORING_SETUP_CQE_MIXED)) != 0;
         CompletionQueue completionQueue = new CompletionQueue(
                 Buffer.wrapMemoryAddressWithNativeOrder(cqkhead, Integer.BYTES),
@@ -601,6 +617,7 @@ final class Native {
     }
 
     static native boolean ioUringSetupSupportsFlags(int setupFlags);
+    static native boolean isUnixDomainSocketInqSupported();
     private static native long[] ioUringSetup(int entries, int cqeSize, int setupFlags);
 
     static IoUringProbe ioUringProbe(int ringfd) {
@@ -623,11 +640,19 @@ final class Native {
 
     static native void eventFdWrite(int fd, long value);
 
+    /**
+     * Close the given fd, returning {@code 0} on success or the negated {@code errno} on failure. {@code EINTR}
+     * is treated as success, matching {@code FileDescriptor.close()} semantics.
+     */
+    static native int close(int fd);
+
     static int getFd(DefaultFileRegion fileChannel) {
         return getFd0(fileChannel);
     }
 
     private static native int getFd0(Object fileChannel);
+
+    static native int duplicateFd(int fd);
 
     static FileDescriptor newBlockingEventFd() {
         return new FileDescriptor(blockingEventFd());

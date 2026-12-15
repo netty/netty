@@ -31,11 +31,22 @@ public final class IoUringIoOps implements IoOps {
     private final long union2;
     private final int len;
     private final int union3;
-    private final short data;
+    private final long data;
     private final short personality;
     private final short union4;
     private final int union5;
     private final long union6;
+
+    /**
+     * Create a new instance which represents the {@code io_uring_sqe} struct.
+     * @deprecated use
+     * {@link #IoUringIoOps(byte, byte, short, int, long, long, int, int, long, short, short, int, long)} instead.
+     */
+    @Deprecated
+    public IoUringIoOps(byte opcode, byte flags, short ioPrio, int fd, long union1, long union2, int len, int union3,
+                        short data, short union4, short personality, int union5, long union6) {
+        this(opcode, flags, ioPrio, fd, union1, union2, len, union3, (long) data, union4, personality, union5, union6);
+    }
 
     /**
      * Create a new instance which represents the {@code io_uring_sqe} struct.
@@ -132,7 +143,7 @@ public final class IoUringIoOps implements IoOps {
      * </pre>
      */
     public IoUringIoOps(byte opcode, byte flags, short ioPrio, int fd, long union1, long union2, int len, int union3,
-                        short data, short union4, short personality, int union5, long union6) {
+                        long data, short union4, short personality, int union5, long union6) {
         this.opcode = opcode;
         this.flags = flags;
         this.ioPrio = ioPrio;
@@ -180,7 +191,18 @@ public final class IoUringIoOps implements IoOps {
         return union3;
     }
 
+    /**
+     * Returns the data that is passed as part of this {@link IoUringIoOps}.
+     *
+     * @return  data.
+     * @deprecated use {@link #userData()} instead.
+     */
+    @Deprecated
     short data() {
+        return (short) data;
+    }
+
+    long userData() {
         return data;
     }
 
@@ -396,13 +418,13 @@ public final class IoUringIoOps implements IoOps {
 
     static IoUringIoOps newSendZc(
             int fd, long memoryAddress, int length,
-            int flags, short data, int zcFlags) {
+            int flags, long data, int zcFlags) {
         // See https://github.com/axboe/liburing/blob/liburing-2.8/src/include/liburing.h#L867
         return new IoUringIoOps(Native.IORING_OP_SEND_ZC, (byte) 0, (byte) zcFlags, fd,
                 0, memoryAddress, length, flags, data, (short) 0, (short) 0, 0, 0);
     }
 
-    static IoUringIoOps newSendmsgZc(int fd, byte flags, int msgFlags, long address, short data) {
+    static IoUringIoOps newSendmsgZc(int fd, byte flags, int msgFlags, long address, long data) {
         return new IoUringIoOps(Native.IORING_OP_SENDMSG_ZC, flags, (short) 0, fd, 0L, address, 1, msgFlags, data,
                 (short) 0, (short) 0, 0, 0);
     }

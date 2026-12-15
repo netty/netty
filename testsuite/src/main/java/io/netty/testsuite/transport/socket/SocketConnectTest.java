@@ -18,6 +18,7 @@ package io.netty.testsuite.transport.socket;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.CompositeByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -25,6 +26,8 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.ChannelPromise;
+import io.netty.channel.socket.DuplexChannel;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.util.concurrent.ImmediateEventExecutor;
 import io.netty.util.concurrent.Promise;
@@ -39,6 +42,8 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 import static io.netty.buffer.ByteBufUtil.writeAscii;
 import static io.netty.buffer.UnpooledByteBufAllocator.DEFAULT;
@@ -193,7 +198,59 @@ public class SocketConnectTest extends AbstractSocketTest {
         });
     }
 
+    @Test
+    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    public void testWriteWithFastOpenBeforeConnectDirectBufferReaderIndex(TestInfo testInfo) throws Throwable {
+        run(testInfo, (serverBootstrap, bootstrap) ->
+                testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap,
+                        channel -> directBufferWithReaderIndex(
+                                channel, "BAD-PREFIX-", "[fastopen-reader-index]"),
+                        "[fastopen-reader-index]"));
+    }
+
+    @Test
+    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    public void testWriteWithFastOpenBeforeConnectCompositeBuffer(TestInfo testInfo) throws Throwable {
+        run(testInfo, (serverBootstrap, bootstrap) ->
+                testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap,
+                        channel -> compositeBuffer(channel, "[fastopen-", "composite-", "data]"),
+                        "[fastopen-composite-data]"));
+    }
+
+    @Test
+    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    public void testWriteWithFastOpenBeforeConnectCompositeBufferReaderIndex(TestInfo testInfo) throws Throwable {
+        run(testInfo, (serverBootstrap, bootstrap) ->
+                testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap,
+                        channel -> compositeBufferWithReaderIndex(
+                                channel, "BAD-PREFIX-", "[fastopen-", "composite-reader-", "index]"),
+                        "[fastopen-composite-reader-index]"));
+    }
+
+    @Test
+    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    public void testWriteWithFastOpenBeforeConnectLargerThanSendBuffer(TestInfo testInfo) throws Throwable {
+        // Use initial data that is a lot bigger than the send buffer, so the kernel might only be able to copy
+        // part of it to the send buffer while the connect is still in progress.
+        StringBuilder sb = new StringBuilder(256 * 1024);
+        for (int i = 0; sb.length() < 256 * 1024; i++) {
+            sb.append('[').append(i).append(']');
+        }
+        String initialData = sb.toString();
+        run(testInfo, (serverBootstrap, bootstrap) -> {
+            bootstrap.option(ChannelOption.SO_SNDBUF, 8192);
+            testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap,
+                    channel -> writeAscii(DEFAULT, initialData), initialData);
+        });
+    }
+
     public void testWriteWithFastOpenBeforeConnect(ServerBootstrap sb, Bootstrap cb) throws Throwable {
+        testWriteWithFastOpenBeforeConnect(sb, cb, channel -> writeAscii(DEFAULT, "[fastopen]"), "[fastopen]");
+    }
+
+    protected void testWriteWithFastOpenBeforeConnect(ServerBootstrap sb, Bootstrap cb,
+                                                      Function<Channel, ByteBuf> initialDataFactory,
+                                                      String expectedInitialData) throws Throwable {
         enableTcpFastOpen(sb, cb);
         sb.childOption(ChannelOption.AUTO_READ, true);
         cb.option(ChannelOption.AUTO_READ, true);
@@ -206,26 +263,172 @@ public class SocketConnectTest extends AbstractSocketTest {
         });
 
         Channel sc = sb.bind().sync().channel();
-        connectAndVerifyDataTransfer(cb, sc);
-        connectAndVerifyDataTransfer(cb, sc);
+        connectAndVerifyDataTransfer(cb, sc, initialDataFactory, expectedInitialData);
+        connectAndVerifyDataTransfer(cb, sc, initialDataFactory, expectedInitialData);
     }
 
-    private static void connectAndVerifyDataTransfer(Bootstrap cb, Channel sc)
+    private static void connectAndVerifyDataTransfer(Bootstrap cb, Channel sc,
+                                                     Function<Channel, ByteBuf> initialDataFactory,
+                                                     String expectedInitialData)
             throws InterruptedException {
         BufferingClientHandler handler = new BufferingClientHandler();
         cb.handler(handler);
         ChannelFuture register = cb.register();
         Channel channel = register.sync().channel();
-        ChannelFuture write = channel.write(writeAscii(DEFAULT, "[fastopen]"));
+        ChannelFuture write = channel.write(initialDataFactory.apply(channel));
         SocketAddress remoteAddress = sc.localAddress();
         ChannelFuture connectFuture = channel.connect(remoteAddress);
         Channel cc = connectFuture.sync().channel();
         cc.writeAndFlush(writeAscii(DEFAULT, "[normal data]")).sync();
         write.sync();
-        String expectedString = "[fastopen][normal data]";
+        String expectedString = expectedInitialData + "[normal data]";
         String result = handler.collectBuffer(expectedString.getBytes(US_ASCII).length);
         cc.disconnect().sync();
         assertEquals(expectedString, result);
+    }
+
+    @Test
+    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    public void testWriteFromFastOpenInitialDataListener(TestInfo testInfo) throws Throwable {
+        run(testInfo, this::testWriteFromFastOpenInitialDataListener);
+    }
+
+    public void testWriteFromFastOpenInitialDataListener(ServerBootstrap sb, Bootstrap cb) throws Throwable {
+        enableTcpFastOpen(sb, cb);
+        sb.childOption(ChannelOption.AUTO_READ, true);
+        cb.option(ChannelOption.AUTO_READ, true);
+
+        sb.childHandler(new ChannelInitializer<SocketChannel>() {
+            @Override
+            protected void initChannel(SocketChannel ch) throws Exception {
+                ch.pipeline().addLast(new EchoServerHandler());
+            }
+        });
+
+        Channel sc = sb.bind().sync().channel();
+        // The first connection obtains the fast open cookie, the second one sends its initial data as part of the
+        // connect.
+        connectAndWriteFromInitialDataListener(cb, sc);
+        connectAndWriteFromInitialDataListener(cb, sc);
+    }
+
+    private static void connectAndWriteFromInitialDataListener(Bootstrap cb, Channel sc) throws Exception {
+        BufferingClientHandler handler = new BufferingClientHandler();
+        cb.handler(handler);
+        Channel channel = cb.register().sync().channel();
+        AtomicBoolean activeInListener = new AtomicBoolean();
+        BlockingQueue<ChannelFuture> followUpFutures = new LinkedBlockingQueue<>();
+        ChannelFuture initialFuture = channel.write(writeAscii(DEFAULT, "[fastopen]")).addListener(f -> {
+            activeInListener.set(channel.isActive());
+            followUpFutures.add(channel.writeAndFlush(writeAscii(DEFAULT, "[follow-up]")));
+        });
+        Channel cc = channel.connect(sc.localAddress()).sync().channel();
+        // Without a fast open cookie the initial data is still queued and is written by this flush.
+        cc.flush();
+
+        initialFuture.sync();
+        // Waiters may be woken up before the listeners were notified, so wait for the listener itself.
+        ChannelFuture followUpFuture = followUpFutures.poll(2, TimeUnit.SECONDS);
+        assertNotNull(followUpFuture, "listener of the initial write was not notified");
+        assertTrue(activeInListener.get(), "channel was not active when the initial write was notified");
+        followUpFuture.sync();
+        String expectedString = "[fastopen][follow-up]";
+        String result = handler.collectBuffer(expectedString.getBytes(US_ASCII).length);
+        cc.close().sync();
+        assertEquals(expectedString, result);
+    }
+
+    @Test
+    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    public void testShutdownOutputFromFastOpenConnectListener(TestInfo testInfo) throws Throwable {
+        run(testInfo, this::testShutdownOutputFromFastOpenConnectListener);
+    }
+
+    public void testShutdownOutputFromFastOpenConnectListener(ServerBootstrap sb, Bootstrap cb) throws Throwable {
+        enableTcpFastOpen(sb, cb);
+        sb.childOption(ChannelOption.AUTO_READ, true);
+        BlockingQueue<String> received = new LinkedBlockingQueue<>();
+        sb.childHandler(new ChannelInitializer<SocketChannel>() {
+            @Override
+            protected void initChannel(SocketChannel ch) {
+                ch.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                    private final StringBuilder data = new StringBuilder();
+
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        ByteBuf buf = (ByteBuf) msg;
+                        data.append(buf.toString(US_ASCII));
+                        buf.release();
+                    }
+
+                    @Override
+                    public void channelInactive(ChannelHandlerContext ctx) {
+                        received.add(data.toString());
+                    }
+                });
+            }
+        });
+
+        Channel sc = sb.bind().sync().channel();
+        // The first connection obtains the fast open cookie, the second one sends its initial data as part of the
+        // connect.
+        shutdownOutputFromConnectListener(cb, sc, received);
+        shutdownOutputFromConnectListener(cb, sc, received);
+    }
+
+    private static void shutdownOutputFromConnectListener(Bootstrap cb, Channel sc, BlockingQueue<String> received)
+            throws Exception {
+        cb.handler(new ChannelInboundHandlerAdapter());
+        Channel channel = cb.register().sync().channel();
+        ChannelFuture initialFuture = channel.write(writeAscii(DEFAULT, "[fastopen]"));
+        // Add the listener before connecting, so it is notified as part of the connect completion.
+        ChannelPromise connectPromise = channel.newPromise();
+        connectPromise.addListener(f -> ((DuplexChannel) channel).shutdownOutput());
+        try {
+            channel.connect(sc.localAddress(), connectPromise).sync();
+            String data = received.poll(2, TimeUnit.SECONDS);
+            assertNotNull(data, "connection was not closed by the server");
+            initialFuture.await();
+            // The initial write must only succeed if the initial data was sent.
+            if (initialFuture.isSuccess()) {
+                assertEquals("[fastopen]", data);
+            } else {
+                assertEquals("", data, "initial data was sent but the write failed");
+            }
+        } finally {
+            channel.close().sync();
+        }
+    }
+
+    private static ByteBuf directBufferWithReaderIndex(Channel channel, String prefix, String data) {
+        ByteBuf buffer = directBuffer(channel, prefix + data);
+        buffer.readerIndex(prefix.getBytes(US_ASCII).length);
+        return buffer;
+    }
+
+    private static ByteBuf compositeBufferWithReaderIndex(Channel channel, String prefix, String... parts) {
+        CompositeByteBuf buffer = channel.alloc().compositeDirectBuffer(parts.length + 1);
+        buffer.addComponent(true, directBuffer(channel, prefix));
+        for (String part : parts) {
+            buffer.addComponent(true, directBuffer(channel, part));
+        }
+        buffer.readerIndex(prefix.getBytes(US_ASCII).length);
+        return buffer;
+    }
+
+    private static ByteBuf compositeBuffer(Channel channel, String... parts) {
+        CompositeByteBuf buffer = channel.alloc().compositeDirectBuffer(parts.length);
+        for (String part : parts) {
+            buffer.addComponent(true, directBuffer(channel, part));
+        }
+        return buffer;
+    }
+
+    private static ByteBuf directBuffer(Channel channel, String data) {
+        byte[] bytes = data.getBytes(US_ASCII);
+        ByteBuf buffer = channel.alloc().directBuffer(bytes.length);
+        buffer.writeBytes(bytes);
+        return buffer;
     }
 
     protected void enableTcpFastOpen(ServerBootstrap sb, Bootstrap cb) {

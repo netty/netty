@@ -72,10 +72,11 @@ final class CompletionQueue {
         if (extraCqeDataNeeded) {
             // Let's create the slices up front to reduce GC-pressure and also ensure that the user
             // can not escape the memory range.
-            // We slice every Native.CQE_SIZE to support IORING_SETUP_CQE32 and IORING_SETUP_CQE_MIXED.
+            // The extra data is the last 16 bytes of a fixed CQE32, or a whole 16-byte slot in mixed mode.
+            int extraDataOffset = cqeLength - Native.CQE_SIZE;
             this.extraCqeData = new ByteBuffer[ringEntries];
             for (int i = 0; i < ringEntries; i++) {
-                int position = i * cqeLength;
+                int position = i * cqeLength + extraDataOffset;
                 completionQueueArray.position(position).limit(position + Native.CQE_SIZE);
                 extraCqeData[i] = completionQueueArray.slice();
                 completionQueueArray.clear();
@@ -116,13 +117,16 @@ final class CompletionQueue {
      * Process the completion events in the {@link CompletionQueue} and return the number of processed
      * events.
      */
-    int process(CompletionCallback callback) {
+    // Returns packed long: total completions in upper 32 bits, real I/O completions in lower 32 bits.
+    // Unpack: total = (int)(result >>> 32), realIo = (int) result.
+    long process(CompletionCallback callback) {
         if (closed) {
             return 0;
         }
         int tail = (int) INT_HANDLE.getVolatile(ktail, 0);
         try {
-            int i = 0;
+            int total = 0;
+            int realIo = 0;
             while (ringHead != tail) {
                 int cqeIdx = cqeIdx(ringHead, ringMask);
                 int cqePosition = cqeIdx * cqeLength;
@@ -138,15 +142,16 @@ final class CompletionQueue {
                     // We used mixed mode and this was a 32 byte CQE, let's increment the head once more.
                     ringHead++;
                 } else if (cqeLength == Native.CQE32_SIZE) {
-                    extraCqeData = extraCqeData(cqeIdx + 1);
+                    extraCqeData = extraCqeData(cqeIdx);
                 } else {
                     extraCqeData = null;
                 }
                 // Check if we should just skip it.
                 if ((flags & Native.IORING_CQE_F_SKIP) == 0) {
-                    i++;
-
-                    callback.handle(res, flags, udata, extraCqeData);
+                    total++;
+                    if (callback.handle(res, flags, udata, extraCqeData)) {
+                        realIo++;
+                    }
                 }
 
                 if (ringHead == tail) {
@@ -156,7 +161,7 @@ final class CompletionQueue {
                     tail = (int) INT_HANDLE.getVolatile(ktail, 0);
                 }
             }
-            return i;
+            return ((long) total << 32) | (realIo & 0xFFFFFFFFL);
         } finally {
             // Ensure that the kernel only sees the new value of the head index after the CQEs have been read.
             INT_HANDLE.setRelease(khead, 0, ringHead);

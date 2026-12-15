@@ -22,9 +22,14 @@ import io.netty.util.internal.StringUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Iterator;
 import java.util.Map.Entry;
+import java.util.stream.Stream;
 
 import static io.netty.handler.codec.http.HttpHeaderNames.CONTENT_LENGTH;
 import static io.netty.util.AsciiString.*;
@@ -53,6 +58,17 @@ public class DefaultHttp2HeadersTest {
             @Override
             public void execute() throws Throwable {
                 new DefaultHttp2Headers().add(StringUtil.EMPTY_STRING, "foo");
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(chars = {'\0', '\n', '\r'})
+    public void headerValueValidationIsEnabledByDefault(char illegalChar) {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                new DefaultHttp2Headers().add("headername", "fo" + illegalChar + "o");
             }
         });
     }
@@ -92,6 +108,28 @@ public class DefaultHttp2HeadersTest {
             verifyPseudoHeadersFirst(headers);
             verifyAllPseudoHeadersPresent(headers);
         }
+    }
+
+    @Test
+    public void overwritingPseudoHeaderWithInvalidValueNotAllowed() {
+        Http2Headers headers = new DefaultHttp2Headers();
+        headers.authority("netty.io");
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                headers.authority("");
+            }
+        });
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                Iterator<Entry<CharSequence, CharSequence>> itr = headers.iterator();
+                assertTrue(itr.hasNext());
+                Entry<CharSequence, CharSequence> entry = itr.next();
+                assertEquals(":authority", entry.getKey().toString());
+                entry.setValue(""); // This must throw
+            }
+        });
     }
 
     @Test
@@ -159,6 +197,117 @@ public class DefaultHttp2HeadersTest {
     }
 
     @Test
+    public void rejectNonAsciiHeaderNameAsciiString() {
+        // U+1F631 ("😱") encoded as F0 9F 98 B1 — bytes outside the token grammar that previously
+        // slipped past the upper-case-only validator. See issue #11975.
+        final byte[] buf = {(byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0xB1};
+        final Http2Headers headers = new DefaultHttp2Headers();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                headers.add(new AsciiString(buf), of("test"));
+            }
+        });
+    }
+
+    @Test
+    public void rejectNonAsciiHeaderNameCharSequence() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                // Non-ASCII char via the CharSequence path.
+                headers.add("naÿme", "test");
+            }
+        });
+    }
+
+    @Test
+    public void rejectHighBitHeaderNameCharSequence() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                // U+0100 — above 0xFF, must be rejected by the CharSequence path.
+                headers.add("naĀme", "test");
+            }
+        });
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] byte=0x{0}")
+    @MethodSource("nonTokenBytesInHeaderName")
+    void rejectNonTokenCharactersInHeaderName(int illegalByte) {
+        final String name = "n" + (char) illegalByte + "ame";
+        final Http2Headers headers = new DefaultHttp2Headers();
+        assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                headers.add(name, "test");
+            }
+        });
+    }
+
+    static Stream<Arguments> nonTokenBytesInHeaderName() {
+        return Stream.of(
+                // Control characters: every byte in the C0 range that the previous validator silently let through.
+                Arguments.of(0x00), // NUL
+                Arguments.of(0x01), // SOH
+                Arguments.of(0x07), // BEL
+                Arguments.of(0x08), // BS
+                Arguments.of(0x09), // HTAB
+                Arguments.of(0x0A), // LF
+                Arguments.of(0x0B), // VT
+                Arguments.of(0x0C), // FF
+                Arguments.of(0x0D), // CR
+                Arguments.of(0x1F), // US
+                Arguments.of(0x7F), // DEL
+                // Whitespace and RFC 7230 separators that are not valid token characters.
+                Arguments.of(0x20), // SP
+                Arguments.of((int) ','),
+                Arguments.of((int) ';'),
+                Arguments.of((int) ':'),
+                Arguments.of((int) '/'),
+                Arguments.of((int) '='),
+                Arguments.of((int) '?'),
+                Arguments.of((int) '@'),
+                Arguments.of((int) '('),
+                Arguments.of((int) ')'),
+                Arguments.of((int) '['),
+                Arguments.of((int) ']'),
+                Arguments.of((int) '{'),
+                Arguments.of((int) '}'),
+                Arguments.of((int) '<'),
+                Arguments.of((int) '>'),
+                Arguments.of((int) '\\'),
+                Arguments.of((int) '"')
+        );
+    }
+
+    @Test
+    public void acceptValidLowercaseTokenHeaderName() {
+        // Regression: valid RFC 7230 token (lower-case ALPHA, DIGIT, "!#$%&'*+-.^_`|~") must be accepted.
+        Http2Headers headers = new DefaultHttp2Headers();
+        headers.add(of("x-custom-header"), of("v"));
+        headers.add(of("2name"), of("v"));
+        headers.add(of("a!#$%&'*+-.^_`|~b"), of("v"));
+        assertTrue(headers.contains("x-custom-header"));
+        assertTrue(headers.contains("2name"));
+        assertTrue(headers.contains("a!#$%&'*+-.^_`|~b"));
+    }
+
+    @Test
+    public void acceptPseudoHeaderName() {
+        // Regression: leading-colon pseudo-header names must remain accepted even though ":" is not a token char.
+        Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(of("GET"));
+        headers.path(of("/"));
+        headers.scheme(of("https"));
+        headers.authority(of("example.com"));
+        assertEquals(of("GET"), headers.method());
+        assertEquals(of("/"), headers.path());
+    }
+
+    @Test
     public void testClearResetsPseudoHeaderDivision() {
         DefaultHttp2Headers http2Headers = new DefaultHttp2Headers();
         http2Headers.method("POST");
@@ -217,6 +366,95 @@ public class DefaultHttp2HeadersTest {
         Http2Headers headers = newHeaders();
         headers.add(name, value);
         assertTrue(headers.contains(name, value));
+    }
+
+    @ParameterizedTest(name = "{displayName} [{index}] name={0} value={1}")
+    @MethodSource("invalidPseudoHeaders")
+    void headerValueValidation(String name, String value) {
+        // The second `true` parameter enables header value validation:
+        Http2Headers headers = new DefaultHttp2Headers(true, true, 10);
+        Class<? extends Exception> expectedType =
+                value.isEmpty() ? Http2Exception.class : IllegalArgumentException.class;
+        assertThrows(expectedType, () -> headers.add(name, value));
+    }
+
+    static Stream<Arguments> invalidPseudoHeaders() {
+        return Stream.of(
+                // NUL character (0x00)
+                Arguments.of(":method", "GET\0"),
+                Arguments.of(":method", "\0GET"),
+                Arguments.of(":scheme", "http\0"),
+                Arguments.of(":path", "/path\0with\0nulls"),
+                Arguments.of(":authority", "example.com\0"),
+
+                // CR character (0x0D)
+                Arguments.of(":method", "GET\r"),
+                Arguments.of(":scheme", "http\r"),
+                Arguments.of(":path", "/path\r"),
+                Arguments.of(":authority", "example.com\r"),
+
+                // LF character (0x0A)
+                Arguments.of(":method", "GET\n"),
+                Arguments.of(":scheme", "http\n"),
+                Arguments.of(":path", "/path\n"),
+                Arguments.of(":authority", "example.com\n"),
+
+                // CR LF sequence
+                Arguments.of(":method", "GET\r\n"),
+                Arguments.of(":scheme", "http\r\n"),
+                Arguments.of(":path", "/path\r\n"),
+                Arguments.of(":authority", "example.com\r\n"),
+
+                // DEL character (0x7F)
+                Arguments.of(":method", "GET\u007F"),
+                Arguments.of(":scheme", "http\u007F"),
+                Arguments.of(":path", "/path\u007F"),
+                Arguments.of(":authority", "example.com\u007F"),
+
+                // Control characters 0x01-0x08
+                Arguments.of(":method", "GET\u0001"),
+                Arguments.of(":method", "GET\u0002"),
+                Arguments.of(":method", "GET\u0003"),
+                Arguments.of(":method", "GET\u0004"),
+                Arguments.of(":method", "GET\u0005"),
+                Arguments.of(":method", "GET\u0006"),
+                Arguments.of(":method", "GET\u0007"),
+                Arguments.of(":method", "GET\u0008"),
+
+                // Control characters 0x0B, 0x0C
+                Arguments.of(":method", "GET\u000B"),
+                Arguments.of(":method", "GET\u000C"),
+
+                // Control characters 0x0E-0x1F
+                Arguments.of(":method", "GET\u000E"),
+                Arguments.of(":method", "GET\u000F"),
+                Arguments.of(":method", "GET\u0010"),
+                Arguments.of(":method", "GET\u0011"),
+                Arguments.of(":method", "GET\u0012"),
+                Arguments.of(":method", "GET\u0013"),
+                Arguments.of(":method", "GET\u0014"),
+                Arguments.of(":method", "GET\u0015"),
+                Arguments.of(":method", "GET\u0016"),
+                Arguments.of(":method", "GET\u0017"),
+                Arguments.of(":method", "GET\u0018"),
+                Arguments.of(":method", "GET\u0019"),
+                Arguments.of(":method", "GET\u001A"),
+                Arguments.of(":method", "GET\u001B"),
+                Arguments.of(":method", "GET\u001C"),
+                Arguments.of(":method", "GET\u001D"),
+                Arguments.of(":method", "GET\u001E"),
+                Arguments.of(":method", "GET\u001F"),
+
+                // Multiple illegal characters
+                Arguments.of(":path", "/\0\r\n\u007F"),
+                Arguments.of(":authority", "\u0001\u001F\u007F"),
+
+                // Embedded in middle of value
+                Arguments.of(":path", "/path/with\u0000embedded/nul"),
+                Arguments.of(":authority", "exam\u000Bple.com"),
+                Arguments.of(":scheme", "ht\u001Ftp"),
+                Arguments.of(":method", "GE\u007FT")
+        );
     }
 
     private static void verifyAllPseudoHeadersPresent(Http2Headers headers) {
