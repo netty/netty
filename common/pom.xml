@@ -56,18 +56,12 @@
       <artifactId>jctools-core</artifactId>
       <!-- Need compile scope to be taken into account by shade plugin -->
       <scope>compile</scope>
-      <!-- Shaded into our jar. Optional so that it is not exposed to consumers on Maven 4, where
-           the dependency-reduced POM written by the shade plugin is not what gets published. -->
-      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.jctools</groupId>
       <artifactId>jctools-core-jdk11</artifactId>
       <!-- Need compile scope to be taken into account by shade plugin -->
       <scope>compile</scope>
-      <!-- Shaded into our jar. Optional so that it is not exposed to consumers on Maven 4, where
-           the dependency-reduced POM written by the shade plugin is not what gets published. -->
-      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>org.jetbrains</groupId>
@@ -289,4 +283,39 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!--
+      Maven 4 builds the published (consumer) POM itself and ignores the dependency-reduced POM written by the
+      shade plugin, so jctools would be exposed to consumers even though it is shaded into our jar. Marking it
+      optional keeps it out of the consumer POM.
+
+      This is only done on Maven 4 (.mvn/maven-user.properties sets maven.consumer.pom.flatten there, Maven 3
+      ignores that file). jctools is only shaded and relocated in the package phase, so until then the classes of
+      this module still use org.jctools directly and other modules of the reactor need it on their classpath.
+      A Maven 4 build that stops before package (e.g. ./mvnw test -am -pl buffer) must therefore disable this
+      profile with -P '!maven4-consumer-pom'.
+    -->
+    <profile>
+      <id>maven4-consumer-pom</id>
+      <activation>
+        <property>
+          <name>maven.consumer.pom.flatten</name>
+          <value>true</value>
+        </property>
+      </activation>
+      <dependencies>
+        <dependency>
+          <groupId>org.jctools</groupId>
+          <artifactId>jctools-core</artifactId>
+          <optional>true</optional>
+        </dependency>
+        <dependency>
+          <groupId>org.jctools</groupId>
+          <artifactId>jctools-core-jdk11</artifactId>
+          <optional>true</optional>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
 </project>
