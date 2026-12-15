@@ -78,7 +78,7 @@ class AdaptiveCalculatorTest {
 
     @ParameterizedTest
     @CsvSource({ "64, 4096, 2047, 2047, 2048", "64, 4096, 1700, 1700, 2048", "64, 4096, 1500, 2048, 2048",
-            "16, 32, 15, 15, 16" })
+            "64, 1024, 500, 500, 512", "16, 32, 15, 15, 16" })
     void mixedReadsDoNotTriggerShrinkAndGrow(int minimum, int initial, int first, int second, int third) {
         AdaptiveCalculator calculator = new AdaptiveCalculator(minimum, initial, 65536);
         int[] reads = { first, second, third };
