@@ -632,7 +632,7 @@ public final class NioIoHandler implements IoHandler {
                     timeoutMillis = 0;
                 }
                 // Recheck the queue after publishing SELECTING. A later submission can wake the selector.
-                if (!runner.canBlock() || wakeupState.get() == WAKEUP_REQUESTED) {
+                if (!runner.canBlockUntilNextDeadline() || wakeupState.get() == WAKEUP_REQUESTED) {
                     selector.selectNow();
                     selectCnt = 1;
                     break;

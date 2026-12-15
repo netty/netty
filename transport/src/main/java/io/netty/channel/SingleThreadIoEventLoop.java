@@ -15,7 +15,6 @@
  */
 package io.netty.channel;
 
-import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.concurrent.RejectedExecutionHandler;
@@ -61,13 +60,19 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop implements Io
         }
 
         @Override
+        public boolean canBlockUntilNextDeadline() {
+            assert inEventLoop();
+            // Publish the deadline first and only then look at the queue. A task that was queued lazily before
+            // the deadline became visible to the submitter is seen by canBlock(), a task queued afterwards is
+            // either not due before the deadline or the submitter sees the deadline in
+            // afterScheduledTaskSubmitted(...) and wakes us up. -1 (no scheduled task) always requests a wakeup.
+            nextWakeupNanos = nextScheduledTaskDeadlineNanos();
+            return canBlock();
+        }
+
+        @Override
         public long delayNanos(long currentTimeNanos) {
             assert inEventLoop();
-            if (ioHandler instanceof NioIoHandler) {
-                // NIO checks canBlock() again after reading the delay, so it will see a timer
-                // queued before we publish the deadline. With no timer, always request a wakeup.
-                nextWakeupNanos = nextScheduledTaskDeadlineNanos();
-            }
             return SingleThreadIoEventLoop.this.delayNanos(currentTimeNanos);
         }
 
@@ -357,7 +362,7 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop implements Io
 
     @Override
     protected boolean afterScheduledTaskSubmitted(long deadlineNanos) {
-        // The selector may have started a new wait while the task was being queued.
+        // The IoHandler may have started a new wait while the task was being queued.
         return beforeScheduledTaskSubmitted(deadlineNanos);
     }
 
