@@ -34,16 +34,16 @@ if [ "$OS" != "Darwin" ]; then
     exit 1
 fi
 
+if [ "$ARCH" != "arm" ]; then
+    echo "Needs to be executed on Apple Silicon"
+    exit 1
+fi
+
 BRANCH=$(git branch --show-current)
 
 if git tag | grep -q "$2" ; then
     echo "Tag $2 already existed locally, deleting it"
     git tag -d "$2"
-fi
-
-CROSS_COMPILE_PROFILE="mac-m1-cross-compile"
-if [ "$ARCH" == "arm" ]; then
-    CROSS_COMPILE_PROFILE="mac-intel-cross-compile"
 fi
 
 git fetch
@@ -52,7 +52,6 @@ git checkout "$2"
 export JAVA_HOME="$JAVA8_HOME"
 
 ./mvnw -Psonatype-oss-release -am -pl resolver-dns-native-macos,transport-native-unix-common,transport-native-kqueue clean package gpg:sign org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DstagingRepositoryId="$1" -DnexusUrl=https://oss.sonatype.org -DserverId=sonatype-nexus-staging -DskipTests=true
-./mvnw -Psonatype-oss-release,"$CROSS_COMPILE_PROFILE" -am -pl resolver-dns-native-macos,transport-native-unix-common,transport-native-kqueue clean package gpg:sign org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DstagingRepositoryId="$1" -DnexusUrl=https://oss.sonatype.org -DserverId=sonatype-nexus-staging -DskipTests=true
 
 ./mvnw -Psonatype-oss-release,full,native-dependencies,staging -pl all clean package gpg:sign org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DstagingRepositoryId="$1" -DnexusUrl=https://oss.sonatype.org -DserverId=sonatype-nexus-staging -DskipTests=true
 

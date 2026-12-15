@@ -24,7 +24,7 @@ architecture:
 
 ```
 transport-classes-kqueue   platform-neutral Java (channels, IoHandler, config)
-transport-native-kqueue    per-arch classifier jars (osx-x86_64, osx-aarch_64); .jnilib in META-INF/native
+transport-native-kqueue    per-arch classifier jars (osx-aarch_64); .jnilib in META-INF/native
 ```
 
 FFM resolves libc symbols at runtime via `Linker.nativeLinker().defaultLookup()`, so there is no
