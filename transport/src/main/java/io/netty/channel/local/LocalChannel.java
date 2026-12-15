@@ -61,7 +61,13 @@ public class LocalChannel extends AbstractChannel {
             AtomicReferenceFieldUpdater.newUpdater(LocalChannel.class, State.class, "state");
     private static final ChannelMetadata METADATA = new ChannelMetadata(false);
     private static final int MAX_READER_STACK_DEPTH = 8;
-    private static final int CHUNK_SIZE = SystemPropertyUtil.getInt("io.netty.local.channel.chunkSize", 128);
+    private static final int CHUNK_SIZE;
+
+    static {
+        int defChunkSize = 128;
+        int chunkSize = SystemPropertyUtil.getInt("io.netty.local.channel.chunkSize", defChunkSize);
+        CHUNK_SIZE = chunkSize <= 0 || chunkSize > 32 * 1024 ? defChunkSize : chunkSize;
+    }
 
     private enum State { OPEN, BOUND, CONNECTED, CLOSED }
 
