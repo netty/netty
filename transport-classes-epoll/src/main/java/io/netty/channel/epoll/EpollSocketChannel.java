@@ -487,10 +487,12 @@ public final class EpollSocketChannel extends AbstractEpollChannel implements So
 
         // If oom will close the read event, release connection.
         // See https://github.com/netty/netty/issues/10434
-        if (allDataRead ||
+        if (cause instanceof IOException) {
+            // The connection is broken (for example reset), so there is nothing to half-close.
+            closeAfterReadFailure();
+        } else if (allDataRead ||
                 cause instanceof OutOfMemoryError ||
-                cause instanceof LeakPresenceDetector.AllocationProhibitedException ||
-                cause instanceof IOException) {
+                cause instanceof LeakPresenceDetector.AllocationProhibitedException) {
             shutdownInput(true);
         }
     }

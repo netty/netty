@@ -16,6 +16,7 @@
 package io.netty.channel.uring;
 
 import io.netty.bootstrap.Bootstrap;
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.AbstractChannel;
 import io.netty.channel.Channel;
@@ -23,6 +24,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.unix.Errors;
 import io.netty.util.NetUtil;
 import org.junit.jupiter.api.AfterEach;
@@ -298,6 +300,40 @@ public class IoUringPollCancellationTest {
         }
     }
 
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    public void pollRdHupDrainsDataBeforeResetWithoutAutoRead() throws Exception {
+        class ReadHandler extends SimpleChannelInboundHandler<ByteBuf> {
+            int received;
+            Throwable cause;
+
+            @Override
+            protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) {
+                received = msg.readUnsignedByte();
+            }
+
+            @Override
+            public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                this.cause = cause;
+            }
+        }
+
+        ReadHandler handler = new ReadHandler();
+        Channel channel = newClient(handler, false);
+        channel.connect(server.getLocalSocketAddress()).sync();
+        try (Socket peer = server.accept()) {
+            // Only the one-shot POLLRDHUP poll can start the read loop. Close with RST after the data.
+            peer.setSoLinger(true, 0);
+            peer.getOutputStream().write(42);
+        }
+
+        assertThat(channel.closeFuture().await(5, SECONDS)).as("closed after RST").isTrue();
+        assertThat(handler.received).isEqualTo(42);
+        assertThat(handler.cause).isInstanceOf(Errors.NativeIoException.class);
+        assertThat(((Errors.NativeIoException) handler.cause).expectedErr())
+                .isEqualTo(Errors.ERRNO_ECONNRESET_NEGATIVE);
+    }
+
     private Channel newClient(ChannelInboundHandler handler, boolean autoRead) throws InterruptedException {
         return new Bootstrap()
                 .group(group)
@@ -421,9 +457,7 @@ public class IoUringPollCancellationTest {
     private static boolean rdHupReceived(Channel channel) throws ReflectiveOperationException {
         Method recvBufAllocHandle = AbstractChannel.class.getDeclaredMethod("recvBufAllocHandle");
         recvBufAllocHandle.setAccessible(true);
-        Field field = IoUringRecvByteAllocatorHandle.class.getDeclaredField("rdHupReceived");
-        field.setAccessible(true);
-        return field.getBoolean(recvBufAllocHandle.invoke(channel));
+        return ((IoUringRecvByteAllocatorHandle) recvBufAllocHandle.invoke(channel)).isRdHupReceived();
     }
 
     private static Field field(String name) throws NoSuchFieldException {

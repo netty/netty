@@ -1364,6 +1364,11 @@ public abstract class SslContext {
             for (int i = 0; i < certs.length; i++) {
                 try (InputStream is = new ByteBufInputStream(certs[i], false)) {
                     x509Certs[i] = (X509Certificate) cf.generateCertificate(is);
+                    if (certs[i].isReadable()) {
+                        // Each PEM block must contain exactly one certificate. Trailing data could for example be
+                        // OpenSSL trust settings (X509_CERT_AUX) that we would otherwise silently ignore.
+                        throw new CertificateException("Unexpected data after the certificate in PEM block");
+                    }
                 } catch (IOException e) {
                     // This is not expected to happen, but re-throw in case it does.
                     throw new RuntimeException(e);

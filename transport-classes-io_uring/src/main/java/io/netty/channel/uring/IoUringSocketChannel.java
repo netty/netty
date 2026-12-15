@@ -780,7 +780,9 @@ public final class IoUringSocketChannel extends AbstractIoUringChannel implement
 
     private void scheduleNextRead(ChannelPipeline pipeline, IoUringRecvByteAllocatorHandle allocHandle,
                                   boolean rearm, boolean completeRead) {
-        if (allocHandle.continueReading() && !completeRead) {
+        // After POLLRDHUP the last bytes can arrive without IORING_CQE_F_SOCK_NONEMPTY.
+        // We still need another recv to observe the pending reset or EOF.
+        if (allocHandle.continueReading() && (!completeRead || allocHandle.isRdHupReceived())) {
             if (rearm) {
                 // We only should schedule another read if we need to rearm.
                 // See https://github.com/axboe/liburing/wiki/io_uring-and-networking-in-2023#multi-shot
@@ -806,7 +808,10 @@ public final class IoUringSocketChannel extends AbstractIoUringChannel implement
         allocHandle.readComplete();
         pipeline.fireChannelReadComplete();
         pipeline.fireExceptionCaught(cause);
-        if (allDataRead || cause instanceof IOException) {
+        if (cause instanceof IOException) {
+            // The connection is broken (for example reset), so there is nothing to half-close.
+            closeAfterReadFailure();
+        } else if (allDataRead) {
             shutdownInput(true);
         }
     }

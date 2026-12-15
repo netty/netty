@@ -20,6 +20,7 @@ import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.DecoderResultProvider;
@@ -27,11 +28,13 @@ import io.netty.handler.codec.PrematureChannelClosureException;
 import io.netty.util.AsciiString;
 import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.CompletionHandler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 
 import java.nio.channels.ClosedChannelException;
+import java.util.ArrayList;
 import java.util.List;
 
 import static io.netty.handler.codec.http.HttpHeadersTestUtils.of;
@@ -366,7 +369,7 @@ public class HttpObjectAggregatorTest {
 
     @Test
     public void testOversizedRequestWith100Continue() throws Exception {
-        EmbeddedChannel embedder = new EmbeddedChannel(new HttpObjectAggregator(8));
+        EmbeddedChannel embedder = new EmbeddedChannel(new HttpObjectAggregator(8, false));
 
         // Send an oversized request with 100 continue.
         HttpRequest message = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.PUT, "http://localhost");
@@ -423,7 +426,7 @@ public class HttpObjectAggregatorTest {
         if (close) {
             aggregator = new HttpObjectAggregator(maxContentLength, true);
         } else {
-            aggregator = new HttpObjectAggregator(maxContentLength);
+            aggregator = new HttpObjectAggregator(maxContentLength, false);
         }
         final EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), aggregator);
 
@@ -476,7 +479,7 @@ public class HttpObjectAggregatorTest {
 
     @Test
     public void testOversizedRequestWith100ContinueAndDecoder() throws Exception {
-        EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), new HttpObjectAggregator(4));
+        EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), new HttpObjectAggregator(4, false));
         embedder.writeInbound(Unpooled.copiedBuffer(
                 "PUT /upload HTTP/1.1\r\n" +
                         "Expect: 100-continue\r\n" +
@@ -523,8 +526,138 @@ public class HttpObjectAggregatorTest {
     }
 
     @Test
+    public void testOversizedRequestWith100ContinueDoesNotSmuggleBody() throws Exception {
+        String smuggled = "GET /admin HTTP/1.1\r\nHost: target\r\n\r\n";
+        String body = smuggled + "XXXXXXXX";
+        assertBodyNotSmuggled("POST / HTTP/1.1\r\nHost: target\r\nExpect: 100-continue\r\n" +
+                "Content-Length: " + body.length() + "\r\n\r\n" + body,
+                HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE);
+    }
+
+    @Test
+    public void testUnsupportedExpectationDoesNotSmuggleBody() throws Exception {
+        String body = "GET /admin HTTP/1.1\r\nHost: target\r\n\r\nXXXXXXXX";
+        assertBodyNotSmuggled("POST / HTTP/1.1\r\nHost: target\r\nExpect: chocolate\r\n" +
+                "Content-Length: " + body.length() + "\r\n\r\n" + body,
+                HttpResponseStatus.EXPECTATION_FAILED);
+    }
+
+    @Test
+    public void testUnsupportedExpectationWithChunkedBodyDoesNotSmuggleBody() throws Exception {
+        String smuggled = "GET /admin HTTP/1.1\r\nHost: target\r\n\r\n";
+        assertBodyNotSmuggled("POST / HTTP/1.1\r\nHost: target\r\nExpect: chocolate\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                Integer.toHexString(smuggled.length()) + "\r\n" + smuggled + "\r\n0\r\n\r\n",
+                HttpResponseStatus.EXPECTATION_FAILED);
+    }
+
+    private static void assertBodyNotSmuggled(String request, HttpResponseStatus expectedStatus) throws Exception {
+        EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), new HttpObjectAggregator(4, false));
+        // The body is sent without waiting for the response, so it ends up in the same buffer as the headers.
+        embedder.writeInbound(Unpooled.copiedBuffer(request, CharsetUtil.US_ASCII));
+
+        FullHttpResponse response = embedder.readOutbound();
+        assertEquals(expectedStatus, response.status());
+        response.release();
+        assertNull(embedder.readOutbound());
+        // Nothing of the body must be interpreted as a request.
+        assertNull(embedder.readInbound());
+        assertTrue(embedder.isOpen());
+
+        // The next real request must still be decoded.
+        assertTrue(embedder.writeInbound(Unpooled.copiedBuffer("GET /next HTTP/1.1\r\n\r\n", CharsetUtil.US_ASCII)));
+        FullHttpRequest next = embedder.readInbound();
+        assertEquals("/next", next.uri());
+        next.release();
+        assertNull(embedder.readInbound());
+        assertFalse(embedder.finish());
+    }
+
+    @Test
+    public void testRejectedExpectationClosesConnectionByDefault() throws Exception {
+        String body = "GET /admin HTTP/1.1\r\nHost: target\r\n\r\nXXXX";
+        EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), new HttpObjectAggregator(4));
+        embedder.writeInbound(Unpooled.copiedBuffer("POST / HTTP/1.1\r\nHost: target\r\nExpect: 100-continue\r\n" +
+                "Content-Length: " + body.length() + "\r\n\r\n" + body, CharsetUtil.US_ASCII));
+
+        FullHttpResponse response = embedder.readOutbound();
+        assertEquals(HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE, response.status());
+        response.release();
+        assertNull(embedder.readInbound());
+        assertFalse(embedder.isOpen());
+        assertFalse(embedder.finish());
+    }
+
+    @Test
+    public void testOversizedRequestWith100ContinueAnnouncesClose() throws Exception {
+        assertRejectedExpectationAnnouncesClose("100-continue", HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE);
+    }
+
+    @Test
+    public void testUnsupportedExpectationAnnouncesClose() throws Exception {
+        assertRejectedExpectationAnnouncesClose("chocolate", HttpResponseStatus.EXPECTATION_FAILED);
+    }
+
+    private static void assertRejectedExpectationAnnouncesClose(String expect, HttpResponseStatus expectedStatus)
+            throws Exception {
+        EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), new HttpObjectAggregator(4));
+        embedder.writeInbound(Unpooled.copiedBuffer("POST / HTTP/1.1\r\nHost: target\r\nExpect: " + expect + "\r\n" +
+                "Content-Length: 10\r\n\r\n", CharsetUtil.US_ASCII));
+
+        FullHttpResponse response = embedder.readOutbound();
+        try {
+            assertEquals(expectedStatus, response.status());
+            // The connection is closed after the response, so the response must tell the client (RFC 9112 9.6).
+            assertFalse(embedder.isOpen());
+            assertFalse(HttpUtil.isKeepAlive(response), "Response must carry 'Connection: close'");
+        } finally {
+            response.release();
+            embedder.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testUnsupportedExpectationBodyInLaterReadDoesNotSmuggleBody() throws Exception {
+        assertBodyInLaterReadNotSmuggled("chocolate", HttpResponseStatus.EXPECTATION_FAILED);
+    }
+
+    @Test
+    public void testOversizedRequestWith100ContinueBodyInLaterReadDoesNotSmuggleBody() throws Exception {
+        assertBodyInLaterReadNotSmuggled("100-continue", HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE);
+    }
+
+    private static void assertBodyInLaterReadNotSmuggled(String expect, HttpResponseStatus expectedStatus)
+            throws Exception {
+        List<Object> written = new ArrayList<>();
+        List<CompletionHandler<Void>> promises = new ArrayList<>();
+        EmbeddedChannel embedder = new EmbeddedChannel(new ChannelOutboundHandler() {
+            @Override
+            public void write(ChannelHandlerContext ctx, Object msg, CompletionHandler<Void> promise) {
+                // Do not complete the write yet, as if the socket is not writable.
+                written.add(msg);
+                promises.add(promise);
+            }
+        }, new HttpRequestDecoder(), new HttpObjectAggregator(4));
+        String body = "GET /admin HTTP/1.1\r\nHost: target\r\n\r\n";
+        embedder.writeInbound(Unpooled.copiedBuffer("POST / HTTP/1.1\r\nHost: target\r\nExpect: " + expect + "\r\n" +
+                "Content-Length: " + body.length() + "\r\n\r\n", CharsetUtil.US_ASCII));
+        assertTrue(embedder.isOpen());
+
+        embedder.writeInbound(Unpooled.copiedBuffer(body, CharsetUtil.US_ASCII));
+        assertNull(embedder.readInbound());
+
+        assertEquals(1, written.size());
+        FullHttpResponse response = (FullHttpResponse) written.get(0);
+        assertEquals(expectedStatus, response.status());
+        response.release();
+        promises.get(0).success(null);
+        assertFalse(embedder.isOpen());
+        assertFalse(embedder.finish());
+    }
+
+    @Test
     public void testRequestAfterOversized100ContinueAndDecoder() throws Exception {
-        EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), new HttpObjectAggregator(15));
+        EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), new HttpObjectAggregator(15, false));
 
         // Write first request with Expect: 100-continue.
         HttpRequest message = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.PUT, "http://localhost");

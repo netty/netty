@@ -117,6 +117,63 @@ public class QuicCodecDispatcherTest {
         assertFalse(channel.finishAndReleaseAll());
     }
 
+    @Test
+    public void testTruncatedShortHeaderPacketIsForwardedAndNotLeaked() throws Exception {
+        short localConnectionIdLength = 20;
+        EmbeddedChannel channel = new EmbeddedChannel(newNoopDispatcher(localConnectionIdLength));
+
+        // Short header (high bit cleared) but way too short to contain the full connection id.
+        for (int len = 2; len <= localConnectionIdLength; len++) {
+            ByteBuf content = Unpooled.buffer(len, len);
+            content.writeByte(0x40);
+            content.writeZero(len - 1);
+            DatagramPacket packet = new DatagramPacket(content, new InetSocketAddress(NetUtil.LOCALHOST, 0));
+            assertTrue(channel.writeInbound(packet));
+            DatagramPacket forwarded = channel.readInbound();
+            assertSame(packet, forwarded);
+            // Ownership must be passed on to the next handler, which is responsible for releasing.
+            assertEquals(1, forwarded.refCnt());
+            forwarded.release();
+        }
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testPacketIsForwardedIfDecodeIndexThrows() throws Exception {
+        short localConnectionIdLength = 16;
+        QuicCodecDispatcher dispatcher = new QuicCodecDispatcher(localConnectionIdLength) {
+            @Override
+            protected void initChannel(Channel channel, int localConnectionIdLength,
+                                       QuicConnectionIdGenerator idGenerator) {
+                // NOOP
+            }
+
+            @Override
+            protected int decodeIndex(ByteBuf connectionId) {
+                throw new IllegalStateException();
+            }
+        };
+        EmbeddedChannel channel = new EmbeddedChannel(dispatcher);
+
+        DatagramPacket packet = createQuicPacket(0, true, localConnectionIdLength);
+        assertTrue(channel.writeInbound(packet));
+        DatagramPacket forwarded = channel.readInbound();
+        assertSame(packet, forwarded);
+        assertEquals(1, forwarded.refCnt());
+        forwarded.release();
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    private static QuicCodecDispatcher newNoopDispatcher(int localConnectionIdLength) {
+        return new QuicCodecDispatcher(localConnectionIdLength) {
+            @Override
+            protected void initChannel(Channel channel, int localConnectionIdLength,
+                                       QuicConnectionIdGenerator idGenerator) {
+                // NOOP
+            }
+        };
+    }
+
     private static void writePacket(EmbeddedChannel[] channels, boolean shortHeader, short localConnectionIdLength)
             throws Exception {
         DatagramPacket packet = createQuicPacket(
