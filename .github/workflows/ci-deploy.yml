@@ -200,6 +200,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           toolchain: '1.100.0'
+          # boring-sys (built by quiche) needs rustfmt to find the name of the anonymous ERR_LIB enum in the bindgen
+          # output on Windows, otherwise it fails with "unresolved import `_bindgen_ty_1`".
+          components: rustfmt
 
       # Pinned to v3.0.0
       - name: Add msbuild to PATH
