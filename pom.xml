@@ -1182,7 +1182,9 @@
       </plugin>
       <plugin>
         <artifactId>maven-compiler-plugin</artifactId>
-        <version>3.16.0</version>
+        <!-- Do not upgrade to 3.16.x: test compilation of modules such as netty5-buffer then fails with
+             "package java.lang.management is not visible" -->
+        <version>3.14.0</version>
         <configuration>
           <fork>true</fork>
           <source>${maven.compiler.source}</source>
