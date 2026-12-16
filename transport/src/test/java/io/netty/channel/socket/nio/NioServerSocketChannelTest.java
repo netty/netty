@@ -20,6 +20,7 @@ import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
@@ -113,7 +114,14 @@ public class NioServerSocketChannelTest extends AbstractNioChannelTest<NioServer
                             ctx.fireChannelReadComplete();
                         }
                     })
-                    .childHandler(new ChannelInboundHandlerAdapter())
+                    // Must be @Sharable as it is added to the pipeline of every accepted channel. A non-sharable
+                    // handler throws for the second accepted channel, which disables auto-read for a second.
+                    .childHandler(new ChannelInitializer<Channel>() {
+                        @Override
+                        protected void initChannel(Channel ch) {
+                            // NOOP
+                        }
+                    })
                     .bind(NetUtil.LOCALHOST, 0).sync().channel();
             int port = ((InetSocketAddress) sc.localAddress()).getPort();
             // A completed connect means the connection is queued in the server's backlog.
