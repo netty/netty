@@ -27,6 +27,7 @@ import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.util.Iterator;
 
@@ -59,7 +60,12 @@ public class DefaultChannelGroupTest {
             group.add(channel);
             group.clear();
             assertTrue(group.add(channel));
-            assertTrue(group.removeIf(c -> true));
+            // Iterator.remove() is also what removeIf(...) uses internally.
+            for (Iterator<Channel> it = group.iterator(); it.hasNext();) {
+                it.next();
+                it.remove();
+            }
+            assertTrue(group.isEmpty());
             assertTrue(group.add(channel));
             group.removals = 0;
             channel.close().syncUninterruptibly();
@@ -79,13 +85,19 @@ public class DefaultChannelGroupTest {
         try {
             group.add(server);
             group.add(child);
-            Iterator<Channel> iterator = group.iterator();
-            assertThrows(IllegalStateException.class, iterator::remove);
+            final Iterator<Channel> iterator = group.iterator();
+            Executable remove = new Executable() {
+                @Override
+                public void execute() {
+                    iterator.remove();
+                }
+            };
+            assertThrows(IllegalStateException.class, remove);
             assertSame(server, iterator.next());
             assertTrue(iterator.hasNext());
             iterator.remove();
             assertFalse(group.contains(server));
-            assertThrows(IllegalStateException.class, iterator::remove);
+            assertThrows(IllegalStateException.class, remove);
             assertSame(child, iterator.next());
             assertFalse(iterator.hasNext());
             iterator.remove();
