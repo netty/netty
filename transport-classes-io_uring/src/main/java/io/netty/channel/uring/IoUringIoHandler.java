@@ -282,8 +282,8 @@ public final class IoUringIoHandler implements IoHandler {
         // excessive CPU consumption.
         try {
             Thread.sleep(100);
-        } catch (InterruptedException ignore) {
-            // ignore
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

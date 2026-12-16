@@ -330,7 +330,7 @@ public final class KQueueIoHandler implements IoHandler {
         try {
             Thread.sleep(1000);
         } catch (InterruptedException e) {
-            // Ignore.
+            Thread.currentThread().interrupt();
         }
     }
 
