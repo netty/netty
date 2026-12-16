@@ -58,7 +58,7 @@ public final class LocalIoHandler implements IoHandler {
         if (executionThread == null) {
             executionThread = Thread.currentThread();
         }
-        if (context.canBlockUntilNextDeadline()) {
+        if (context.canBlock()) {
             // Just block until there is a task ready to process or wakeup(...) is called.
             LockSupport.parkNanos(this, context.delayNanos(System.nanoTime()));
         }
