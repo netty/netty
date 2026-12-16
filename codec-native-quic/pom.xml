@@ -65,10 +65,13 @@
     <quicheBranch>master</quicheBranch>
     <quicheCommitSha>7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b</quicheCommitSha>
     <!-- quiche accepts any boring/boring-sys in ">=4.19, <6" and does not commit a Cargo.lock, so cargo would otherwise
-         pick the newest release on every build. boring 5.7.2 (2026-12-15) calls BoringSSL APIs that are newer than
-         boringsslCommitSha and broke the build, so pin the exact version we have verified against that commit. When
-         bumping boringsslCommitSha, this can be bumped together with it. -->
-    <quicheBoringVersion>5.6.1</quicheBoringVersion>
+         pick the newest release on every build. Pin the exact version that matches boringsslCommitSha:
+         - boring 5.6.1 and older bind the one-shot SHA1()/SHA256()/... functions, which BoringSSL made
+           "static inline" (invisible to bindgen) on 2026-12, so they do not compile against newer BoringSSL.
+         - boring 5.7.2 (2026-12-15) calls BoringSSL APIs (e.g. CBB_add_asn1_relative_oid_from_der_to_text) that
+           older BoringSSL commits do not have.
+         When bumping boringsslCommitSha, this can be bumped together with it. -->
+    <quicheBoringVersion>5.7.2</quicheBoringVersion>
     <generatedSourcesDir>${project.build.directory}/generated-sources</generatedSourcesDir>
     <templateDir>${project.build.directory}/template</templateDir>
     <cargoTarget />
