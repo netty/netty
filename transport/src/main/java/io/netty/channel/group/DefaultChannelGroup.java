@@ -188,16 +188,33 @@ public class DefaultChannelGroup extends AbstractSet<Channel> implements Channel
     }
 
     @Override
-    public void clear() {
-        nonServerChannels.clear();
-        serverChannels.clear();
-    }
-
-    @Override
     public Iterator<Channel> iterator() {
-        return new CombinedIterator<Channel>(
-                serverChannels.values().iterator(),
-                nonServerChannels.values().iterator());
+        return new Iterator<Channel>() {
+            private final Iterator<Channel> servers = serverChannels.values().iterator();
+            private final Iterator<Channel> others = nonServerChannels.values().iterator();
+            private Channel lastReturned;
+
+            @Override
+            public boolean hasNext() {
+                return servers.hasNext() || others.hasNext();
+            }
+
+            @Override
+            public Channel next() {
+                lastReturned = servers.hasNext() ? servers.next() : others.next();
+                return lastReturned;
+            }
+
+            @Override
+            public void remove() {
+                if (lastReturned == null) {
+                    throw new IllegalStateException();
+                }
+                // Bulk operations such as clear() also come through here.
+                DefaultChannelGroup.this.remove(lastReturned);
+                lastReturned = null;
+            }
+        };
     }
 
     @Override
