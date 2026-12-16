@@ -286,7 +286,7 @@ public class @K@ObjectHashMap<V> implements @K@ObjectMap<V> {
                 @k@ key = keys[i];
                 Object otherValue = other.get(key);
                 if (value == NULL_VALUE) {
-                    if (otherValue != null) {
+                    if (otherValue != null || !other.containsKey(key)) {
                         return false;
                     }
                 } else if (!value.equals(otherValue)) {
