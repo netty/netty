@@ -484,6 +484,16 @@ public class @K@ObjectHashMapTest {
     }
 
     @Test
+    public void keySetRemoveShouldReturnTrueForNullValue() {
+        @k@ key = 1;
+        map.put(key, null);
+
+        assertThat(map.keySet().remove(key)).isTrue();
+        assertThat(map.containsKey(key)).isFalse();
+        assertThat(map.keySet().remove(key)).isFalse();
+    }
+
+    @Test
     public void valuesShouldBeReturned() {
         @k@ k1 = 1;
         @k@ k2 = 2;

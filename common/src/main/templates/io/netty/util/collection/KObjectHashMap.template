@@ -544,7 +544,9 @@ public class @K@ObjectHashMap<V> implements @K@ObjectMap<V> {
 
         @Override
         public boolean remove(Object o) {
-            return @K@ObjectHashMap.this.remove(o) != null;
+            int oldSize = size();
+            @K@ObjectHashMap.this.remove(o);
+            return size() != oldSize;
         }
 
         @Override
