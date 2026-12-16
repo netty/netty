@@ -27,7 +27,6 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -488,9 +487,9 @@ public class @K@ObjectHashMapTest {
         @k@ key = 1;
         map.put(key, null);
 
-        assertThat(map.keySet().remove(key)).isTrue();
-        assertThat(map.containsKey(key)).isFalse();
-        assertThat(map.keySet().remove(key)).isFalse();
+        assertTrue(map.keySet().remove(key));
+        assertFalse(map.containsKey(key));
+        assertFalse(map.keySet().remove(key));
     }
 
     @Test
@@ -549,11 +548,14 @@ public class @K@ObjectHashMapTest {
         @K@ObjectHashMap<Value> other = new @K@ObjectHashMap<Value>();
         map.put((@k@) 1, null);
         other.put((@k@) 2, null);
-        assertThat(map.equals(other)).isFalse();
+        assertFalse(map.equals(other));
 
         other.clear();
         other.put((@k@) 1, null);
-        assertThat(map.equals(other)).isTrue();
+        assertTrue(map.equals(other));
+
+        other.put((@k@) 1, new Value("v"));
+        assertFalse(map.equals(other));
     }
 
     @Test
