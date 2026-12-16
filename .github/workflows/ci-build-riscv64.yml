@@ -16,7 +16,6 @@
 name: Build project on RiscV 64
 
 on:
-  # Run nightly because the emulated build takes hours and the next push would often cancel it.
   schedule:
     - cron: '30 1 * * *'  # At 01:30 every day.
 
