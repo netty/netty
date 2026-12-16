@@ -435,8 +435,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - setup: macos-x86_64-java11-boringssl
-            os: macos-15-intel
           - setup: macos-aarch64-java11-boringssl
             os: macos-15
 

@@ -217,8 +217,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - setup: macos-x86_64-java11
-            os: macos-15-intel
           - setup: macos-aarch64-java11
             os: macos-15
 
@@ -499,13 +497,6 @@ jobs:
           path: ~/macos-aarch64-java11-local-staging
 
       # Pinned to v7.0.0
-      - name: Download macos-x86_64-java11 staging directory
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          name: macos-x86_64-java11-local-staging
-          path: ~/macos-x86_64-java11-local-staging
-
-      # Pinned to v7.0.0
       - name: Download linux-aarch64 staging directory
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
@@ -528,7 +519,7 @@ jobs:
 
       - name: Copy previous build artifacts to local maven repository
         working-directory: ./prepare-release-workspace/
-        run: bash ./.github/scripts/local_staging_install_release.sh ~/.m2/repository ~/windows-x86_64-local-staging ~/macos-aarch64-java11-local-staging ~/macos-x86_64-java11-local-staging ~/linux-aarch64-local-staging ~/linux-riscv64-local-staging ~/linux-x86_64-java11-local-staging
+        run: bash ./.github/scripts/local_staging_install_release.sh ~/.m2/repository ~/windows-x86_64-local-staging ~/macos-aarch64-java11-local-staging ~/linux-aarch64-local-staging ~/linux-riscv64-local-staging ~/linux-x86_64-java11-local-staging
 
       - name: Generate netty-codec-http3 and deploy to local staging.
         working-directory: ./prepare-release-workspace/
@@ -548,7 +539,7 @@ jobs:
       # all together with one maven command.
       - name: Merge staging repositories
         working-directory: ./prepare-release-workspace/
-        run: bash ./.github/scripts/local_staging_merge_release.sh ~/local-staging ~/windows-x86_64-local-staging ~/macos-aarch64-java11-local-staging ~/macos-x86_64-java11-local-staging ~/linux-aarch64-local-staging ~/linux-riscv64-local-staging ~/linux-x86_64-java11-local-staging ~/codec-http3-local-staging ~/all-local-staging
+        run: bash ./.github/scripts/local_staging_merge_release.sh ~/local-staging ~/windows-x86_64-local-staging ~/macos-aarch64-java11-local-staging ~/linux-aarch64-local-staging ~/linux-riscv64-local-staging ~/linux-x86_64-java11-local-staging ~/codec-http3-local-staging ~/all-local-staging
 
       - name: Create bundle
         working-directory: ./prepare-release-workspace/

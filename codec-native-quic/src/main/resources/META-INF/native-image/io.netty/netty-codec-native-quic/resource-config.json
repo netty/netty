@@ -3,10 +3,6 @@
   "includes":[
     {
       "condition":{"typeReachable":"io.netty.handler.codec.quic.Quiche"},
-      "pattern":"\\QMETA-INF/native/libnetty_quiche42_osx_x86_64.jnilib\\E"
-    },
-    {
-      "condition":{"typeReachable":"io.netty.handler.codec.quic.Quiche"},
       "pattern":"\\QMETA-INF/native/libnetty_quiche42_osx_aarch_64.jnilib\\E"
     },
     {

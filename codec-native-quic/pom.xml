@@ -128,8 +128,8 @@
         </os>
       </activation>
       <properties>
-        <!--  We need 11 as minimum to compile quiche and boringssl  -->
-        <macosxDeploymentTarget>11</macosxDeploymentTarget>
+        <!--  macOS 11.0 (Apple Silicon only) is the minimum supported deployment target  -->
+        <macosxDeploymentTarget>11.0</macosxDeploymentTarget>
         <!-- On *nix, add ASM flags to disable executable stack -->
         <cmakeAsmFlags>-Wa,--noexecstack -mmacosx-version-min=${macosxDeploymentTarget}</cmakeAsmFlags>
         <extraCflags>-mmacosx-version-min=${macosxDeploymentTarget}</extraCflags>
@@ -142,66 +142,6 @@
         <extraLdflags>-platform_version,macos,${macosxDeploymentTarget},${macosxDeploymentTarget} -mmacosx-version-min=${macosxDeploymentTarget}</extraLdflags>
         <extraConfigureArg>MACOSX_DEPLOYMENT_TARGET=${macosxDeploymentTarget}</extraConfigureArg>
         <bundleNativeCode>META-INF/native/lib${jniLibName}.jnilib;osname=macos;osname=macosx;processor=${os.detected.arch}</bundleNativeCode>
-      </properties>
-    </profile>
-    <profile>
-      <id>mac-m1-cross-compile</id>
-      <properties>
-        <jniLibName>${jniLibPrefix}_osx_aarch_64</jniLibName>
-        <jni.classifier>osx-aarch_64</jni.classifier>
-        <javaModuleNameClassifier>osx.aarch_64</javaModuleNameClassifier>
-        <macosxDeploymentTarget>11</macosxDeploymentTarget>
-        <extraCflags>-target arm64-apple-macos11</extraCflags>
-        <extraCxxflags>-target arm64-apple-macos11</extraCxxflags>
-        <!-- On *nix, add ASM flags to disable executable stack -->
-        <cmakeAsmFlags>-Wa,--noexecstack -target arm64-apple-macos11</cmakeAsmFlags>
-        <extraCmakeFlags>-DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64</extraCmakeFlags>
-        <cmakeCFlags>${extraCflags} -O3 -fno-omit-frame-pointer -DNDEBUG</cmakeCFlags>
-        <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -O3 -fno-omit-frame-pointer -Wno-error=range-loop-analysis -DNDEBUG</cmakeCxxFlags>
-        <libssl>libssl.a</libssl>
-        <libcrypto>libcrypto.a</libcrypto>
-        <libquiche>libquiche.a</libquiche>
-        <extraLdflags>-arch arm64 -platform_version,macos,${macosxDeploymentTarget},${macosxDeploymentTarget}</extraLdflags>
-        <extraConfigureArg>--host=aarch64-apple-darwin</extraConfigureArg>
-        <extraConfigureArg2>MACOSX_DEPLOYMENT_TARGET=${macosxDeploymentTarget}</extraConfigureArg2>
-        <bundleNativeCode>META-INF/native/lib${jniLibName}.jnilib;osname=macos;osname=macosx;processor=aarch64</bundleNativeCode>
-        <!-- Don't run tests as we can't load the aarch64 lib on a x86_64 system -->
-        <skipTests>true</skipTests>
-        <crossCompile>mac</crossCompile>
-        <quicheTarget>aarch64-apple-darwin</quicheTarget>
-        <cargoTarget>--target=${quicheTarget}</cargoTarget>
-        <quicheBuildDir>${quicheSourceDir}/target/${quicheTarget}/release</quicheBuildDir>
-      </properties>
-    </profile>
-    <profile>
-      <id>mac-intel-cross-compile</id>
-      <properties>
-        <jniLibName>${jniLibPrefix}_osx_x86_64</jniLibName>
-        <jni.classifier>osx-x86_64</jni.classifier>
-        <javaModuleNameClassifier>osx.x86_64</javaModuleNameClassifier>
-        <macosxDeploymentTarget>11</macosxDeploymentTarget>
-        <extraCflags>-target x86_64-apple-macos11 -mmacosx-version-min=${macosxDeploymentTarget}</extraCflags>
-        <extraCxxflags>-target x86_64-apple-macos11</extraCxxflags>
-        <!-- On *nix, add ASM flags to disable executable stack -->
-        <cmakeAsmFlags>-Wa,--noexecstack -target x86_64-apple-macos11 -mmacosx-version-min=${macosxDeploymentTarget}</cmakeAsmFlags>
-        <extraCmakeFlags>-DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64</extraCmakeFlags>
-        <cmakeCFlags>${extraCflags} -O3 -fno-omit-frame-pointer -DNDEBUG</cmakeCFlags>
-        <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -O3 -fno-omit-frame-pointer -Wno-error=range-loop-analysis -DNDEBUG</cmakeCxxFlags>
-        <libssl>libssl.a</libssl>
-        <libcrypto>libcrypto.a</libcrypto>
-        <libquiche>libquiche.a</libquiche>
-        <extraLdflags>-arch x86_64 -platform_version,macos,${macosxDeploymentTarget},${macosxDeploymentTarget} -mmacosx-version-min=${macosxDeploymentTarget}</extraLdflags>
-        <extraConfigureArg>--host=x86_64-apple-darwin</extraConfigureArg>
-        <extraConfigureArg2>MACOSX_DEPLOYMENT_TARGET=${macosxDeploymentTarget}</extraConfigureArg2>
-        <bundleNativeCode>META-INF/native/lib${jniLibName}.jnilib;osname=macos;osname=macosx;processor=x86_64</bundleNativeCode>
-        <!-- Don't run tests as we can't load the x86_64 lib on a aarch64 system -->
-        <skipTests>true</skipTests>
-        <crossCompile>mac</crossCompile>
-        <quicheTarget>x86_64-apple-darwin</quicheTarget>
-        <cargoTarget>--target=${quicheTarget}</cargoTarget>
-        <quicheBuildDir>${quicheSourceDir}/target/${quicheTarget}/release</quicheBuildDir>
       </properties>
     </profile>
     <profile>
@@ -221,7 +161,9 @@
         <cmakeAsmFlags>-Wa,--noexecstack</cmakeAsmFlags>
         <cmakeCFlags>${extraCflags} -DNDEBUG</cmakeCFlags>
         <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -Wno-error=maybe-uninitialized -Wno-error=shadow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -DNDEBUG</cmakeCxxFlags>
+        <!-- GCC reports a false-positive -Wstringop-overflow in BoringSSL's left_encode()
+             (crypto/fipsmodule/keccak/keccak.cc.inc) when building with -O3 -DNDEBUG, so don't let it fail the build. -->
+        <cmakeCxxFlags>${extraCxxflags} -Wno-error=maybe-uninitialized -Wno-error=shadow -Wno-error=stringop-overflow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -DNDEBUG</cmakeCxxFlags>
         <libssl>libssl.a</libssl>
         <libcrypto>libcrypto.a</libcrypto>
         <libquiche>libquiche.a</libquiche>
@@ -523,7 +465,8 @@
         <cmakeAsmFlags>-Wa,--noexecstack</cmakeAsmFlags>
         <cmakeCFlags>${extraCflags} -DNDEBUG</cmakeCFlags>
         <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -Wno-error=maybe-uninitialized -Wno-error=shadow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -DNDEBUG</cmakeCxxFlags>
+        <!-- See the stringop-overflow note in the `linux` profile above. -->
+        <cmakeCxxFlags>${extraCxxflags} -Wno-error=maybe-uninitialized -Wno-error=shadow -Wno-error=stringop-overflow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -DNDEBUG</cmakeCxxFlags>
         <libssl>libssl.a</libssl>
         <libcrypto>libcrypto.a</libcrypto>
         <libquiche>libquiche.a</libquiche>
@@ -791,7 +734,6 @@
                           <arg value="-DCMAKE_ASM_FLAGS=${cmakeAsmFlags}" />
                           <arg value="-DCMAKE_C_FLAGS_RELEASE=${cmakeCFlags}" />
                           <arg value="-DCMAKE_CXX_FLAGS_RELEASE=${cmakeCxxFlags}" />
-                          <arg value="-DCMAKE_CXX_FLAGS_RELEASE=${cmakeCxxFlags}" />
                           <arg line="${extraCmakeFlags}" />
                           <arg value="-GNinja" />
                           <arg value="${boringsslSourceDir}" />
@@ -921,22 +863,6 @@
                                 <!-- Lets enable frame-pointers so we can profile better -->
                                 <env key="RUSTFLAGS" value="-Cforce-frame-pointers=yes" />
                                 <env key="TARGET_CC" value="aarch64-none-linux-gnu-gcc" />
-                              </exec>
-                            </then>
-                          </elseif>
-                          <elseif>
-                            <equals arg1="${crossCompile}" arg2="mac" />
-                            <then>
-                              <exec executable="cargo" failonerror="true" dir="${quicheSourceDir}" resolveexecutable="true">
-                                <arg line="build -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
-                                <env key="CFLAGS" value="${extraCflags}" />
-                                <env key="CXXFLAGS" value="${extraCxxflags}" />
-                                <arg value="${cargoTarget}" />
-                                <env key="BORING_BSSL_PATH" value="${boringsslHomeBuildDir}" />
-                                <env key="BORING_BSSL_INCLUDE_PATH" value="${boringsslHomeIncludeDir}" />
-                                <!-- Lets enable frame-pointers so we can profile better -->
-                                <env key="RUSTFLAGS" value="-Cforce-frame-pointers=yes" />
-                                <env key="MACOSX_DEPLOYMENT_TARGET" value="${macosxDeploymentTarget}" />
                               </exec>
                             </then>
                           </elseif>
