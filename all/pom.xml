@@ -92,19 +92,7 @@
         <dependency>
           <groupId>${project.groupId}</groupId>
           <artifactId>netty5-transport-native-kqueue</artifactId>
-          <classifier>osx-x86_64</classifier>
-          <scope>runtime</scope>
-        </dependency>
-        <dependency>
-          <groupId>${project.groupId}</groupId>
-          <artifactId>netty5-transport-native-kqueue</artifactId>
           <classifier>osx-aarch_64</classifier>
-          <scope>runtime</scope>
-        </dependency>
-        <dependency>
-          <groupId>${project.groupId}</groupId>
-          <artifactId>netty5-resolver-dns-native-macos</artifactId>
-          <classifier>osx-x86_64</classifier>
           <scope>runtime</scope>
         </dependency>
         <dependency>
@@ -123,12 +111,6 @@
           <groupId>io.netty</groupId>
           <artifactId>netty5-codec-native-quic</artifactId>
           <classifier>linux-aarch_64</classifier>
-          <scope>runtime</scope>
-        </dependency>
-        <dependency>
-          <groupId>io.netty</groupId>
-          <artifactId>netty5-codec-native-quic</artifactId>
-          <classifier>osx-x86_64</classifier>
           <scope>runtime</scope>
         </dependency>
         <dependency>
