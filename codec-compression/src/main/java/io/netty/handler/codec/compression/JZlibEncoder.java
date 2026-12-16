@@ -286,29 +286,25 @@ public class JZlibEncoder extends ZlibEncoder {
             }
             int oldNextInIndex = z.next_in_index;
 
-            // Configure output.
-            int maxOutputLength = (int) Math.ceil(inputLength * 1.001) + 12 + wrapperOverhead;
-            out.ensureWritable(maxOutputLength);
-            z.avail_out = maxOutputLength;
-            z.next_out = out.array();
-            z.next_out_index = out.arrayOffset() + out.writerIndex();
-            int oldNextOutIndex = z.next_out_index;
-
-            // Note that Z_PARTIAL_FLUSH has been deprecated.
-            int resultCode;
+            // Configure output using zlib's standard upper bound for incompressible data
+            // (0.1% stored-block overhead + 12 bytes of deflate/sync-flush framing + wrapperOverhead).
+            // Small windowBits or memLevel can cause jzlib to exceed this initial estimate, so we
+            // grow the buffer in a loop whenever z.avail_out reaches 0.
+            int room = (int) Math.ceil(inputLength * 1.001) + 12 + wrapperOverhead;
             try {
-                resultCode = z.deflate(JZlib.Z_SYNC_FLUSH);
+                do {
+                    out.ensureWritable(room);
+                    // Note that Z_PARTIAL_FLUSH has been deprecated.
+                    int resultCode = deflateInto(out, JZlib.Z_SYNC_FLUSH);
+                    if (resultCode != JZlib.Z_OK) {
+                        ZlibUtil.fail(z, "compression failure", resultCode);
+                    }
+                    // Grow by 1/8 of the input size (at least 64 bytes for small inputs) to drain
+                    // any remaining compressed data or sync-flush bytes without tiny reallocations.
+                    room = Math.max(64, inputLength >> 3);
+                } while (z.avail_out == 0);
             } finally {
                 in.skipBytes(z.next_in_index - oldNextInIndex);
-            }
-
-            if (resultCode != JZlib.Z_OK) {
-                ZlibUtil.fail(z, "compression failure", resultCode);
-            }
-
-            int outputLength = z.next_out_index - oldNextOutIndex;
-            if (outputLength > 0) {
-                out.writerIndex(out.writerIndex() + outputLength);
             }
         } finally {
             // Deference the external references explicitly to tell the VM that
@@ -356,32 +352,37 @@ public class JZlibEncoder extends ZlibEncoder {
         }
         finished = true;
 
-        ByteBuf footer;
+        ByteBuf footer = ctx.alloc().heapBuffer(32);
+        boolean releaseFooter = true;
         try {
             // Configure input.
             z.next_in = EmptyArrays.EMPTY_BYTES;
             z.next_in_index = 0;
             z.avail_in = 0;
 
-            // Configure output.
-            byte[] out = new byte[32]; // room for ADLER32 + ZLIB / CRC32 + GZIP header
-            z.next_out = out;
-            z.next_out_index = 0;
-            z.avail_out = out.length;
-
-            // Write the ADLER32 checksum (stream footer).
-            int resultCode = z.deflate(JZlib.Z_FINISH);
-            if (resultCode != JZlib.Z_OK && resultCode != JZlib.Z_STREAM_END) {
-                promise.setFailure(ZlibUtil.deflaterException(z, "compression failure", resultCode));
-                return promise;
-            } else if (z.next_out_index != 0) {
-                // Suppressed a warning above to be on the safe side
-                // even if z.next_out_index seems to be always 0 here
-                footer = Unpooled.wrappedBuffer(out, 0, z.next_out_index);
+            // Write the remaining blocks and stream footer until Z_STREAM_END.
+            for (;;) {
+                footer.ensureWritable(32);
+                int resultCode = deflateInto(footer, JZlib.Z_FINISH);
+                if (resultCode == JZlib.Z_STREAM_END) {
+                    break;
+                }
+                if (resultCode != JZlib.Z_OK) {
+                    promise.setFailure(ZlibUtil.deflaterException(z, "compression failure", resultCode));
+                    return promise;
+                }
+            }
+            if (footer.isReadable()) {
+                releaseFooter = false;
             } else {
+                footer.release();
+                releaseFooter = false;
                 footer = Unpooled.EMPTY_BUFFER;
             }
         } finally {
+            if (releaseFooter) {
+                footer.release();
+            }
             z.deflateEnd();
 
             // Deference the external references explicitly to tell the VM that
@@ -392,6 +393,20 @@ public class JZlibEncoder extends ZlibEncoder {
             z.next_out = null;
         }
         return ctx.writeAndFlush(footer, promise);
+    }
+
+    private int deflateInto(ByteBuf out, int flush) {
+        z.next_out = out.array();
+        z.next_out_index = out.arrayOffset() + out.writerIndex();
+        z.avail_out = out.writableBytes();
+        int oldNextOutIndex = z.next_out_index;
+
+        int resultCode = z.deflate(flush);
+        int outputLength = z.next_out_index - oldNextOutIndex;
+        if (outputLength > 0) {
+            out.writerIndex(out.writerIndex() + outputLength);
+        }
+        return resultCode;
     }
 
     @Override
