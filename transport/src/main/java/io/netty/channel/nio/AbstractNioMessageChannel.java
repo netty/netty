@@ -70,6 +70,7 @@ public abstract class AbstractNioMessageChannel extends AbstractNioChannel {
             final ChannelPipeline pipeline = pipeline();
             final RecvByteBufAllocator.Handle allocHandle = unsafe().recvBufAllocHandle();
             allocHandle.reset(config);
+            final boolean acceptor = AbstractNioMessageChannel.this instanceof ServerChannel;
 
             boolean closed = false;
             Throwable exception = null;
@@ -86,6 +87,12 @@ public abstract class AbstractNioMessageChannel extends AbstractNioChannel {
                         }
 
                         allocHandle.incMessagesRead(localRead);
+                        if (acceptor) {
+                            // Accepting reads no bytes. Report one per accepted channel, like the native
+                            // transports do, so a user-supplied RecvByteBufAllocator keeps accepting.
+                            allocHandle.attemptedBytesRead(localRead);
+                            allocHandle.lastBytesRead(localRead);
+                        }
                     } while (continueReading(allocHandle));
                 } catch (Throwable t) {
                     exception = t;
