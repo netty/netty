@@ -30,8 +30,10 @@ import org.junit.jupiter.api.TestInfo;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class SocketBufReleaseTest extends AbstractSocketTest {
 
@@ -59,11 +61,15 @@ public class SocketBufReleaseTest extends AbstractSocketTest {
         Channel cc = cb.connect(sc.localAddress()).get();
 
         // Ensure the server socket accepted the client connection *and* initialized pipeline successfully.
-        serverHandler.channelFuture.sync();
+        Channel serverChild = serverHandler.channelFuture.sync().getNow();
 
         // and then close all sockets.
         sc.close().sync();
         cc.close().sync();
+
+        // Some transports (for example local) hand the buffer to the peer by reference, so the reference is only
+        // released once the receiving side read it or was closed. Wait for the accepted channel to be closed as well.
+        assertTrue(serverChild.closeFuture().await(30, TimeUnit.SECONDS));
 
         serverHandler.check();
         clientHandler.check();

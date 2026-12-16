@@ -16,9 +16,9 @@
 package io.netty.testsuite.transport.socket;
 
 import io.netty.bootstrap.Bootstrap;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
-import io.netty.channel.socket.SocketChannel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
@@ -42,9 +42,9 @@ public class WriteBeforeRegisteredTest extends AbstractClientSocketTest {
 
     public void testWriteBeforeConnect(Bootstrap cb) throws Throwable {
         TestHandler h = new TestHandler();
-        SocketChannel ch = null;
+        Channel ch = null;
         try {
-            ch = (SocketChannel) cb.handler(h).register().get();
+            ch = cb.handler(h).register().get();
             ch.connect(newSocketAddress());
             ch.writeAndFlush(randomBufferType(ch.alloc(), new byte[] { 1 }, 0, 1));
         } finally {
