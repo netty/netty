@@ -33,14 +33,8 @@ etc, etc
 
 ## Pinned toolchain downloads
 
-The Dockerfiles verify downloaded toolchains (SDKMAN! installer, `rustup-init`, ARM GCC) against a pinned SHA-256 before using them.
-SDKMAN! does not version its installer script, so if a docker build fails with a checksum mismatch for `sdkman-install.sh`, review the new script and refresh the pinned hash in all Dockerfiles with:
-
-```
-docker/update-sdkman-sha.sh
-```
-
-Use `docker/update-sdkman-sha.sh --check` to only verify whether the pinned hashes are still current.
+The Dockerfiles verify downloaded toolchains (`rustup-init`, ARM GCC) against a pinned SHA-256 before using them.
+The SDKMAN! installer is not verified, as SDKMAN! does not version it and the hash would need to be refreshed constantly.
 
 ## Minimum glibc version of the native libraries
 

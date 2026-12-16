@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.http3;
 
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.HttpHeaders;
@@ -28,6 +29,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -52,6 +54,40 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class HttpConversionUtilTest {
+
+    @Test
+    public void toFullHttpRequestReleasesContentWhenMethodIsMissing() {
+        UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.status("100");
+
+        assertThrows(NullPointerException.class, () ->
+                HttpConversionUtil.toFullHttpRequest(1, headers, allocator, true));
+        assertEquals(0, allocator.metric().usedHeapMemory());
+    }
+
+    @Test
+    public void toFullHttpRequestReleasesContentWhenRequestLineIsInvalid() {
+        UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.path("/bad path");
+
+        assertThrows(IllegalArgumentException.class, () ->
+                HttpConversionUtil.toFullHttpRequest(1, headers, allocator, true));
+        assertEquals(0, allocator.metric().usedHeapMemory());
+    }
+
+    @Test
+    public void toFullHttpResponseReleasesContentWhenStatusIsInvalid() {
+        UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.status("101");
+
+        assertThrows(Http3Exception.class, () ->
+                HttpConversionUtil.toFullHttpResponse(1, headers, allocator, true));
+        assertEquals(0, allocator.metric().usedHeapMemory());
+    }
 
     @Test
     public void connectNoPath() throws Exception {
@@ -133,6 +169,135 @@ public class HttpConversionUtilTest {
         regularConnect.add(HttpConversionUtil.ExtensionHeaderNames.PROTOCOL.text(), "websocket");
         HttpRequest regularConnectRequest = HttpConversionUtil.toHttpRequest(0, regularConnect, true);
         assertFalse(regularConnectRequest.headers().contains(HttpConversionUtil.ExtensionHeaderNames.PROTOCOL.text()));
+    }
+
+    @Test
+    public void toHttpRequestRejectsAuthorityUserinfoForHttpsScheme() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("https");
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestRejectsAuthorityUserinfoForHttpScheme() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("http");
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestAllowsAuthorityWithoutUserinfoForHttpsScheme() throws Exception {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("https");
+        headers.path("/admin");
+        headers.authority("trusted.example");
+
+        HttpRequest request = HttpConversionUtil.toHttpRequest(0, headers, true);
+        assertEquals("trusted.example", request.headers().get(HOST));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https", "HTTPS", " https", "https\t",
+            "http", "HTTP", " http", "http\t", "ftp", "foo"})
+    public void toHttpRequestRejectsAuthorityUserinfoForAnyScheme(String scheme) {
+        // The HTTP/1.x Host header has no userinfo component for any scheme
+        // (https://www.rfc-editor.org/rfc/rfc9110#section-7.2), and the peer controls ":scheme",
+        // so the check must not depend on it.
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(scheme);
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestRejectsAuthorityUserinfoWithoutScheme() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestRejectsHostHeaderWithUserinfo() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("http");
+        headers.path("/admin");
+        headers.add(HOST, "trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toHttpRequestRejectsAuthorityUserinfoForConnect() {
+        // CONNECT requests do not carry ":scheme", but ":authority" still becomes the Host header
+        // (and the request-target), which is "uri-host [ ':' port ]" and so cannot contain '@'.
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.CONNECT.asciiName());
+        headers.authority("trusted.example@attacker.example:443");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toHttpRequest(0, headers,
+                true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toFullHttpRequestRejectsAuthorityUserinfoForConnect() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.CONNECT.asciiName());
+        headers.authority("trusted.example@attacker.example:443");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toFullHttpRequest(0, headers,
+                UnpooledByteBufAllocator.DEFAULT, true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void toFullHttpRequestRejectsAuthorityUserinfoForNonHttpScheme() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme("ftp");
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.toFullHttpRequest(0, headers,
+                UnpooledByteBufAllocator.DEFAULT, true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
+    }
+
+    @Test
+    public void addHttp3ToHttpHeadersRejectsAuthorityUserinfo() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.scheme("foo");
+        headers.authority("trusted.example@attacker.example");
+
+        Http3Exception e = assertThrows(Http3Exception.class, () -> HttpConversionUtil.addHttp3ToHttpHeaders(0,
+                headers, new DefaultHttpHeaders(), HttpVersion.HTTP_1_1, false, true));
+        Http3TestUtils.assertException(Http3ErrorCode.H3_MESSAGE_ERROR, e);
     }
 
     @Test
@@ -249,6 +414,41 @@ public class HttpConversionUtilTest {
         HttpConversionUtil.toHttp3Headers(inHeaders, out);
         assertEquals(1, out.size());
         assertSame("world", out.get("hello"));
+    }
+
+    @Test
+    public void cookieIsSplitAtSemicolonSpace() {
+        HttpHeaders inHeaders = new DefaultHttpHeaders();
+        inHeaders.add(COOKIE, "one=foo; two=bar; three=baz");
+        Http3Headers out = new DefaultHttp3Headers();
+        HttpConversionUtil.toHttp3Headers(inHeaders, out);
+        assertEquals(asList("one=foo", "two=bar", "three=baz"), toStrings(out.getAll(COOKIE)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "one=foo;two=bar",        // semicolon not followed by a space
+            "one=foo;",               // trailing semicolon
+            "one=foo; ",              // trailing semicolon and space
+            "one=foo; two=bar;three", // mixed
+            "one=\uD83D\uDE43; two=\u00fc", // characters that do not fit into a byte
+    })
+    public void cookieThatCannotBeSplitIsKept(String cookie) {
+        HttpHeaders inHeaders = new DefaultHttpHeaders();
+        inHeaders.add(COOKIE, cookie);
+        Http3Headers out = new DefaultHttp3Headers();
+        HttpConversionUtil.toHttp3Headers(inHeaders, out);
+        // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2.1: the receiver joins the fields with "; ",
+        // so splitting must not change the value.
+        assertEquals(singletonList(cookie), toStrings(out.getAll(COOKIE)));
+    }
+
+    private static List<String> toStrings(List<CharSequence> values) {
+        List<String> strings = new ArrayList<>(values.size());
+        for (CharSequence value : values) {
+            strings.add(value.toString());
+        }
+        return strings;
     }
 
     @Test

@@ -33,6 +33,7 @@ import static io.netty.util.internal.StringUtil.toHexString;
 import static io.netty.util.internal.StringUtil.toHexStringPadded;
 import static io.netty.util.internal.StringUtil.unescapeCsv;
 import static io.netty.util.internal.StringUtil.unescapeCsvFields;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -58,10 +59,45 @@ public class StringUtilTest {
     }
 
     @Test
-    public void testDecodeHexNibbleByte() {
-        for (int i = 0; i < 256; i++) {
-            assertEquals(decodeHexNibble((char) i), decodeHexNibble((byte) i));
+    public void testDecodeHexNibbleChar() {
+        for (int i = 0; i <= Character.MAX_VALUE; i++) {
+            char c = (char) i;
+            assertThat(decodeHexNibble(c))
+                    .as("decoding char 0x%04X", i)
+                    .isEqualTo(expectedHexNibble(c));
         }
+    }
+
+    @Test
+    public void testDecodeHexNibbleByte() {
+        for (int i = Byte.MIN_VALUE; i <= Byte.MAX_VALUE; i++) {
+            byte b = (byte) i;
+            int expected = b < 0 ? -1 : expectedHexNibble((char) b);
+            assertThat(decodeHexNibble(b))
+                    .as("decoding byte 0x%02X", i & 0xFF)
+                    .isEqualTo(expected);
+        }
+    }
+
+    @Test
+    public void testDecodeHexNibbleRejectsNonAscii() {
+        assertThat(decodeHexNibble((char) ('0' + 256))).isEqualTo(-1);
+        assertThat(decodeHexNibble('\uFF10')).isEqualTo(-1);
+        assertThat(decodeHexNibble(Character.MAX_VALUE)).isEqualTo(-1);
+        assertThat(decodeHexNibble((byte) -1)).isEqualTo(-1);
+    }
+
+    private static int expectedHexNibble(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - 'a' + 10;
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+        return -1;
     }
 
     @Test

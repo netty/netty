@@ -143,7 +143,11 @@ final class Native {
     static final int POLLIN = NativeStaticallyReferencedJniMethods.pollin();
     static final int POLLOUT = NativeStaticallyReferencedJniMethods.pollout();
     static final int POLLRDHUP = NativeStaticallyReferencedJniMethods.pollrdhup();
+    // POLLERR is always reported by poll, it can't be requested. The value is part of the stable Linux ABI.
+    static final int POLLERR = 0x0008;
+    static final int POLLHUP = 0x0010;
     static final int ERRNO_ECANCELED_NEGATIVE = -NativeStaticallyReferencedJniMethods.ecanceled();
+    static final int ERRNO_ECONNABORTED_NEGATIVE = -NativeStaticallyReferencedJniMethods.econnaborted();
     static final int ERRNO_ETIME_NEGATIVE = -NativeStaticallyReferencedJniMethods.etime();
     static final int ERRNO_NOBUFS_NEGATIVE = -NativeStaticallyReferencedJniMethods.enobufs();
 
@@ -417,6 +421,13 @@ final class Native {
         int cqringFd = (int) values[8];
         int cqringCapacity = (int) values[9];
         int cqeLength = (setupFlags & IORING_SETUP_CQE32) == 0 ? CQE_SIZE : CQE32_SIZE;
+        if (cqArrayAddress - cqringAddress + (long) cqringEntries * cqeLength > cqringSize) {
+            // The mapped completion queue ring does not cover all CQEs, this should never happen.
+            // Fail fast instead of accessing memory outside of the mapping later on.
+            ioUringExit(values[15], (int) values[13], values[17], (int) values[16],
+                    cqringAddress, cqringSize, cqringFd, cqringFd);
+            throw new IllegalStateException("completion queue ring too small: " + cqringSize);
+        }
         boolean extraCqeDataNeeded = (setupFlags & (IORING_SETUP_CQE32 | IORING_SETUP_CQE_MIXED)) != 0;
         CompletionQueue completionQueue = new CompletionQueue(
                 Buffer.wrapMemoryAddressWithNativeOrder(cqkhead, Integer.BYTES),

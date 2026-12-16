@@ -13,6 +13,11 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
+#if defined(__linux__) && !defined(__ANDROID__) && defined(__STRICT_ANSI__) && !defined(_POSIX_C_SOURCE)
+// glibc and musl only declare clock_gettime(...) and CLOCK_MONOTONIC in strict ISO C mode (-std=c99) if asked to.
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -30,6 +35,8 @@
 #include <netinet/in.h>
 // This needs to be included for quiche_recv_info and quiche_send_info structs.
 #include <sys/time.h>
+// Needed for clock_gettime(...).
+#include <time.h>
 #endif // _WIN32
 
 
@@ -359,18 +366,41 @@ static jboolean netty_quiche_version_is_supported(JNIEnv* env, jclass clazz, jin
     return quiche_version_is_supported(version) == true ? JNI_TRUE : JNI_FALSE;
 }
 
-static jboolean netty_quiche_conn_set_qlog_path(JNIEnv* env, jclass clazz, jlong conn, jstring path,
-                          jstring log_title, jstring log_desc) {
-    const char *nativePath = (*env)->GetStringUTFChars(env, path, 0);
-    const char *nativeLogTitle = (*env)->GetStringUTFChars(env, log_title, 0);
-    const char *nativeLogDesc = (*env)->GetStringUTFChars(env, log_desc, 0);
-    bool ret = quiche_conn_set_qlog_path((quiche_conn *) conn, nativePath,
-                          nativeLogTitle, nativeLogDesc);
-    (*env)->ReleaseStringUTFChars(env, path, nativePath);
-    (*env)->ReleaseStringUTFChars(env, log_title, nativeLogTitle);
-    (*env)->ReleaseStringUTFChars(env, log_desc, nativeLogDesc);
+// Returns a NUL-terminated copy of the given byte array, or NULL if it contains a NUL byte or memory could not
+// be allocated. The returned string must be freed with free(...).
+static char* netty_quiche_new_c_string(JNIEnv* env, jbyteArray array) {
+    jsize len = (*env)->GetArrayLength(env, array);
+    char* str = malloc((size_t) len + 1);
+    if (str == NULL) {
+        return NULL;
+    }
+    (*env)->GetByteArrayRegion(env, array, 0, len, (jbyte*) str);
+    if (memchr(str, '\0', (size_t) len) != NULL) {
+        // quiche would truncate the string at the first NUL byte.
+        free(str);
+        return NULL;
+    }
+    str[len] = '\0';
+    return str;
+}
 
-    return ret == true ? JNI_TRUE : JNI_FALSE;
+static jboolean netty_quiche_conn_set_qlog_path(JNIEnv* env, jclass clazz, jlong conn, jbyteArray path,
+                          jbyteArray log_title, jbyteArray log_desc) {
+    // The arrays contain UTF-8 encoded strings. We can not use GetStringUTFChars(...) as it returns modified UTF-8,
+    // which is not valid UTF-8 for supplementary characters and U+0000. quiche requires valid UTF-8 and panics
+    // otherwise, which would abort the JVM.
+    jboolean ret = JNI_FALSE;
+    char *nativePath = netty_quiche_new_c_string(env, path);
+    char *nativeLogTitle = netty_quiche_new_c_string(env, log_title);
+    char *nativeLogDesc = netty_quiche_new_c_string(env, log_desc);
+    if (nativePath != NULL && nativeLogTitle != NULL && nativeLogDesc != NULL) {
+        ret = quiche_conn_set_qlog_path((quiche_conn *) conn, nativePath, nativeLogTitle, nativeLogDesc) ?
+                JNI_TRUE : JNI_FALSE;
+    }
+    free(nativePath);
+    free(nativeLogTitle);
+    free(nativeLogDesc);
+    return ret;
 }
 
 static jint netty_quiche_negotiate_version(JNIEnv* env, jclass clazz, jlong scid, jint scid_len, jlong dcid, jint dcid_len, jlong out, jint out_len) {
@@ -704,7 +734,10 @@ static jlong netty_quiche_conn_new_scid(JNIEnv* env, jclass clazz, jlong conn, j
     // Needs to be declared outside of the if block as seq may point to it when calling quiche_conn_new_scid(...).
     uint64_t tmp;
     uint64_t* seq;
-    if (sequenceAddr < 0) {
+    // -1 means no address was given. Don't check for < 0 instead, as a valid address might be negative when used as
+    // jlong: for example on Android arm64 heap pointers are tagged in the top byte (0xB4), which sets the sign bit.
+    // -1 itself can never be a valid address for an uint64_t, as it would not be correctly aligned.
+    if (sequenceAddr == -1) {
         seq = &tmp;
     } else {
         seq = (uint64_t *) sequenceAddr;
@@ -730,6 +763,10 @@ static jbyteArray netty_quiche_conn_retired_scid_next(JNIEnv* env, jclass clazz,
 static jlong netty_quiche_conn_path_event_next(JNIEnv* env, jclass clazz, jlong conn) {
     const struct quiche_path_event *ev = quiche_conn_path_event_next((quiche_conn *) conn);
     if (ev == NULL) {
+        // Use -1 to signal that there is no event, the Java side must only compare with -1.
+        // The address of a valid event might be negative when used as jlong: for example on Android arm64 heap
+        // pointers are tagged in the top byte (0xB4), which sets the sign bit. -1 itself can never be the address of an
+        // event, as events are allocated via malloc(...) and so are at least 8 byte aligned, while -1 has all bits set.
         return -1;
     }
     return (jlong) ev;
@@ -1047,6 +1084,36 @@ static void netty_quiche_config_discover_pmtu(JNIEnv* env, jclass clazz, jlong c
     quiche_config_discover_pmtu((quiche_config*) config, value == JNI_TRUE ? true : false);
 }
 
+static void netty_quiche_config_enable_pacing(JNIEnv* env, jclass clazz, jlong config, jboolean value) {
+    quiche_config_enable_pacing((quiche_config*) config, value == JNI_TRUE ? true : false);
+}
+
+static void netty_quiche_config_set_max_pacing_rate(JNIEnv* env, jclass clazz, jlong config, jlong value) {
+    quiche_config_set_max_pacing_rate((quiche_config*) config, (uint64_t) value);
+}
+
+// Returns the current time, in nanoseconds, of the clock that quiche uses for quiche_send_info.at, or 0 if there is
+// no such clock.
+static jlong netty_quiche_send_time_now_nanos(JNIEnv* env, jclass clazz) {
+#ifdef _WIN32
+    // quiche does not fill in quiche_send_info.at on Windows.
+    return 0;
+#else
+    struct timespec ts;
+#ifdef __APPLE__
+    // Rust's std::time::Instant uses CLOCK_UPTIME_RAW on Apple platforms.
+    clockid_t clock_id = CLOCK_UPTIME_RAW;
+#else
+    // Rust's std::time::Instant uses CLOCK_MONOTONIC everywhere else.
+    clockid_t clock_id = CLOCK_MONOTONIC;
+#endif // __APPLE__
+    if (clock_gettime(clock_id, &ts) != 0) {
+        return 0;
+    }
+    return ((jlong) ts.tv_sec) * 1000000000 + (jlong) ts.tv_nsec;
+#endif // _WIN32
+}
+
 static void netty_quiche_config_set_active_connection_id_limit(JNIEnv* env, jclass clazz, jlong config, jlong value) {
     quiche_config_set_active_connection_id_limit((quiche_config*) config, (uint64_t) value);
 }
@@ -1212,7 +1279,7 @@ static const JNINativeMethod fixed_method_table[] = {
   { "quiche_version_is_supported", "(I)Z", (void *) netty_quiche_version_is_supported },
   { "quiche_negotiate_version", "(JIJIJI)I", (void *) netty_quiche_negotiate_version },
   { "quiche_retry", "(JIJIJIJIIJI)I", (void *) netty_quiche_retry },
-  { "quiche_conn_set_qlog_path", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z", (void *) netty_quiche_conn_set_qlog_path },
+  { "quiche_conn_set_qlog_path0", "(J[B[B[B)Z", (void *) netty_quiche_conn_set_qlog_path },
   { "quiche_conn_send_quantum", "(J)I", (void *) netty_quiche_conn_send_quantum },
   { "quiche_conn_trace_id", "(J)[B", (void *) netty_quiche_conn_trace_id },
   { "quiche_conn_source_id", "(J)[B", (void *) netty_quiche_conn_source_id },
@@ -1272,6 +1339,9 @@ static const JNINativeMethod fixed_method_table[] = {
   { "quiche_config_set_initial_congestion_window_packets", "(JI)V", (void *) netty_quiche_config_set_initial_congestion_window_packets },
   { "quiche_config_enable_hystart", "(JZ)V", (void *) netty_quiche_config_enable_hystart },
   { "quiche_config_discover_pmtu", "(JZ)V", (void *) netty_quiche_config_discover_pmtu },
+  { "quiche_config_enable_pacing", "(JZ)V", (void *) netty_quiche_config_enable_pacing },
+  { "quiche_config_set_max_pacing_rate", "(JJ)V", (void *) netty_quiche_config_set_max_pacing_rate },
+  { "send_time_now_nanos", "()J", (void *) netty_quiche_send_time_now_nanos },
   { "quiche_config_set_active_connection_id_limit", "(JJ)V", (void *) netty_quiche_config_set_active_connection_id_limit },
   { "quiche_config_set_stateless_reset_token", "(J[B)V", (void *) netty_quiche_config_set_stateless_reset_token },
   { "quiche_config_free", "(J)V", (void *) netty_quiche_config_free },

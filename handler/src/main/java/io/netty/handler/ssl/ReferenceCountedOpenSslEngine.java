@@ -2334,7 +2334,10 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
             }
 
             String[] groups = OpenSslParametersUtil.getNamesGroups(sslParameters);
-            if (groups != null) {
+            // Skip the groups if they are unchanged, for example when the SSLParameters were obtained from
+            // getSSLParameters() to change something else. Setting them again would drop the key share
+            // configuration of the default groups (see OpenSsl.NAMED_GROUPS_SPEC).
+            if (groups != null && !Arrays.equals(groups, this.groups)) {
                 Set<String> groupsSet = new LinkedHashSet<String>(groups.length);
                 for (String group : groups) {
                     if (group == null || group.isEmpty()) {

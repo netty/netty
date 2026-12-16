@@ -35,6 +35,23 @@ final class SockaddrIn {
 
     private SockaddrIn() { }
 
+    /**
+     * Writes a port in network byte order, independent of the byte order of the given {@link ByteBuffer}.
+     * The port fields of a {@code sockaddr} (and of a {@code sockaddr} stored by quiche) are always in
+     * network byte order, while the buffers used here are allocated in native byte order.
+     */
+    private static void putPort(ByteBuffer memory, int offset, int port) {
+        memory.put(offset, (byte) (port >>> 8));
+        memory.put(offset + 1, (byte) port);
+    }
+
+    /**
+     * Reads a port in network byte order, independent of the byte order of the given {@link ByteBuffer}.
+     */
+    private static int getPort(ByteBuffer memory, int offset) {
+        return (memory.get(offset) & 0xFF) << 8 | (memory.get(offset + 1) & 0xFF);
+    }
+
     static int cmp(long memory, long memory2) {
         return Quiche.sockaddr_cmp(memory, memory2);
     }
@@ -73,7 +90,7 @@ final class SockaddrIn {
             memory.put(SOCKADDR_IN_EMPTY_ARRAY);
 
             memory.putShort(position + Quiche.SOCKADDR_IN_OFFSETOF_SIN_FAMILY, Quiche.AF_INET);
-            memory.putShort(position + Quiche.SOCKADDR_IN_OFFSETOF_SIN_PORT, (short) port);
+            putPort(memory, position + Quiche.SOCKADDR_IN_OFFSETOF_SIN_PORT, port);
 
             byte[] bytes = address.getAddress();
             int offset = 0;
@@ -110,7 +127,7 @@ final class SockaddrIn {
             memory.put(SOCKADDR_IN6_EMPTY_ARRAY);
 
             memory.putShort(position + Quiche.SOCKADDR_IN6_OFFSETOF_SIN6_FAMILY, Quiche.AF_INET6);
-            memory.putShort(position + Quiche.SOCKADDR_IN6_OFFSETOF_SIN6_PORT, (short) port);
+            putPort(memory, position + Quiche.SOCKADDR_IN6_OFFSETOF_SIN6_PORT, port);
 
             // Skip sin6_flowinfo as we did memset before
             byte[] bytes = address.getAddress();
@@ -143,7 +160,7 @@ final class SockaddrIn {
         int position = memory.position();
 
         try {
-            int port = memory.getShort(position + Quiche.SOCKADDR_IN_OFFSETOF_SIN_PORT) & 0xFFFF;
+            int port = getPort(memory, position + Quiche.SOCKADDR_IN_OFFSETOF_SIN_PORT);
             memory.position(position + Quiche.SOCKADDR_IN_OFFSETOF_SIN_ADDR + Quiche.IN_ADDRESS_OFFSETOF_S_ADDR);
             memory.get(tmpArray);
             try {
@@ -163,8 +180,7 @@ final class SockaddrIn {
         int position = memory.position();
 
         try {
-            int port = memory.getShort(
-                    position + Quiche.SOCKADDR_IN6_OFFSETOF_SIN6_PORT) & 0xFFFF;
+            int port = getPort(memory, position + Quiche.SOCKADDR_IN6_OFFSETOF_SIN6_PORT);
             memory.position(position + Quiche.SOCKADDR_IN6_OFFSETOF_SIN6_ADDR + Quiche.IN6_ADDRESS_OFFSETOF_S6_ADDR);
             memory.get(ipv6Array);
             if (PlatformDependent.equals(
