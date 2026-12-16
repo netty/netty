@@ -112,6 +112,20 @@ class OpenSslDisabledAlgorithmsTest {
     }
 
     @Test
+    void parsedSecurityPropertyIsReusedUntilItChanges() {
+        Security.setProperty(PROPERTY, "TLSv1, RC4");
+        JdkDisabledAlgorithms first = JdkDisabledAlgorithms.current();
+        assertThat(JdkDisabledAlgorithms.current()).isSameAs(first);
+
+        Security.setProperty(PROPERTY, "TLSv1.1");
+        JdkDisabledAlgorithms second = JdkDisabledAlgorithms.current();
+        assertThat(second).isNotSameAs(first);
+        assertThat(second.isProtocolDisabled(SslProtocols.TLS_v1_1)).isTrue();
+        assertThat(second.isProtocolDisabled(SslProtocols.TLS_v1)).isFalse();
+        assertThat(JdkDisabledAlgorithms.current()).isSameAs(second);
+    }
+
+    @Test
     void changeOfSecurityPropertyIsPickedUpByNewContexts() throws Exception {
         assumeTrue(OpenSsl.isProtocolSupported(SslProtocols.TLS_v1));
         Security.setProperty(PROPERTY, "");

@@ -15,6 +15,7 @@
  */
 package io.netty.handler.ssl;
 
+import io.netty.util.internal.EmptyArrays;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
@@ -48,25 +49,53 @@ final class JdkDisabledAlgorithms {
 
     static final String PROPERTY = "jdk.tls.disabledAlgorithms";
 
-    private static final String[] NO_PATTERNS = new String[0];
+    private static final String[] DH_ALIASES = { "dh", "diffiehellman" };
+    private static final String[] DH_DSS_ALIASES = { "dh", "diffiehellman", "dsa" };
+    private static final String[] MD5_ALIASES = { "hmacmd5" };
+    // The JDK also uses SHA-256 as the PRF hash of the *_SHA cipher suites.
+    private static final String[] SHA_ALIASES = { "sha1", "sha-1", "hmacsha1", "sha256", "sha-256", "hmacsha256" };
+    private static final String[] SHA256_ALIASES = { "sha-256", "hmacsha256" };
+    private static final String[] SHA384_ALIASES = { "sha-384", "hmacsha384" };
 
+    // The most recently parsed value of the security property. Security.getProperty(...) returns the same String
+    // instance as long as the property is not changed, so the identity of the value is enough to detect a change.
+    private static volatile JdkDisabledAlgorithms cached;
+
+    private final String source;
     private final Set<String> disabled;
+    // The disabled algorithms enclosed in '_' (e.g. "_rc4_"), so they can be matched against a '_' delimited cipher
+    // suite name without allocating.
+    private final String[] delimitedDisabled;
     // Cipher suite name patterns that contain '*' wildcards, in lower case.
     private final String[] wildcards;
 
     JdkDisabledAlgorithms(String value) {
+        source = value;
         Set<String> plain = new HashSet<String>();
         List<String> patterns = new ArrayList<String>();
         parse(value, plain, patterns);
         disabled = plain.isEmpty() ? Collections.<String>emptySet() : plain;
-        wildcards = patterns.isEmpty() ? NO_PATTERNS : patterns.toArray(new String[0]);
+        delimitedDisabled = new String[plain.size()];
+        int i = 0;
+        for (String algorithm : plain) {
+            delimitedDisabled[i++] = '_' + algorithm + '_';
+        }
+        wildcards = patterns.isEmpty() ? EmptyArrays.EMPTY_STRINGS : patterns.toArray(EmptyArrays.EMPTY_STRINGS);
     }
 
     /**
      * Returns the algorithms that are currently disabled via the {@code jdk.tls.disabledAlgorithms} security property.
      */
     static JdkDisabledAlgorithms current() {
-        return new JdkDisabledAlgorithms(read());
+        String value = read();
+        JdkDisabledAlgorithms current = cached;
+        // Compare by identity on purpose, see the comment on the cached field.
+        if (current != null && current.source == value) {
+            return current;
+        }
+        current = new JdkDisabledAlgorithms(value);
+        cached = current;
+        return current;
     }
 
     private static String read() {
@@ -168,16 +197,15 @@ final class JdkDisabledAlgorithms {
         // Add a delimiter to both sides so we can match components, including multi-part ones like 3DES_EDE_CBC,
         // without matching a part of a component (DES vs 3DES, ECDH vs ECDHE).
         String delimited = '_' + name + '_';
-        for (String algorithm : disabled) {
-            if (delimited.contains('_' + algorithm + '_')) {
+        for (String algorithm : delimitedDisabled) {
+            if (delimited.contains(algorithm)) {
                 return true;
             }
         }
         // The JDK also decomposes a cipher suite into the standard names of its algorithms, which do not necessarily
         // match a component of the cipher suite name.
         return containsDisabled(keyExchangeAliases(name)) || containsDisabled(macAliases(name)) ||
-                containsDisabled(cipherAliases(delimited)) ||
-                (delimited.contains("_3des_ede_cbc_") && disabled.contains("desede"));
+                isCipherAliasDisabled(delimited);
     }
 
     private boolean containsDisabled(String[] aliases) {
@@ -193,33 +221,31 @@ final class JdkDisabledAlgorithms {
         int with = name.indexOf("_with_");
         if (with <= 4) {
             // TLSv1.3 cipher suites have no key exchange component.
-            return NO_PATTERNS;
+            return EmptyArrays.EMPTY_STRINGS;
         }
         String keyExchange = name.substring(4, with);
         if (keyExchange.startsWith("dh")) {
             // DH, DHE, DH_anon, ... are all DiffieHellman. This does not include ECDH(E).
-            return keyExchange.endsWith("dss") ?
-                    new String[] { "dh", "diffiehellman", "dsa" } : new String[] { "dh", "diffiehellman" };
+            return keyExchange.endsWith("dss") ? DH_DSS_ALIASES : DH_ALIASES;
         }
-        return NO_PATTERNS;
+        return EmptyArrays.EMPTY_STRINGS;
     }
 
     // The delimited name is expected, see isJavaCipherSuiteDisabled(...).
-    private static String[] cipherAliases(String delimited) {
-        List<String> aliases = new ArrayList<String>(3);
-        if (delimited.contains("_chacha20_poly1305_")) {
-            aliases.add("chacha20-poly1305");
+    private boolean isCipherAliasDisabled(String delimited) {
+        if (delimited.contains("_3des_ede_cbc_") && disabled.contains("desede")) {
+            return true;
         }
-        if (delimited.contains("_null_")) {
-            aliases.add("c_null");
+        if (delimited.contains("_chacha20_poly1305_") && disabled.contains("chacha20-poly1305")) {
+            return true;
+        }
+        if (delimited.contains("_null_") && disabled.contains("c_null")) {
+            return true;
         }
         // The JDK transformations of the CBC and GCM ciphers end with NoPadding (e.g. AES/CBC/NoPadding). This does not
         // include ChaCha20-Poly1305, whose transformation is just ChaCha20-Poly1305, so the JDK keeps these suites
         // enabled if NoPadding is disabled.
-        if (delimited.contains("_cbc_") || delimited.contains("_gcm_")) {
-            aliases.add("nopadding");
-        }
-        return aliases.isEmpty() ? NO_PATTERNS : aliases.toArray(new String[0]);
+        return (delimited.contains("_cbc_") || delimited.contains("_gcm_")) && disabled.contains("nopadding");
     }
 
     private static String[] macAliases(String name) {
@@ -228,16 +254,15 @@ final class JdkDisabledAlgorithms {
         // Also used for the PRF / hash of AEAD cipher suites.
         switch (mac) {
             case "md5":
-                return new String[] { "hmacmd5" };
+                return MD5_ALIASES;
             case "sha":
-                // The JDK also uses SHA-256 as the PRF hash of these cipher suites.
-                return new String[] { "sha1", "sha-1", "hmacsha1", "sha256", "sha-256", "hmacsha256" };
+                return SHA_ALIASES;
             case "sha256":
-                return new String[] { "sha-256", "hmacsha256" };
+                return SHA256_ALIASES;
             case "sha384":
-                return new String[] { "sha-384", "hmacsha384" };
+                return SHA384_ALIASES;
             default:
-                return NO_PATTERNS;
+                return EmptyArrays.EMPTY_STRINGS;
         }
     }
 
