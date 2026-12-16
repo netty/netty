@@ -181,7 +181,8 @@ public class NioIoHandlerTest {
         CompletableFuture<Void> selected = new CompletableFuture<>();
         CompletableFuture<Void> ran = new CompletableFuture<>();
         try {
-            loop.execute(() -> {
+            // Start the fresh loop without a wakeup that could be coalesced with the earlier timer's wakeup.
+            loop.lazyExecute(() -> {
                 loop.schedule(() -> { }, 1, TimeUnit.MINUTES);
                 selector.onSelect = () -> {
                     selector.onSelect = null;
