@@ -50,6 +50,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.security.PrivateKey;
 import java.security.Security;
+import java.security.Signature;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -286,6 +287,33 @@ public class JdkDelegatingPrivateKeyMethodTest {
 
         ReferenceCountUtil.release(serverContext);
         ReferenceCountUtil.release(clientContext);
+    }
+
+    static Stream<Arguments> mlDsaAlgorithms() {
+        return Stream.of(
+                Arguments.of(CertificateBuilder.Algorithm.mlDsa44, OpenSslAsyncPrivateKeyMethod.SSL_SIGN_ML_DSA_44,
+                        "ML-DSA-44"),
+                Arguments.of(CertificateBuilder.Algorithm.mlDsa65, OpenSslAsyncPrivateKeyMethod.SSL_SIGN_ML_DSA_65,
+                        "ML-DSA-65"),
+                Arguments.of(CertificateBuilder.Algorithm.mlDsa87, OpenSslAsyncPrivateKeyMethod.SSL_SIGN_ML_DSA_87,
+                        "ML-DSA-87"));
+    }
+
+    @EnabledIf("io.netty.handler.ssl.PkiTestingTlsTest#isMlDsaAvailable")
+    @ParameterizedTest
+    @MethodSource("mlDsaAlgorithms")
+    void testMlDsaSignature(CertificateBuilder.Algorithm algorithm, int opensslAlgorithm, String jdkAlgorithm)
+            throws Exception {
+        X509Bundle bundle = generateCertificateForAlgorithm(algorithm);
+        JdkDelegatingPrivateKeyMethod method = new JdkDelegatingPrivateKeyMethod(bundle.getKeyPair().getPrivate());
+
+        byte[] input = "TLS 1.3, server CertificateVerify".getBytes(CharsetUtil.US_ASCII);
+        byte[] signature = method.sign(0, opensslAlgorithm, input);
+
+        Signature verifier = Signature.getInstance(jdkAlgorithm);
+        verifier.initVerify(bundle.getKeyPair().getPublic());
+        verifier.update(input);
+        assertTrue(verifier.verify(signature));
     }
 
     @Test
