@@ -112,6 +112,16 @@
 #  include <sys/auxv.h>
 #endif
 
+/* <sys/single_threaded.h> and __libc_single_threaded only exist from glibc 2.32. */
+#if defined(__has_include)
+#  if __has_include(<sys/single_threaded.h>)
+#    define NETTY_HAVE_SYS_SINGLE_THREADED 1
+#  endif
+#endif
+#ifdef NETTY_HAVE_SYS_SINGLE_THREADED
+#  include <sys/single_threaded.h>
+#endif
+
 #define NETTY_MUSL_COMPAT __attribute__((weak, visibility("default")))
 
 /*
@@ -413,6 +423,29 @@ NETTY_MUSL_COMPAT int _dl_find_object(void* address, struct dl_find_object* resu
 }
 
 #endif /* DLFO_STRUCT_HAS_EH_DBASE */
+
+/*
+ * __libc_single_threaded is glibc 2.32+. libstdc++ reads it (via __gnu_cxx::__is_single_threaded
+ * in <ext/atomicity.h>) to skip atomic instructions for reference counts and the like while the
+ * process has only one thread, and it picks that up whenever it is compiled against a glibc whose
+ * headers have <sys/single_threaded.h>. Linking libstdc++ statically (see the linux profiles in
+ * pom.xml) on such a host -- the UBI 9 x86_64 image -- therefore leaves an undefined reference to a
+ * variable musl does not have, and `ldd` reports "Error relocating ...
+ * __libc_single_threaded: symbol not found".
+ *
+ * 0 is the conservative value: it means "may be multi-threaded", so every caller takes the atomic
+ * path. That is always correct and only gives up an optimisation. A JVM is never single-threaded
+ * by the time it loads a JNI library anyway.
+ *
+ * Compiled in only when the header exists, i.e. on exactly the hosts whose libstdc++ references
+ * it: the CentOS 7 images have neither. Like the rest of this file it is weak and exported, so on
+ * glibc the definition in libc.so.6 interposes it and this one is never read.
+ */
+#ifdef NETTY_HAVE_SYS_SINGLE_THREADED
+
+NETTY_MUSL_COMPAT char __libc_single_threaded = 0;
+
+#endif /* NETTY_HAVE_SYS_SINGLE_THREADED */
 
 #endif /* __GLIBC__ */
 

@@ -73,13 +73,6 @@
           <groupId>${project.groupId}</groupId>
           <artifactId>netty5-codec-native-quic</artifactId>
           <version>${project.version}</version>
-          <classifier>osx-x86_64</classifier>
-          <scope>runtime</scope>
-        </dependency>
-        <dependency>
-          <groupId>${project.groupId}</groupId>
-          <artifactId>netty5-codec-native-quic</artifactId>
-          <version>${project.version}</version>
           <classifier>osx-aarch_64</classifier>
           <scope>runtime</scope>
         </dependency>

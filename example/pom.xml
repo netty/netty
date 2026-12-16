@@ -195,13 +195,6 @@
     </dependency>
     <dependency>
       <groupId>com.aayushatharva.brotli4j</groupId>
-      <artifactId>native-osx-x86_64</artifactId>
-      <version>${brotli4j.version}</version>
-      <scope>runtime</scope>
-      <optional>true</optional>
-    </dependency>
-    <dependency>
-      <groupId>com.aayushatharva.brotli4j</groupId>
       <artifactId>native-osx-aarch64</artifactId>
       <version>${brotli4j.version}</version>
       <scope>runtime</scope>
