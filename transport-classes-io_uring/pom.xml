@@ -87,13 +87,11 @@
               <goal>compile</goal>
             </goals>
             <configuration>
-              <compilerVersion>1.9</compilerVersion>
               <fork>true</fork>
               <source>${maven.compiler.source}</source>
               <target>${maven.compiler.target}</target>
               <release>${maven.compiler.release}</release>
               <debug>true</debug>
-              <optimize>true</optimize>
               <showDeprecation>true</showDeprecation>
               <showWarnings>true</showWarnings>
               <compilerArgument>-Xlint:-options</compilerArgument>
@@ -110,13 +108,11 @@
               <goal>compile</goal>
             </goals>
             <configuration>
-              <compilerVersion>1.8</compilerVersion>
               <fork>true</fork>
               <source>1.8</source>
               <target>1.8</target>
               <release>8</release>
               <debug>true</debug>
-              <optimize>true</optimize>
               <showDeprecation>true</showDeprecation>
               <showWarnings>true</showWarnings>
               <compilerArgument>-Xlint:-options</compilerArgument>
@@ -133,13 +129,11 @@
               <goal>testCompile</goal>
             </goals>
             <configuration>
-              <compilerVersion>1.8</compilerVersion>
               <fork>true</fork>
               <source>1.8</source>
               <target>1.8</target>
               <release>8</release>
               <debug>true</debug>
-              <optimize>true</optimize>
               <showDeprecation>true</showDeprecation>
               <showWarnings>true</showWarnings>
               <compilerArgument>-Xlint:-options</compilerArgument>

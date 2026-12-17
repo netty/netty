@@ -58,6 +58,11 @@
     -->
     <profile>
       <id>restricted-release-epoll</id>
+      <properties>
+        <!-- Do not upgrade to 3.2.x or later: the 'requireFilesContent' rule used by this profile was built against the
+             enforcer API class AbstractStandardEnforcerRule, which was removed in 3.2.0. -->
+        <enforcer.plugin.version>3.1.0</enforcer.plugin.version>
+      </properties>
       <build>
         <pluginManagement>
           <plugins>
@@ -244,6 +249,9 @@
         <!-- use aarch_64 as this is also what os.detected.arch will use on an aarch64 system -->
         <jni.classifier>${os.detected.name}-aarch_64</jni.classifier>
         <javaModuleNameClassifier>${os.detected.name}.aarch_64</javaModuleNameClassifier>
+        <!-- Do not upgrade to 3.2.x or later: the 'requireFilesContent' rule used by this profile was built against the
+             enforcer API class AbstractStandardEnforcerRule, which was removed in 3.2.0. -->
+        <enforcer.plugin.version>3.1.0</enforcer.plugin.version>
       </properties>
       <build>
         <pluginManagement>
@@ -417,6 +425,9 @@
         <!-- use riscv64 as this is also what os.detected.arch will use on an riscv64 system -->
         <jni.classifier>${os.detected.name}-riscv64</jni.classifier>
         <javaModuleNameClassifier>${os.detected.name}.riscv64</javaModuleNameClassifier>
+        <!-- Do not upgrade to 3.2.x or later: the 'requireFilesContent' rule used by this profile was built against the
+             enforcer API class AbstractStandardEnforcerRule, which was removed in 3.2.0. -->
+        <enforcer.plugin.version>3.1.0</enforcer.plugin.version>
       </properties>
       <build>
         <pluginManagement>
