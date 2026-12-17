@@ -3,7 +3,7 @@
 Authoring rules for tests (JUnit 5, AssertJ, mocking, avoiding sleeps) are in AGENTS.md under "Style and tests". Check the diff against them in addition to the items below.
 
 ## Tests
-- Test assertions must use the methods from `org.junit.jupiter.api.Assertions` first, and `org.assertj.core.api.Assertions` second for more advanced assertions
+- Test assertions must use the methods from `org.junit.jupiter.api.Assertions` or `org.assertj.core.api.Assertions`; they are interchangeable, so do not flag one in favour of the other
 - The various `assert*` methods must be imported as static imports
 - Tests must always ensure that any buffers (and other resources) they allocate are released:
   - Writing a buffer to a channel implies its release when the write-future completes
