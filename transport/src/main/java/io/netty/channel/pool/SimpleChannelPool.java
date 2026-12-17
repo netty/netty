@@ -49,6 +49,7 @@ public class SimpleChannelPool implements ChannelPool {
     private final Bootstrap bootstrap;
     private final boolean releaseHealthCheck;
     private final boolean lastRecentUsed;
+    private volatile boolean closed;
 
     /**
      * Creates a new instance using the {@link ChannelHealthChecker#ACTIVE}.
@@ -168,6 +169,10 @@ public class SimpleChannelPool implements ChannelPool {
      * @return future for acquiring a channel.
      */
     private Future<Channel> acquireHealthyFromPoolOrNew(final Promise<Channel> promise) {
+        if (closed) {
+            promise.tryFailure(newPoolClosedException());
+            return promise;
+        }
         try {
             final Channel ch = pollChannel();
             if (ch == null) {
@@ -204,6 +209,10 @@ public class SimpleChannelPool implements ChannelPool {
         try {
             if (future.isSuccess()) {
                 channel = future.channel();
+                if (closed) {
+                    closeAndFail(channel, newPoolClosedException(), promise);
+                    return;
+                }
                 handler.channelAcquired(channel);
                 if (!promise.trySuccess(channel)) {
                     // Promise was completed in the meantime (like cancelled), just release the channel again
@@ -234,6 +243,10 @@ public class SimpleChannelPool implements ChannelPool {
     private void notifyHealthCheck(Future<Boolean> future, Channel channel, Promise<Channel> promise) {
         try {
             assert channel.eventLoop().inEventLoop();
+            if (closed) {
+                closeAndFail(channel, newPoolClosedException(), promise);
+                return;
+            }
             if (future.isSuccess() && future.getNow()) {
                 channel.attr(POOL_KEY).set(this);
                 handler.channelAcquired(channel);
@@ -339,8 +352,19 @@ public class SimpleChannelPool implements ChannelPool {
     }
 
     private void releaseAndOffer(Channel channel, Promise<Void> promise) throws Exception {
+        if (closed) {
+            handler.channelReleased(channel);
+            closeAndFail(channel, newPoolClosedException(), promise);
+            return;
+        }
         if (offerChannel(channel)) {
             handler.channelReleased(channel);
+            if (closed) {
+                // close() ran between the check above and the offer and may have missed this Channel.
+                closePooledChannels();
+                promise.setFailure(newPoolClosedException());
+                return;
+            }
             promise.setSuccess(null);
         } else {
             closeAndFail(channel, new ChannelPoolFullException(), promise);
@@ -385,8 +409,28 @@ public class SimpleChannelPool implements ChannelPool {
         return deque.offer(channel);
     }
 
+    private void closePooledChannels() {
+        for (;;) {
+            Channel channel = pollChannel();
+            if (channel == null) {
+                break;
+            }
+            // Called from the EventLoop, so do not wait for the close to complete.
+            channel.close();
+        }
+    }
+
+    private static IllegalStateException newPoolClosedException() {
+        return new IllegalStateException("SimpleChannelPool was closed");
+    }
+
+    /**
+     * Closes all pooled {@link Channel}s. After this, {@link #acquire()} fails and a {@link Channel} that is released
+     * is closed instead of being offered back to the pool.
+     */
     @Override
     public void close() {
+        closed = true;
         for (;;) {
             Channel channel = pollChannel();
             if (channel == null) {
