@@ -94,6 +94,9 @@ public final class OpenSslCredentialBuilder {
      * credential.trustAnchorId(encoded);
      * </pre>
      *
+     * <p>This is mutually exclusive with {@link #certificateProperties(byte[])}: {@link #build()} fails if both are
+     * set. To combine a trust anchor ID with other certificate properties, include it in the properties instead.
+     *
      * @param trustAnchorId the trust anchor identifier as ASN.1 DER encoded bytes
      * @return this builder for chaining
      */
@@ -116,7 +119,8 @@ public final class OpenSslCredentialBuilder {
      * eligible for every peer. As with any credential, the certificate chain must be the path up to, but not
      * including, the trust anchor.
      *
-     * <p>If the properties already carry a trust anchor ID, {@link #trustAnchorId(byte[])} must not also be set.
+     * <p>This is mutually exclusive with {@link #trustAnchorId(byte[])}: {@link #build()} fails if both are set.
+     * Put the trust anchor ID in the properties instead.
      *
      * @param certificateProperties the encoded {@code CertificatePropertyList}
      * @return this builder for chaining

@@ -33,6 +33,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @ExtendWith(LeakPresenceExtension.class)
 public class OpenSslCredentialBuilderTest {
 
+    // A CertificatePropertyList holding a single trust_anchor_id property for the relative OID 32473.1
+    private static final byte[] CERTIFICATE_PROPERTIES = {
+            0x00, 0x08, 0x00, 0x00, 0x00, 0x04, (byte) 0x81, (byte) 0xFD, 0x59, 0x01
+    };
+
     private static X509Bundle cert;
 
     @BeforeAll
@@ -61,11 +66,6 @@ public class OpenSslCredentialBuilderTest {
         assertNotNull(credential);
         credential.release();
     }
-
-    // A CertificatePropertyList holding a single trust_anchor_id property for the relative OID 32473.1
-    private static final byte[] CERTIFICATE_PROPERTIES = {
-            0x00, 0x08, 0x00, 0x00, 0x00, 0x04, (byte) 0x81, (byte) 0xFD, 0x59, 0x01
-    };
 
     @Test
     public void testBuildWithCertificateProperties() throws Exception {
