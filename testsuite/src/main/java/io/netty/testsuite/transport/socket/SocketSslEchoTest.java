@@ -420,6 +420,10 @@ public class SocketSslEchoTest extends AbstractSocketTest {
     }
 
     void logStats(String message) {
+        logStats(message, serverRecvCounter.get());
+    }
+
+    private void logStats(String message, int serverReceived) {
         logger.debug(
                 "{}:\n" +
                 "\tclient { sent: {}, rcvd: {}, nego: {}, cipher: {} },\n" +
@@ -427,7 +431,7 @@ public class SocketSslEchoTest extends AbstractSocketTest {
                 message,
                 clientSendCounter, clientRecvCounter, clientNegoCounter,
                 clientSslHandler.engine().getSession().getCipherSuite(),
-                serverRecvCounter, serverNegoCounter,
+                serverReceived, serverNegoCounter,
                 serverSslHandler.engine().getSession().getCipherSuite());
     }
 
@@ -550,8 +554,9 @@ public class SocketSslEchoTest extends AbstractSocketTest {
             ctx.writeAndFlush(buf);
 
             // Perform server-initiated renegotiation if necessary.
+            int received = lastIdx + actual.length;
             if (renegotiation.type == RenegotiationType.SERVER_INITIATED &&
-                lastIdx + actual.length > data.length / 2 && renegoFuture == null) {
+                received > data.length / 2 && renegoFuture == null) {
 
                 SslHandler sslHandler = ctx.pipeline().get(SslHandler.class);
 
@@ -559,12 +564,13 @@ public class SocketSslEchoTest extends AbstractSocketTest {
                 assertTrue(hf.isDone());
 
                 sslHandler.engine().setEnabledCipherSuites(new String[] { renegotiation.cipherSuite });
-                logStats("SERVER RENEGOTIATES");
+                logStats("SERVER RENEGOTIATES", received);
                 renegoFuture = sslHandler.renegotiate();
                 assertNotSame(renegoFuture, hf);
                 assertSame(renegoFuture, sslHandler.handshakeFuture());
                 assertFalse(renegoFuture.isDone());
             }
+            // Publish renegoFuture before updating the counter, as either peer can release the latch.
             recordRead(actual.length);
         }
     }
