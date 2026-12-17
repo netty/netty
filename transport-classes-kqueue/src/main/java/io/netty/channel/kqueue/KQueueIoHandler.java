@@ -181,7 +181,7 @@ public final class KQueueIoHandler implements IoHandler {
             // Check again after publishing SELECTING. A task submitted before that is seen here and one submitted
             // later will trigger the user event. Without this the task might be pended until kqueueWait was timed
             // out. It might be pended until idle timeout if IdleStateHandler existed in pipeline.
-            if (!context.canBlock() || wakeupState == WAKEUP_REQUESTED) {
+            if (!context.canBlockUntilNextDeadline() || wakeupState == WAKEUP_REQUESTED) {
                 return kqueueWaitNow();
             }
 
