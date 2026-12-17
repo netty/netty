@@ -267,9 +267,11 @@
               <name>%bundle.symbolicName%.link</name>
               <value>%url%</value>
               <separator>${line.separator}</separator>
-              <dependencySet>
-                <scope>test</scope>
-              </dependencySet>
+              <artifactSet>
+                <dependencySet>
+                  <scope>test</scope>
+                </dependencySet>
+              </artifactSet>
             </configuration>
           </execution>
         </executions>

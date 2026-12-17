@@ -13,9 +13,11 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-package io.netty.util.concurrent;
+package io.netty.util;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -25,12 +27,22 @@ import java.util.Properties;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class SystemTickerNativeImageConfigurationTest {
+class NettyCommonNativeImageConfigurationTest {
 
     @Test
     void systemTickerIsInitializedAtRuntime() throws IOException {
+        assertInitializedAtRuntime("io.netty.util.concurrent.SystemTicker");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "io.netty.util.internal.PlatformDependent", "io.netty.util.internal.PlatformDependent0" })
+    void platformDependentClassesAreInitializedAtRuntime(String className) throws IOException {
+        assertInitializedAtRuntime(className);
+    }
+
+    private static void assertInitializedAtRuntime(String className) throws IOException {
         Properties properties = new Properties();
-        try (InputStream input = getClass().getClassLoader().getResourceAsStream(
+        try (InputStream input = NettyCommonNativeImageConfigurationTest.class.getClassLoader().getResourceAsStream(
                 "META-INF/native-image/io.netty/netty-common/native-image.properties")) {
             assertNotNull(input);
             properties.load(input);
@@ -41,6 +53,6 @@ class SystemTickerNativeImageConfigurationTest {
         assertTrue(Arrays.stream(args.split("\\s+"))
                 .filter(argument -> argument.startsWith("--initialize-at-run-time="))
                 .anyMatch(argument -> Arrays.asList(argument.substring("--initialize-at-run-time=".length())
-                        .split(",")).contains(SystemTicker.class.getName())));
+                        .split(",")).contains(className)), className);
     }
 }

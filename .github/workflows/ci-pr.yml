@@ -51,9 +51,15 @@ jobs:
 
       - name: Detect affected modules
         id: detect
+        env:
+          # Set to 1 when the run was (re-)started with "Enable debug logging", which maintainers can use to
+          # force a full build of a PR.
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
         run: |
           modules=ALL
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$RUNNER_DEBUG_ENABLED" = "1" ]; then
+            echo "Debug logging is enabled, forcing a full build"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
             modules=$(./.github/scripts/detect_affected_modules.sh HEAD^1) || {
               echo "::warning::Could not detect the affected modules, falling back to a full build"
               modules=ALL
@@ -129,6 +135,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           toolchain: '1.100.0'
+          # boring-sys (built by quiche) needs rustfmt to find the name of the anonymous ERR_LIB enum in the bindgen
+          # output on Windows, otherwise it fails with "unresolved import `_bindgen_ty_1`".
+          components: rustfmt
 
       # Pinned to v3.0.0
       - name: Add msbuild to PATH
@@ -429,8 +438,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - setup: macos-x86_64-java11-boringssl
-            os: macos-15-intel
           - setup: macos-aarch64-java11-boringssl
             os: macos-15
 

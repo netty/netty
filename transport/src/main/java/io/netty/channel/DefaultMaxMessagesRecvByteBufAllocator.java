@@ -28,19 +28,21 @@ import io.netty.util.UncheckedBooleanSupplier;
 public abstract class DefaultMaxMessagesRecvByteBufAllocator implements MaxMessagesRecvByteBufAllocator {
     private final boolean ignoreBytesRead;
     private volatile int maxMessagesPerRead;
+    private volatile boolean maxMessagesPerReadSet;
     private volatile boolean respectMaybeMoreData = true;
 
     public DefaultMaxMessagesRecvByteBufAllocator() {
-        this(1);
+        this(1, false);
     }
 
     public DefaultMaxMessagesRecvByteBufAllocator(int maxMessagesPerRead) {
         this(maxMessagesPerRead, false);
+        maxMessagesPerReadSet = true;
     }
 
     DefaultMaxMessagesRecvByteBufAllocator(int maxMessagesPerRead, boolean ignoreBytesRead) {
         this.ignoreBytesRead = ignoreBytesRead;
-        maxMessagesPerRead(maxMessagesPerRead);
+        this.maxMessagesPerRead = checkPositive(maxMessagesPerRead, "maxMessagesPerRead");
     }
 
     @Override
@@ -52,7 +54,16 @@ public abstract class DefaultMaxMessagesRecvByteBufAllocator implements MaxMessa
     public MaxMessagesRecvByteBufAllocator maxMessagesPerRead(int maxMessagesPerRead) {
         checkPositive(maxMessagesPerRead, "maxMessagesPerRead");
         this.maxMessagesPerRead = maxMessagesPerRead;
+        maxMessagesPerReadSet = true;
         return this;
+    }
+
+    /**
+     * Returns {@code true} if {@link #maxMessagesPerRead()} was set through the constructor or
+     * {@link #maxMessagesPerRead(int)}, {@code false} if it still holds the placeholder default.
+     */
+    boolean isMaxMessagesPerReadSet() {
+        return maxMessagesPerReadSet;
     }
 
     /**
