@@ -430,7 +430,7 @@ public class EpollIoHandler implements IoHandler {
                     }
                     nextWakeupNanos.set(curDeadlineNanos);
                     try {
-                        if (context.canBlock()) {
+                        if (context.canBlockUntilNextDeadline()) {
                             if (curDeadlineNanos == prevDeadlineNanos) {
                                 // No timer activity needed
                                 strategy = epollWaitNoTimerChange();

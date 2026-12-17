@@ -47,6 +47,7 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop {
     private final long maxTaskProcessingQuantumNs;
     private volatile int ioRatio = DEFAULT_IO_RATIO;
     private long activeIoTimeNanos = -1;
+    private volatile long nextWakeupNanos = -1;
     private final IoHandlerContext context = new IoHandlerContext() {
         @Override
         public boolean canBlock() {
@@ -56,6 +57,17 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop {
             // is about to block. So we also need to report that we can not block if the loop can be suspended now,
             // otherwise the request might be missed until something else wakes up the event loop.
             return !hasTasks() && !hasScheduledTasks() && !canSuspend();
+        }
+
+        @Override
+        public boolean canBlockUntilNextDeadline() {
+            assert inEventLoop();
+            // Publish the deadline first and only then look at the queue. A task that was queued lazily before
+            // the deadline became visible to the submitter is seen by canBlock(), a task queued afterwards is
+            // either not due before the deadline or the submitter sees the deadline in
+            // afterScheduledTaskSubmitted(...) and wakes us up. -1 (no scheduled task) always requests a wakeup.
+            nextWakeupNanos = nextScheduledTaskDeadlineNanos();
+            return canBlock();
         }
 
         @Override
@@ -340,6 +352,18 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop {
         }
         numRegistrations.incrementAndGet();
         promise.setSuccess(new IoRegistrationWrapper(registration));
+    }
+
+    @Override
+    protected boolean beforeScheduledTaskSubmitted(long deadlineNanos) {
+        long wakeupNanos = nextWakeupNanos;
+        return wakeupNanos == -1 || deadlineNanos < wakeupNanos;
+    }
+
+    @Override
+    protected boolean afterScheduledTaskSubmitted(long deadlineNanos) {
+        // The IoHandler may have started a new wait while the task was being queued.
+        return beforeScheduledTaskSubmitted(deadlineNanos);
     }
 
     @Override
