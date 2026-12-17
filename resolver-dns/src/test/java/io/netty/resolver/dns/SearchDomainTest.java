@@ -20,13 +20,18 @@ import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioDatagramChannel;
 import io.netty.handler.codec.dns.DnsResponseCode;
+import io.netty.util.CharsetUtil;
 import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -415,5 +420,35 @@ public class SearchDomainTest {
         // "unknown.hostname..".
         assertThat(cause).isInstanceOf(UnknownHostException.class).hasCauseInstanceOf(DnsErrorCauseException.class);
         assertThat(((DnsErrorCauseException) cause.getCause()).getCode()).isEqualTo(DnsResponseCode.NXDOMAIN);
+    }
+
+    @Test
+    public void testBareNameEqualToResolverDomainUsesDefaultServers(@TempDir Path tempDir) throws Exception {
+        // The default servers know test.corp.com; the resolver for "test" knows nothing.
+        TestDnsServer.MapRecordStoreA store =
+                new TestDnsServer.MapRecordStoreA(Collections.singleton("test.corp.com"));
+        dnsServer = new TestDnsServer(store);
+        dnsServer.start();
+        TestDnsServer testDomainServer =
+                new TestDnsServer(new TestDnsServer.MapRecordStoreA(Collections.<String>emptySet()));
+        testDomainServer.start();
+        try {
+            File resolvConf = tempDir.resolve("resolv.conf").toFile();
+            Files.write(resolvConf.toPath(), ("port " + dnsServer.localAddress().getPort() + '\n' +
+                    "nameserver 127.0.0.1\n").getBytes(CharsetUtil.US_ASCII));
+            // Like /etc/resolver/test: the file name is the resolver domain.
+            File testResolver = tempDir.resolve("test").toFile();
+            Files.write(testResolver.toPath(), ("port " + testDomainServer.localAddress().getPort() + '\n' +
+                    "nameserver 127.0.0.1\n").getBytes(CharsetUtil.US_ASCII));
+            resolver = newResolver()
+                    .nameServerProvider(new UnixResolverDnsServerAddressStreamProvider(resolvConf, testResolver))
+                    .searchDomains(Collections.singletonList("corp.com"))
+                    .build();
+
+            // "test" is expanded to test.corp.com, which the search domain query sends to the default servers.
+            assertEquals(store.getAddress("test.corp.com"), assertResolve(resolver, "test"));
+        } finally {
+            testDomainServer.stop();
+        }
     }
 }
