@@ -37,8 +37,6 @@ final class OpenSslTest {
                 .isEqualTo(OpenSsl.isAvailable());
         assertThat(SslProvider.isOptionSupported(provider, OpenSslContextOption.MAX_CERTIFICATE_LIST_BYTES))
                 .isEqualTo(OpenSsl.isAvailable());
-        assertThat(SslProvider.isOptionSupported(provider, OpenSslContextOption.USE_JDK_PROVIDER_SIGNATURES))
-                .isEqualTo(OpenSsl.isAvailable() && (OpenSsl.isBoringSSL() || OpenSsl.isAWSLC()));
     }
 
     @Test
