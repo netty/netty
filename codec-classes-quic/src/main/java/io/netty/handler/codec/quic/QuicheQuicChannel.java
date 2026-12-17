@@ -1707,7 +1707,13 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                 promise.setFailure(Quiche.convertToException(Quiche.QUICHE_ERR_STREAM_LIMIT));
                 return;
             }
-            long streamId = idGenerator.nextStreamId(type == QuicStreamType.BIDIRECTIONAL);
+            final long streamId;
+            try {
+                streamId = idGenerator.nextStreamId(type == QuicStreamType.BIDIRECTIONAL);
+            } catch (IllegalStateException e) {
+                promise.setFailure(e);
+                return;
+            }
 
             try {
                 int res = streamSend0(connection, streamId, Unpooled.EMPTY_BUFFER, false);

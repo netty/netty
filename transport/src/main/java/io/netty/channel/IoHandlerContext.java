@@ -33,6 +33,29 @@ public interface IoHandlerContext {
     boolean canBlock();
 
     /**
+     * Like {@link #canBlock()}, but additionally announces that the {@link IoHandler} is about to block until the
+     * next scheduled task is due. If it returns {@code true}, scheduled tasks submitted from other threads that are
+     * due at or after that point in time will <strong>not</strong> {@linkplain IoHandler#wakeup() wake up} the
+     * {@link IoHandler}, as it will pick them up once it returns. Scheduled tasks that are due earlier still do.
+     * <p>
+     * An {@link IoHandler} that calls this method must:
+     * <ul>
+     *   <li>call it <strong>after</strong> it made {@link IoHandler#wakeup()} effective (for example after it
+     *   published that it is about to block), and use it in place of the last {@link #canBlock()} check before
+     *   blocking</li>
+     *   <li>not block for longer than {@link #delayNanos(long)} / {@link #deadlineNanos()} report when
+     *   {@code true} is returned</li>
+     * </ul>
+     * The default implementation does not announce anything, so every scheduled task submitted from another
+     * thread wakes up the {@link IoHandler}.
+     *
+     * @return {@code true} if allowed, {@code false} otherwise.
+     */
+    default boolean canBlockUntilNextDeadline() {
+        return canBlock();
+    }
+
+    /**
      * Returns the amount of time left until the scheduled task with the closest deadline should run.
      *
      * @param currentTimeNanos  the current nanos.

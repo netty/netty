@@ -16,9 +16,6 @@
 name: Build project on RiscV 64
 
 on:
-  push:
-    branches: [ "4.2"]
-
   schedule:
     - cron: '30 1 * * *'  # At 01:30 every day.
 
@@ -31,8 +28,6 @@ env:
 permissions:
   contents: read
 
-# Cancel running jobs when a new push happens to the same branch as otherwise it will
-# tie up too many resources without providing much value.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
