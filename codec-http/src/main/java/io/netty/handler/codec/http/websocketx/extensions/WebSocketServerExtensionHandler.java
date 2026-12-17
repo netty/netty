@@ -140,6 +140,20 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
             throw new IllegalStateException("maxPipelineDepth exceeded: " + maxPipelineDepth);
         }
 
+        List<WebSocketServerExtension> validExtensionsList;
+        try {
+            validExtensionsList = negotiateExtensions(request);
+        } catch (Throwable cause) {
+            // The request was not passed on, so nobody else will release it.
+            ReferenceCountUtil.release(request);
+            throw cause;
+        }
+        validExtensions.offer(validExtensionsList);
+
+        super.channelRead(ctx, request);
+    }
+
+    private List<WebSocketServerExtension> negotiateExtensions(HttpRequest request) {
         List<WebSocketServerExtension> validExtensionsList = null;
 
         if (WebSocketExtensionUtil.isWebsocketUpgrade(request.headers())) {
@@ -175,9 +189,7 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
         if (validExtensionsList == null) {
             validExtensionsList = Collections.emptyList();
         }
-        validExtensions.offer(validExtensionsList);
-
-        super.channelRead(ctx, request);
+        return validExtensionsList;
     }
 
     @Override

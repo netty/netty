@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.http.websocketx.extensions;
 
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -378,5 +379,22 @@ public class WebSocketServerExtensionHandlerTest {
         assertFalse(ch.isActive());
 
         ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void testRequestReleasedWhenHandshakerThrows() {
+        when(mainHandshakerMock.handshakeExtension(webSocketExtensionDataMatcher("main")))
+            .thenThrow(new IllegalArgumentException("invalid extension parameter"));
+
+        EmbeddedChannel ch = new EmbeddedChannel(new WebSocketServerExtensionHandler(mainHandshakerMock));
+
+        FullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/chat",
+                Unpooled.copiedBuffer(new byte[16]));
+        addUpgradeHeaders(req, "main");
+
+        assertThrows(IllegalArgumentException.class, () -> ch.writeInbound(req));
+        assertEquals(0, req.refCnt());
+
+        assertFalse(ch.finishAndReleaseAll());
     }
 }

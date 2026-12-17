@@ -198,4 +198,36 @@ public class WebSocketServerCompressionHandlerTest {
         assertNotNull(ch.pipeline().get(PerMessageDeflateEncoder.class));
     }
 
+    @Test
+    public void testInvalidClientWindowSizeValueDeclinesExtension() {
+        EmbeddedChannel ch = new EmbeddedChannel(new WebSocketServerCompressionHandler(0));
+
+        HttpRequest req = newUpgradeRequest(PERMESSAGE_DEFLATE_EXTENSION + "; " + CLIENT_MAX_WINDOW + "=abc");
+        ch.writeInbound(req);
+
+        HttpResponse res = newUpgradeResponse(null);
+        ch.writeOutbound(res);
+
+        HttpResponse res2 = ch.readOutbound();
+        assertFalse(res2.headers().contains(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS));
+        assertNull(ch.pipeline().get(PerMessageDeflateDecoder.class));
+        assertNull(ch.pipeline().get(PerMessageDeflateEncoder.class));
+    }
+
+    @Test
+    public void testInvalidServerWindowSizeValueDeclinesExtension() {
+        EmbeddedChannel ch = new EmbeddedChannel(new WebSocketServerExtensionHandler(
+                new PerMessageDeflateServerExtensionHandshaker(6, true, 15, false, false, 0)));
+
+        HttpRequest req = newUpgradeRequest(PERMESSAGE_DEFLATE_EXTENSION + "; " + SERVER_MAX_WINDOW);
+        ch.writeInbound(req);
+
+        HttpResponse res = newUpgradeResponse(null);
+        ch.writeOutbound(res);
+
+        HttpResponse res2 = ch.readOutbound();
+        assertFalse(res2.headers().contains(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS));
+        assertNull(ch.pipeline().get(PerMessageDeflateDecoder.class));
+        assertNull(ch.pipeline().get(PerMessageDeflateEncoder.class));
+    }
 }

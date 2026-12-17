@@ -315,8 +315,7 @@ public final class PerMessageDeflateServerExtensionHandshaker implements WebSock
                 // RFC 7692: client_max_window_bits may have a value or no value
                 String value = parameter.getValue();
                 if (value != null) {
-                    // Let NumberFormatException bubble up if value is invalid
-                    clientWindowSize = Integer.parseInt(value);
+                    clientWindowSize = parseWindowSize(value);
                     if (clientWindowSize > MAX_WINDOW_SIZE || clientWindowSize < MIN_WINDOW_SIZE) {
                         deflateEnabled = false;
                     }
@@ -327,7 +326,7 @@ public final class PerMessageDeflateServerExtensionHandshaker implements WebSock
             } else if (SERVER_MAX_WINDOW.equalsIgnoreCase(parameter.getKey())) {
                 // use provided windowSize if it is allowed
                 if (allowServerWindowSize) {
-                    int clientOfferedServerWindowSize = Integer.parseInt(parameter.getValue());
+                    int clientOfferedServerWindowSize = parseWindowSize(parameter.getValue());
                     if (clientOfferedServerWindowSize > MAX_WINDOW_SIZE
                             || clientOfferedServerWindowSize < MIN_WINDOW_SIZE) {
                         deflateEnabled = false;
@@ -361,6 +360,22 @@ public final class PerMessageDeflateServerExtensionHandshaker implements WebSock
                     extensionFilterProvider, maxAllocation);
         } else {
             return null;
+        }
+    }
+
+    /**
+     * Returns the parsed window size, or {@code -1} if the value is missing or not a number. RFC 7692 section 5.1
+     * requires the server to decline an offer with an invalid parameter value, and {@code -1} is outside the allowed
+     * range so the caller declines the offer.
+     */
+    private static int parseWindowSize(String value) {
+        if (value == null) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            return -1;
         }
     }
 
