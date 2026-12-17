@@ -507,6 +507,10 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
             }
 
             if (!isTrailers) {
+                if (isInformational && endOfStream) {
+                    throw streamError(streamId, PROTOCOL_ERROR,
+                            "Stream %d received informational headers with EOS set", streamId);
+                }
                 if (validateRequiredPseudoHeaders && !isInformational) {
                     // Reject initial request/response HEADERS that omit a mandatory pseudo-header (RFC 9113, 8.3).
                     validateRequiredPseudoHeaders(connection.isServer(), stream.id(), headers);
