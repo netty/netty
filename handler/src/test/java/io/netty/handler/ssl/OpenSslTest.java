@@ -18,6 +18,8 @@ package io.netty.handler.ssl;
 import io.netty.internal.tcnative.SSL;
 import io.netty.internal.tcnative.SSLContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,6 +29,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 final class OpenSslTest {
+
+    @ParameterizedTest
+    @EnumSource(value = SslProvider.class, names = { "OPENSSL", "OPENSSL_REFCNT" })
+    void implementedOptionsAreAdvertised(SslProvider provider) {
+        assertThat(SslProvider.isOptionSupported(provider, OpenSslContextOption.GROUPS))
+                .isEqualTo(OpenSsl.isAvailable());
+        assertThat(SslProvider.isOptionSupported(provider, OpenSslContextOption.MAX_CERTIFICATE_LIST_BYTES))
+                .isEqualTo(OpenSsl.isAvailable());
+    }
 
     @Test
     void ocspSupportMatchesNativeLibrary() throws Exception {
