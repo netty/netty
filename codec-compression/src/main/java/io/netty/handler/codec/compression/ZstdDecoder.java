@@ -15,8 +15,10 @@
  */
 package io.netty.handler.codec.compression;
 
+import com.github.luben.zstd.BufferPool;
 import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import io.netty.util.internal.ObjectUtil;
@@ -24,6 +26,8 @@ import io.netty.util.internal.ObjectUtil;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -60,6 +64,7 @@ public final class ZstdDecoder extends ByteToMessageDecoder {
     private final int maxWindowLog;
     private final MutableByteBufInputStream inputStream = new MutableByteBufInputStream();
     private ZstdInputStreamNoFinalizer zstdIs;
+    private ZstdBufferPool zstdBufferPool;
 
     private boolean needsRead;
     private State currentState = State.DECOMPRESS_DATA;
@@ -196,7 +201,8 @@ public final class ZstdDecoder extends ByteToMessageDecoder {
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
         super.handlerAdded(ctx);
-        zstdIs = new ZstdInputStreamNoFinalizer(inputStream);
+        zstdBufferPool = new ZstdBufferPool(ctx.alloc());
+        zstdIs = new ZstdInputStreamNoFinalizer(inputStream, zstdBufferPool);
         zstdIs.setContinuous(true);
         // Bound the decompression window to mitigate memory amplification from frames that
         // declare an oversized Window_Size.
@@ -207,6 +213,7 @@ public final class ZstdDecoder extends ByteToMessageDecoder {
     protected void handlerRemoved0(ChannelHandlerContext ctx) throws Exception {
         try {
             closeSilently(zstdIs);
+            closeSilently(zstdBufferPool);
         } finally {
             super.handlerRemoved0(ctx);
         }
@@ -218,6 +225,36 @@ public final class ZstdDecoder extends ByteToMessageDecoder {
                 closeable.close();
             } catch (IOException ignore) {
                 // ignore
+            }
+        }
+    }
+
+    private static final class ZstdBufferPool implements BufferPool, Closeable {
+        final ByteBufAllocator alloc;
+        final List<ByteBuf> allocated;
+
+        ZstdBufferPool(ByteBufAllocator alloc) {
+            this.alloc = alloc;
+            // the zstd normally does a single allocation
+            this.allocated = new ArrayList<>(1);
+        }
+
+        @Override
+        public void release(ByteBuffer buffer) {
+            // pass, since we release all of the buffers later
+        }
+
+        @Override
+        public ByteBuffer get(int capacity) {
+            ByteBuf byteBuf = alloc.heapBuffer(capacity);
+            allocated.add(byteBuf);
+            return byteBuf.nioBuffer(0, byteBuf.capacity());
+        }
+
+        @Override
+        public void close() {
+            for (ByteBuf byteBuf : allocated) {
+                byteBuf.release();
             }
         }
     }
