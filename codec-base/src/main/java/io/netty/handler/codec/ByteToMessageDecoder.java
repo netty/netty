@@ -285,52 +285,69 @@ public abstract class ByteToMessageDecoder extends ChannelInboundHandlerAdapter 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object input) throws Exception {
         if (decodeState == STATE_INIT) {
-            do {
-                if (input instanceof ByteBuf) {
-                    selfFiredChannelRead = true;
-                    CodecOutputList out = CodecOutputList.newInstance();
-                    try {
-                        first = cumulation == null;
-                        cumulation = cumulator.cumulate(ctx.alloc(),
-                                first ? EMPTY_BUFFER : cumulation, (ByteBuf) input);
-                        callDecode(ctx, cumulation, out);
-                    } catch (DecoderException e) {
-                        throw e;
-                    } catch (Exception e) {
-                        throw new DecoderException(e);
-                    } finally {
+            boolean success = false;
+            try {
+                do {
+                    if (input instanceof ByteBuf) {
+                        selfFiredChannelRead = true;
+                        CodecOutputList out = CodecOutputList.newInstance();
                         try {
-                            if (cumulation != null && !cumulation.isReadable()) {
-                                numReads = 0;
-                                try {
-                                    cumulation.release();
-                                } catch (IllegalReferenceCountException e) {
-                                    //noinspection ThrowFromFinallyBlock
-                                    throw new IllegalReferenceCountException(
-                                            getClass().getSimpleName() +
-                                                    "#decode() might have released its input buffer, " +
-                                                    "or passed it down the pipeline without a retain() call, " +
-                                                    "which is not allowed.", e);
-                                }
-                                cumulation = null;
-                            } else if (++numReads >= discardAfterReads) {
-                                // We did enough reads already try to discard some bytes, so we not risk to see a OOME.
-                                // See https://github.com/netty/netty/issues/4275
-                                numReads = 0;
-                                discardSomeReadBytes();
-                            }
-
-                            int size = out.size();
-                            firedChannelRead |= out.insertSinceRecycled();
-                            fireChannelRead(ctx, out, size);
+                            first = cumulation == null;
+                            cumulation = cumulator.cumulate(ctx.alloc(),
+                                    first ? EMPTY_BUFFER : cumulation, (ByteBuf) input);
+                            callDecode(ctx, cumulation, out);
+                        } catch (DecoderException e) {
+                            throw e;
+                        } catch (Exception e) {
+                            throw new DecoderException(e);
                         } finally {
-                            out.recycle();
+                            try {
+                                if (cumulation != null && !cumulation.isReadable()) {
+                                    numReads = 0;
+                                    try {
+                                        cumulation.release();
+                                    } catch (IllegalReferenceCountException e) {
+                                        //noinspection ThrowFromFinallyBlock
+                                        throw new IllegalReferenceCountException(
+                                                getClass().getSimpleName() +
+                                                        "#decode() might have released its input buffer, " +
+                                                        "or passed it down the pipeline without a retain() call, " +
+                                                        "which is not allowed.", e);
+                                    }
+                                    cumulation = null;
+                                } else if (++numReads >= discardAfterReads) {
+                                    // We did enough reads already try to discard some bytes, so we not risk to
+                                    // see a OOME.
+                                    // See https://github.com/netty/netty/issues/4275
+                                    numReads = 0;
+                                    discardSomeReadBytes();
+                                }
+
+                                int size = out.size();
+                                firedChannelRead |= out.insertSinceRecycled();
+                                fireChannelRead(ctx, out, size);
+                            } finally {
+                                out.recycle();
+                            }
                         }
+                    } else {
+                        ctx.fireChannelRead(input);
                     }
-                } else {
-                    ctx.fireChannelRead(input);
+                } while (inputMessages != null && (input = inputMessages.poll()) != null);
+                if (decodeState != STATE_INIT) {
+                    // Messages that were received while we were decoding are handled by the loop above. Resetting
+                    // the state is the job of decodeRemovalReentryProtection(...), which is only called when
+                    // decode(...) was. That is not the case if the last queued message was not a ByteBuf or was an
+                    // empty ByteBuf, so we need to reset it here as nothing else will. Otherwise, all later messages
+                    // would be queued forever.
+                    resetDecodeState(ctx);
                 }
-            } while (inputMessages != null && (input = inputMessages.poll()) != null);
+                success = true;
+            } finally {
+                if (!success) {
+                    handleQueuedMessagesAfterFailure(ctx);
+                }
+            }
         } else {
             // Reentrant call. Bail out here and let original call process our message.
             if (inputMessages == null) {
@@ -553,6 +570,54 @@ public abstract class ByteToMessageDecoder extends ChannelInboundHandlerAdapter 
                     handlerRemoved(ctx);
                 }
             }
+        }
+    }
+
+    /**
+     * Called if {@link #channelRead(ChannelHandlerContext, Object)} failed. The messages that were received while we
+     * were decoding are still queued, and nobody would handle them or reset the state otherwise, so all later messages
+     * would be queued forever. Handle them in the order they were received. A failure to handle one of them is
+     * reported via {@link #exceptionCaught(ChannelHandlerContext, Throwable)}, as the original failure is propagated
+     * to the caller.
+     */
+    private void handleQueuedMessagesAfterFailure(ChannelHandlerContext ctx) {
+        boolean removePending = decodeState == STATE_HANDLER_REMOVED_PENDING;
+        decodeState = STATE_INIT;
+        try {
+            if (inputMessages != null) {
+                Object queued;
+                while ((queued = inputMessages.poll()) != null) {
+                    try {
+                        channelRead(ctx, queued);
+                    } catch (Throwable cause) {
+                        exceptionCaughtSafely(ctx, cause);
+                    }
+                }
+            }
+        } finally {
+            if (removePending) {
+                try {
+                    handlerRemoved(ctx);
+                } catch (Throwable cause) {
+                    exceptionCaughtSafely(ctx, cause);
+                }
+            }
+        }
+    }
+
+    private void exceptionCaughtSafely(ChannelHandlerContext ctx, Throwable cause) {
+        try {
+            exceptionCaught(ctx, cause);
+        } catch (Throwable error) {
+            ctx.fireExceptionCaught(error);
+        }
+    }
+
+    private void resetDecodeState(ChannelHandlerContext ctx) throws Exception {
+        boolean removePending = decodeState == STATE_HANDLER_REMOVED_PENDING;
+        decodeState = STATE_INIT;
+        if (removePending) {
+            handlerRemoved(ctx);
         }
     }
 

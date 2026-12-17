@@ -757,4 +757,130 @@ public class ByteToMessageDecoderTest {
         assertEquals(2, third);
         assertFalse(channel.finishAndReleaseAll());
     }
+
+    @Test
+    void reentrantEmptyReadDoesNotStallDecoder() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        ByteToMessageDecoder decoder = new ByteToMessageDecoder() {
+            int reentrancy;
+
+            @Override
+            protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+                if (++reentrancy == 1) {
+                    // Reentrant call back into ByteToMessageDecoder, which is queued and so decode(...) is never
+                    // called for it as there is nothing to decode.
+                    assertFalse(channel.writeInbound(Unpooled.EMPTY_BUFFER));
+                }
+                int bytes = in.readableBytes();
+                out.add(bytes);
+                in.skipBytes(bytes);
+            }
+        };
+        channel.pipeline().addLast(decoder);
+        assertTrue(channel.writeInbound(Unpooled.buffer().writeInt(42)));
+        assertEquals(4, (Integer) channel.readInbound());
+
+        // The decoder must not have stalled because of the empty message.
+        assertTrue(channel.writeInbound(Unpooled.buffer().writeLong(42)));
+        assertEquals(8, (Integer) channel.readInbound());
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    void reentrantNonByteBufReadDoesNotStallDecoder() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        ByteToMessageDecoder decoder = new ByteToMessageDecoder() {
+            int reentrancy;
+
+            @Override
+            protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+                if (++reentrancy == 1) {
+                    // Reentrant call back into ByteToMessageDecoder, which is queued and then passed on as it is not
+                    // a ByteBuf, so decode(...) is never called for it.
+                    assertFalse(channel.writeInbound("not a ByteBuf"));
+                }
+                int bytes = in.readableBytes();
+                out.add(bytes);
+                in.skipBytes(bytes);
+            }
+        };
+        channel.pipeline().addLast(decoder);
+        assertTrue(channel.writeInbound(Unpooled.buffer().writeInt(42)));
+        assertEquals(4, (Integer) channel.readInbound());
+        assertEquals("not a ByteBuf", channel.readInbound());
+
+        // The decoder must not have stalled because of the message.
+        assertTrue(channel.writeInbound(Unpooled.buffer().writeLong(42)));
+        assertEquals(8, (Integer) channel.readInbound());
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    void reentrantReadThenDecodeExceptionHandlesQueuedMessagesInOrder() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        ByteToMessageDecoder decoder = new ByteToMessageDecoder() {
+            int reentrancy;
+
+            @Override
+            protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+                if (++reentrancy == 1) {
+                    // Reentrant calls back into ByteToMessageDecoder, which are queued.
+                    assertFalse(channel.writeInbound(Unpooled.buffer().writeLong(42)));
+                    assertFalse(channel.writeInbound(Unpooled.buffer().writeShort(42)));
+                    in.skipBytes(in.readableBytes());
+                    throw new IllegalStateException("expected");
+                }
+                int bytes = in.readableBytes();
+                out.add(bytes);
+                in.skipBytes(bytes);
+            }
+        };
+        channel.pipeline().addLast(decoder);
+        assertThrows(DecoderException.class, () -> channel.writeInbound(Unpooled.buffer().writeInt(42)));
+
+        // The messages that were queued while decoding failed must be handled, in the order they were received.
+        assertEquals(8, (Integer) channel.readInbound());
+        assertEquals(2, (Integer) channel.readInbound());
+        assertNull(channel.readInbound());
+
+        // The decoder must not have stalled.
+        assertTrue(channel.writeInbound(Unpooled.buffer().writeInt(42)));
+        assertEquals(4, (Integer) channel.readInbound());
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    void reentrantReadThenDecodeExceptionThenRemoveSafety() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        ByteToMessageDecoder decoder = new ByteToMessageDecoder() {
+            boolean removed;
+            int reentrancy;
+
+            @Override
+            protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+                assertFalse(removed);
+                if (++reentrancy == 1) {
+                    // Reentrant call back into ByteToMessageDecoder, which is queued.
+                    assertFalse(channel.writeInbound(Unpooled.buffer().writeLong(42)));
+                    ctx.pipeline().remove(this);
+                    in.skipBytes(in.readableBytes());
+                    throw new IllegalStateException("expected");
+                }
+                int bytes = in.readableBytes();
+                out.add(bytes);
+                in.skipBytes(bytes);
+            }
+
+            @Override
+            protected void handlerRemoved0(ChannelHandlerContext ctx) {
+                removed = true;
+            }
+        };
+        channel.pipeline().addLast(decoder);
+        assertThrows(DecoderException.class, () -> channel.writeInbound(Unpooled.buffer().writeInt(42)));
+
+        assertEquals(8, (Integer) channel.readInbound());
+        assertNull(channel.readInbound());
+        assertFalse(channel.finishAndReleaseAll());
+    }
 }
