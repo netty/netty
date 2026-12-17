@@ -20,7 +20,6 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.SimpleChannelInboundHandler;
-import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.traffic.AbstractTrafficShapingHandler;
 import io.netty.handler.traffic.ChannelTrafficShapingHandler;
 import io.netty.handler.traffic.GlobalTrafficShapingHandler;
@@ -68,7 +67,7 @@ public class TrafficShapingHandlerTest extends AbstractSocketTest {
 
     private static EventExecutorGroup group;
     private static EventExecutorGroup groupForGlobal;
-    private static final ScheduledExecutorService executor = Executors.newScheduledThreadPool(10);
+    private static ScheduledExecutorService executor;
     static {
         ThreadLocalRandom.current().nextBytes(data);
     }
@@ -79,6 +78,7 @@ public class TrafficShapingHandlerTest extends AbstractSocketTest {
                     " StepMs: " + stepms + " MinMs: " + minimalms + " CheckMs: " + check);
         group = new DefaultEventExecutorGroup(8);
         groupForGlobal = new DefaultEventExecutorGroup(8);
+        executor = Executors.newScheduledThreadPool(10);
     }
 
     @AfterAll
@@ -363,18 +363,18 @@ public class TrafficShapingHandlerTest extends AbstractSocketTest {
             handler = null;
         }
 
-        sb.childHandler(new ChannelInitializer<SocketChannel>() {
+        sb.childHandler(new ChannelInitializer<Channel>() {
             @Override
-            protected void initChannel(SocketChannel c) throws Exception {
+            protected void initChannel(Channel c) throws Exception {
                 if (limitRead) {
                     c.pipeline().addLast(TRAFFIC, handler);
                 }
                 c.pipeline().addLast(sh);
             }
         });
-        cb.handler(new ChannelInitializer<SocketChannel>() {
+        cb.handler(new ChannelInitializer<Channel>() {
             @Override
-            protected void initChannel(SocketChannel c) throws Exception {
+            protected void initChannel(Channel c) throws Exception {
                 if (limitWrite) {
                     c.pipeline().addLast(TRAFFIC, handler);
                 }

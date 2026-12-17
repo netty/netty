@@ -22,7 +22,6 @@ import io.netty.channel.ChannelInboundHandler;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.testsuite.transport.TestsuitePermutation;
-import io.netty.util.NetUtil;
 import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
@@ -53,7 +52,7 @@ public class SocketMultipleConnectTest extends AbstractSocketTest {
         Channel cc = null;
         try {
             sb.childHandler(new ChannelInboundHandler() { });
-            sc = sb.bind(NetUtil.LOCALHOST, 0).get();
+            sc = sb.bind(newSocketAddress()).get();
 
             cb.handler(new ChannelInboundHandler() { });
             cc = cb.register().get();
