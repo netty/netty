@@ -322,14 +322,14 @@ public class CleartextHttp2ServerUpgradeHandlerTest {
             frames.addComponent(true, buf);
         }
         final List<Long> rstStreams = new ArrayList<Long>();
-        try {
-            new DefaultHttp2FrameReader().readFrame(null, frames, new Http2FrameAdapter() {
-                @Override
-                public void onRstStreamRead(ChannelHandlerContext ctx, int streamId, long errorCode) {
-                    assertEquals(Http2CodecUtil.HTTP_UPGRADE_STREAM_ID, streamId);
-                    rstStreams.add(errorCode);
-                }
-            });
+        try (Http2FrameParser parser = new Http2FrameParser(new Http2FrameObserver() {
+            @Override
+            public void onRstStreamRead(int streamId, long errorCode) {
+                assertEquals(Http2CodecUtil.HTTP_UPGRADE_STREAM_ID, streamId);
+                rstStreams.add(errorCode);
+            }
+        })) {
+            parser.parse(frames);
         } finally {
             frames.release();
         }
