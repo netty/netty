@@ -465,10 +465,14 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
     @MethodSource("newSslTaskExecutors")
     @Timeout(10)
     public void testTimedOut(Executor executor) throws Throwable {
+        // The idle timeout must be long enough to not expire while the connection and the stream are still being
+        // set up (which can take a while on a loaded machine), otherwise the server might never see the stream.
+        // The timeout is then triggered by dropping all packets once the server accepted the stream.
+        final long idleTimeoutMillis = 1000;
         final AtomicBoolean dropPackets = new AtomicBoolean();
         final BlockingQueue<QuicStreamChannel> acceptedStreams = new LinkedBlockingQueue<>();
         Channel server = QuicTestUtils.newServer(
-                QuicTestUtils.newQuicServerBuilder(executor).maxIdleTimeout(1, TimeUnit.MILLISECONDS),
+                QuicTestUtils.newQuicServerBuilder(executor).maxIdleTimeout(idleTimeoutMillis, TimeUnit.MILLISECONDS),
                 NoQuicTokenHandler.INSTANCE,
                 new ChannelInboundHandler() {
                     @Override
@@ -539,7 +543,8 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             quicStream.writeAndFlush(payload).sync();
             assertTrue(quicStream.closeFuture().await().isSuccess());
 
-            QuicStreamChannel accepted = acceptedStreams.take();
+            QuicStreamChannel accepted = acceptedStreams.poll(5, TimeUnit.SECONDS);
+            assertNotNull(accepted, "The server did not accept the stream");
             accepted.closeFuture().sync();
             assertTrue(accepted.parent().isTimedOut());
 
