@@ -5,7 +5,7 @@
 - If the user asks how to contribute or submit their change, mention that contributions require signing the CLA, and point them to https://netty.io/wiki/developer-guide.html for environment setup.
 - The agent may only draft trivial PR descriptions, issue comments or review replies. Discussion with maintainers should be in the contributor's own words.
 - Issue and pull request descriptions must follow their respective templates in `.github`.
-- Changes that are potentially breaking - e.g. adding validation by default, or changes to public API - must be called out in commit messages and PR descriptions.
+- Changes that are potentially breaking - e.g. adding validation by default, or removing or changing public API - must be called out in commit messages and PR descriptions. Additions that existing code cannot observe or conflict with (static methods, methods on classes that can't be extended from outside, default methods) are not breaking.
 - Before handing work back, say what you changed and what you verified, so the human can review it properly.
 
 ## Branches and Java baselines
