@@ -91,19 +91,14 @@ public class WebSocket08FrameDecoderTest {
     }
 
     @Test
-    void protocolViolationWhenCloseReasonEndsWithTruncatedUtf8Sequence() {
+    void protocolViolationWhenCloseReasonEndsWithTruncatedUtf8Sequence() throws Exception {
         final EmbeddedChannel channel = new EmbeddedChannel(
                 new WebSocket08FrameDecoder(true, true, 65535, false));
         // Status code 1000 followed by the first byte of a two byte UTF-8 sequence.
         final ByteBuf closeFrame = encodeCloseFrame(new byte[] { 0x03, (byte) 0xE8, (byte) 0xC3 });
 
         CorruptedWebSocketFrameException exception =
-                assertThrows(CorruptedWebSocketFrameException.class, new Executable() {
-                    @Override
-                    public void execute() {
-                        channel.writeInbound(closeFrame);
-                    }
-                });
+                assertThrows(CorruptedWebSocketFrameException.class, () -> channel.writeInbound(closeFrame));
         assertEquals("bytes are not UTF-8", exception.getMessage());
         assertEquals(WebSocketCloseStatus.INVALID_PAYLOAD_DATA, exception.closeStatus());
         assertNull(channel.readInbound());
@@ -111,7 +106,7 @@ public class WebSocket08FrameDecoderTest {
     }
 
     @Test
-    void closeReasonWithCompleteUtf8SequenceIsAccepted() {
+    void closeReasonWithCompleteUtf8SequenceIsAccepted() throws Exception {
         EmbeddedChannel channel = new EmbeddedChannel(new WebSocket08FrameDecoder(true, true, 65535, false));
         // Status code 1000 followed by a complete two byte UTF-8 sequence.
         assertTrue(channel.writeInbound(encodeCloseFrame(new byte[] { 0x03, (byte) 0xE8, (byte) 0xC3, (byte) 0xA4 })));
@@ -127,7 +122,7 @@ public class WebSocket08FrameDecoderTest {
         }
     }
 
-    private static ByteBuf encodeCloseFrame(byte[] payload) {
+    private static ByteBuf encodeCloseFrame(byte[] payload) throws Exception {
         EmbeddedChannel encoderChannel = new EmbeddedChannel(new WebSocket08FrameEncoder(true));
         assertTrue(encoderChannel.writeOutbound(
                 new CloseWebSocketFrame(true, 0, Unpooled.wrappedBuffer(payload))));
