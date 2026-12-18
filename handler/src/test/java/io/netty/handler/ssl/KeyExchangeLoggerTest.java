@@ -438,7 +438,7 @@ public class KeyExchangeLoggerTest {
                             serverInitialized.countDown();
                         }
                     })
-                    .bind(serverAddress).sync().channel();
+                    .bind(serverAddress).get();
 
             AtomicReference<SslHandler> clientHandler = new AtomicReference<>();
             clientChannel = new Bootstrap()
@@ -452,7 +452,7 @@ public class KeyExchangeLoggerTest {
                             ch.pipeline().addLast(handler);
                         }
                     })
-                    .connect(serverAddress).sync().channel();
+                    .connect(serverAddress).get();
 
             Future<Channel> clientHandshake = clientHandler.get().handshakeFuture();
             clientHandshake.sync();
@@ -460,7 +460,7 @@ public class KeyExchangeLoggerTest {
             serverHandler.get().handshakeFuture().sync();
             // The handshake futures are completed before SslHandler reports the key exchange, so wait until the
             // (single) event loop has finished processing the handshakes.
-            clientChannel.eventLoop().submit(() -> { }).sync();
+            clientChannel.executor().submit(() -> { }).sync();
         } finally {
             if (clientChannel != null) {
                 clientChannel.close().sync();
