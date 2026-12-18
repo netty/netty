@@ -246,6 +246,10 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
             // The connection window would not bound the bytes buffered in the larger stream windows.
             throw new IllegalArgumentException("auto-tuning does not support autoRefillConnectionWindow");
         }
+        // The connection window, twice the stream windows, then sends a WINDOW_UPDATE after as many consumed bytes as
+        // a stream window does, so that a stream whose application stops reading does not slow down the others.
+        FlowState connectionState = connectionState();
+        connectionState.windowUpdateRatio(max(connectionState.windowUpdateRatio(), (1 + windowUpdateRatio) / 2));
         autoTuner = new WindowAutoTuner(maxWindowSize);
     }
 
@@ -548,15 +552,16 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
      * {@code 2 / windowUpdateRatio} times the bytes the application consumed per round trip, and the connection window
      * to twice the stream windows. The round trip time is the shortest time between sending a {@code WINDOW_UPDATE}
      * for consumed bytes and receiving the first byte past the limit that applied before it, as the peer cannot send
-     * that byte before the {@code WINDOW_UPDATE} reached it.
+     * that byte before the {@code WINDOW_UPDATE} reached it. The connection and the streams are timed separately: when
+     * the connection window is not the bottleneck, its samples take longer than a round trip, and they must not hold
+     * back those of the streams.
      */
     private final class WindowAutoTuner {
         private final int maxStreamWindowSize;
         private int windowSize;
         private boolean grew;
-        private FlowState timedState;
-        private int rttBytesLeft;
-        private long rttStartNanos;
+        private final RoundTripSample connectionSample = new RoundTripSample();
+        private final RoundTripSample streamSample = new RoundTripSample();
         private long rttNanos;
         private long sampleStartNanos;
         private long sampleBytes;
@@ -578,10 +583,10 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
             boolean streamUpdated = state.consumeBytes(numBytes);
             // Only time WINDOW_UPDATEs for consumed bytes: others, like one sent at startup, may precede idle time.
             if (connectionUpdated) {
-                timeRoundTrip(now, connectionState, connectionWindow);
+                connectionSample.start(now, connectionState, connectionWindow);
             }
             if (streamUpdated) {
-                timeRoundTrip(now, state, streamWindow);
+                streamSample.start(now, state, streamWindow);
             }
             return connectionUpdated | streamUpdated;
         }
@@ -603,26 +608,9 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
             sampleBytes = 0;
         }
 
-        private void timeRoundTrip(long now, FlowState state, int windowBefore) {
-            // A sample that already took longer than the shortest round trip cannot replace it.
-            if (timedState == null || now - rttStartNanos >= maxRttNanos()) {
-                timedState = state;
-                rttBytesLeft = windowBefore;
-                rttStartNanos = now;
-            }
-        }
-
         void received(FlowState state, int dataLength) {
-            if (state == timedState) {
-                rttBytesLeft -= dataLength;
-                if (rttBytesLeft < 0) {
-                    timedState = null;
-                    long rtt = ctx.executor().ticker().nanoTime() - rttStartNanos;
-                    if (rtt < maxRttNanos()) {
-                        rttNanos = max(1, rtt);
-                    }
-                }
-            }
+            connectionSample.received(state, dataLength);
+            streamSample.received(state, dataLength);
         }
 
         private long maxRttNanos() {
@@ -638,6 +626,34 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
                     (long) target - state.processedWindow <= MAX_INITIAL_WINDOW_SIZE) {
                 state.incrementInitialStreamWindow(target - state.initialStreamWindowSize);
                 grew = true;
+            }
+        }
+
+        private final class RoundTripSample {
+            private FlowState timedState;
+            private int bytesLeft;
+            private long startNanos;
+
+            void start(long now, FlowState state, int windowBefore) {
+                // A sample that already took longer than the shortest round trip cannot replace it.
+                if (timedState == null || now - startNanos >= maxRttNanos()) {
+                    timedState = state;
+                    bytesLeft = windowBefore;
+                    startNanos = now;
+                }
+            }
+
+            void received(FlowState state, int dataLength) {
+                if (state == timedState) {
+                    bytesLeft -= dataLength;
+                    if (bytesLeft < 0) {
+                        timedState = null;
+                        long rtt = ctx.executor().ticker().nanoTime() - startNanos;
+                        if (rtt < maxRttNanos()) {
+                            rttNanos = max(1, rtt);
+                        }
+                    }
+                }
             }
         }
     }

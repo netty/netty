@@ -759,6 +759,30 @@ public class DefaultHttp2LocalFlowControllerTest {
     }
 
     @Test
+    public void autoTuningReachesTheLinkRateWhileAnotherStreamStalls() throws Http2Exception {
+        MockTicker ticker = autoTune(16 * 1024 * 1024);
+        simulateUpload(ticker, 2500, 40, 3);
+        // Stream 3's first WINDOW_UPDATE announces the grown window, which the peer fills while the application stops
+        // reading, so stream 3 holds half the connection window.
+        connection.local().createStream(3, false);
+        receiveFlowControlledFrame(3, 32768, 0, false);
+        consumeBytes(3, 32768);
+        ticker.advance(40, MILLISECONDS);
+        receiveFlowControlledFrame(3, window(3), 0, false);
+        assertEquals(controller.initialWindowSize(stream(STREAM_ID)), controller.initialWindowSize(stream(3)));
+        // Stream 1 still reaches the link rate.
+        long received = simulateUpload(ticker, 2500, 40, 3);
+        assertTrue(received >= 2500 * 1000 * 95 / 100, "received: " + received);
+    }
+
+    @Test
+    public void autoTuningKeepsAHigherConnectionWindowUpdateRatio() throws Http2Exception {
+        controller.windowUpdateRatio(connection.connectionStream(), 0.9f);
+        autoTune(1024 * 1024);
+        assertEquals(0.9f, controller.windowUpdateRatio(connection.connectionStream()));
+    }
+
+    @Test
     public void autoTuningDoublesWindowsLargerThanNeededAtMostOnce() throws Http2Exception {
         MockTicker ticker = autoTune(64 * 1024 * 1024);
         // Like Http2FrameCodec with 1 MiB windows, far larger than the bandwidth-delay product of 100000 bytes.

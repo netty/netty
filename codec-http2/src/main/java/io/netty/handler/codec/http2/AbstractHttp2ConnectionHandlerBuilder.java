@@ -521,15 +521,17 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
      * Enables auto-tuning of the local flow control windows, like TCP receive buffer auto-tuning. Once per round trip,
      * the stream windows grow to {@code 2 / windowUpdateRatio} times (four times by default) the bytes the application
      * consumed per round trip, and the connection window to twice the stream windows, so that one stream cannot take
-     * all of it. Only bytes the application consumes count, not those consumed on its behalf when a stream closes. The
-     * connection window grows to at most {@code maxWindowSize} and each stream window to at most half of it, so a
-     * remote peer can make each connection buffer up to {@code maxWindowSize} bytes before the application consumes
-     * them. Windows never shrink, and windows that are configured larger are left as they are. Requires the default
-     * {@link DefaultHttp2LocalFlowController}, without {@code autoRefillConnectionWindow}.
+     * all of it. The connection window sends a {@code WINDOW_UPDATE} after as many consumed bytes as a stream window
+     * (its window update ratio is raised to {@code (1 + windowUpdateRatio) / 2}), so that a stream whose application
+     * stops reading does not slow down the others. Only bytes the application consumes count, not those consumed on its
+     * behalf when a stream closes. The connection window grows to at most {@code maxWindowSize} and each stream window
+     * to at most half of it, so a remote peer can make each connection buffer up to {@code maxWindowSize} bytes before
+     * the application consumes them. Windows never shrink, and windows that are configured larger are left as they are.
+     * Requires the default {@link DefaultHttp2LocalFlowController}, without {@code autoRefillConnectionWindow}.
      * <p>
-     * The larger windows are announced by {@code WINDOW_UPDATE} frames that are sent anyway, so no extra frames are
-     * sent, and a new stream starts at the configured window until its first {@code WINDOW_UPDATE}. Lowering a window
-     * with {@link Http2LocalFlowController#incrementWindowSize(Http2Stream, int)}, or lowering
+     * The larger windows are announced by the {@code WINDOW_UPDATE} frames that return consumed bytes, so no other
+     * frames are sent, and a new stream starts at the configured window until its first {@code WINDOW_UPDATE}. Lowering
+     * a window with {@link Http2LocalFlowController#incrementWindowSize(Http2Stream, int)}, or lowering
      * {@code SETTINGS_INITIAL_WINDOW_SIZE} after a window grew, turns auto-tuning off.
      * <p>
      * The round trip time is the shortest time between sending a {@code WINDOW_UPDATE} for consumed bytes and receiving
