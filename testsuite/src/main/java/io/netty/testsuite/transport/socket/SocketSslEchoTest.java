@@ -209,12 +209,6 @@ public class SocketSslEchoTest extends AbstractSocketTest {
     private volatile SslHandler clientSslHandler;
     private volatile SslHandler serverSslHandler;
 
-    private final EchoClientHandler clientHandler =
-            new EchoClientHandler(clientRecvCounter, clientNegoCounter, clientException);
-
-    private final EchoServerHandler serverHandler =
-            new EchoServerHandler(serverRecvCounter, serverNegoCounter, serverException);
-
     private SslContext serverCtx;
     private SslContext clientCtx;
     private Renegotiation renegotiation;
@@ -259,6 +253,10 @@ public class SocketSslEchoTest extends AbstractSocketTest {
     public void testSslEcho(ServerBootstrap sb, Bootstrap cb) throws Throwable {
         final ExecutorService delegatedTaskExecutor = Executors.newCachedThreadPool();
         reset();
+
+        final CountDownLatch dataExchanged = new CountDownLatch(1);
+        final EchoClientHandler clientHandler = new EchoClientHandler(dataExchanged);
+        final EchoServerHandler serverHandler = new EchoServerHandler(dataExchanged);
 
         sb.childOption(ChannelOption.AUTO_READ, autoRead);
         cb.option(ChannelOption.AUTO_READ, autoRead);
@@ -351,28 +349,7 @@ public class SocketSslEchoTest extends AbstractSocketTest {
             }
         }
 
-        // Ensure all data has been exchanged.
-        while (clientRecvCounter.get() < data.length) {
-            if (serverException.get() != null) {
-                break;
-            }
-            if (clientException.get() != null) {
-                break;
-            }
-
-            Thread.sleep(50);
-        }
-
-        while (serverRecvCounter.get() < data.length) {
-            if (serverException.get() != null) {
-                break;
-            }
-            if (clientException.get() != null) {
-                break;
-            }
-
-            Thread.sleep(50);
-        }
+        dataExchanged.await();
 
         // Wait until renegotiation is done.
         if (renegoFuture != null) {
@@ -442,6 +419,10 @@ public class SocketSslEchoTest extends AbstractSocketTest {
     }
 
     void logStats(String message) {
+        logStats(message, serverRecvCounter.get());
+    }
+
+    private void logStats(String message, int serverReceived) {
         logger.debug(
                 "{}:\n" +
                 "\tclient { sent: {}, rcvd: {}, nego: {}, cipher: {} },\n" +
@@ -449,7 +430,7 @@ public class SocketSslEchoTest extends AbstractSocketTest {
                 message,
                 clientSendCounter, clientRecvCounter, clientNegoCounter,
                 clientSslHandler.engine().getSession().getCipherSuite(),
-                serverRecvCounter, serverNegoCounter,
+                serverReceived, serverNegoCounter,
                 serverSslHandler.engine().getSession().getCipherSuite());
     }
 
@@ -457,15 +438,24 @@ public class SocketSslEchoTest extends AbstractSocketTest {
 
         protected final AtomicInteger recvCounter;
         protected final AtomicInteger negoCounter;
-        protected final AtomicReference<Throwable> exception;
+        private final AtomicReference<Throwable> exception;
+        private final CountDownLatch dataExchanged;
 
         EchoHandler(
                 AtomicInteger recvCounter, AtomicInteger negoCounter,
-                AtomicReference<Throwable> exception) {
+                AtomicReference<Throwable> exception, CountDownLatch dataExchanged) {
 
             this.recvCounter = recvCounter;
             this.negoCounter = negoCounter;
             this.exception = exception;
+            this.dataExchanged = dataExchanged;
+        }
+
+        final void recordRead(int length) {
+            recvCounter.addAndGet(length);
+            if (clientRecvCounter.get() == data.length && serverRecvCounter.get() == data.length) {
+                dataExchanged.countDown();
+            }
         }
 
         @Override
@@ -504,17 +494,15 @@ public class SocketSslEchoTest extends AbstractSocketTest {
             }
 
             exception.compareAndSet(null, cause);
+            dataExchanged.countDown();
             ctx.close();
         }
     }
 
     private class EchoClientHandler extends EchoHandler {
 
-        EchoClientHandler(
-                AtomicInteger recvCounter, AtomicInteger negoCounter,
-                AtomicReference<Throwable> exception) {
-
-            super(recvCounter, negoCounter, exception);
+        EchoClientHandler(CountDownLatch dataExchanged) {
+            super(clientRecvCounter, clientNegoCounter, clientException, dataExchanged);
         }
 
         @Override
@@ -534,23 +522,15 @@ public class SocketSslEchoTest extends AbstractSocketTest {
                 assertEquals(data[i + lastIdx], actual[i]);
             }
 
-            recvCounter.addAndGet(actual.length);
+            recordRead(actual.length);
         }
     }
 
     private class EchoServerHandler extends EchoHandler {
         volatile Future<Channel> renegoFuture;
 
-        EchoServerHandler(
-                AtomicInteger recvCounter, AtomicInteger negoCounter,
-                AtomicReference<Throwable> exception) {
-
-            super(recvCounter, negoCounter, exception);
-        }
-
-        @Override
-        public final void channelRegistered(ChannelHandlerContext ctx) {
-            renegoFuture = null;
+        EchoServerHandler(CountDownLatch dataExchanged) {
+            super(serverRecvCounter, serverNegoCounter, serverException, dataExchanged);
         }
 
         @Override
@@ -577,11 +557,10 @@ public class SocketSslEchoTest extends AbstractSocketTest {
             }
             ctx.writeAndFlush(buf);
 
-            recvCounter.addAndGet(actual.length);
-
             // Perform server-initiated renegotiation if necessary.
+            int received = lastIdx + actual.length;
             if (renegotiation.type == RenegotiationType.SERVER_INITIATED &&
-                recvCounter.get() > data.length / 2 && renegoFuture == null) {
+                received > data.length / 2 && renegoFuture == null) {
 
                 SslHandler sslHandler = ctx.pipeline().get(SslHandler.class);
 
@@ -589,12 +568,14 @@ public class SocketSslEchoTest extends AbstractSocketTest {
                 assertTrue(hf.isDone());
 
                 sslHandler.engine().setEnabledCipherSuites(new String[] { renegotiation.cipherSuite });
-                logStats("SERVER RENEGOTIATES");
+                logStats("SERVER RENEGOTIATES", received);
                 renegoFuture = sslHandler.renegotiate();
                 assertNotSame(renegoFuture, hf);
                 assertSame(renegoFuture, sslHandler.handshakeFuture());
                 assertFalse(renegoFuture.isDone());
             }
+            // Publish renegoFuture before updating the counter, as either peer can release the latch.
+            recordRead(actual.length);
         }
     }
 }
