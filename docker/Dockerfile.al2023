@@ -2,10 +2,8 @@ FROM --platform=linux/amd64 amazonlinux:2023
 
 ARG java_version=25-amzn
 ARG aws_lc_version=v1.54.0
-ARG maven_version=3.9.10
 ENV JAVA_VERSION $java_version
 ENV AWS_LC_VERSION $aws_lc_version
-ENV MAVEN_VERSION $maven_version
 
 # install dependencies
 RUN dnf install -yq \
@@ -41,17 +39,16 @@ RUN dnf install -yq \
 # Downloading and installing SDKMAN!
 RUN curl -fsSL "https://beta.sdkman.io?ci=true" | bash
 
-# Installing Java removing some unnecessary SDKMAN files
+# Install Java and remove temporary SDKMAN files
 RUN bash -c "source $HOME/.sdkman/bin/sdkman-init.sh && \
     yes | sdk install java $JAVA_VERSION && \
-    yes | sdk install maven $MAVEN_VERSION && \
     rm -rf $HOME/.sdkman/archives/* && \
     rm -rf $HOME/.sdkman/tmp/*"
 
 RUN echo 'export JAVA_HOME="/root/.sdkman/candidates/java/current"' >> ~/.bashrc
 RUN echo 'export PATH=$JAVA_HOME/bin:$PATH' >> ~/.bashrc
 
-ENV PATH /root/.sdkman/candidates/java/current/bin:/root/.sdkman/candidates/maven/current/bin:$PATH
+ENV PATH=/root/.sdkman/candidates/java/current/bin:$PATH
 ENV JAVA_HOME=/root/.sdkman/candidates/java/current
 
 ARG rustup_version=1.29.1
