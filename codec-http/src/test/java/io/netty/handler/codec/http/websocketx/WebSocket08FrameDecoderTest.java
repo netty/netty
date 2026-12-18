@@ -266,6 +266,33 @@ public class WebSocket08FrameDecoderTest {
     }
 
     @Test
+    void frameExceedingMaxPayloadLengthIsRejectedBeforeItsPayloadArrives() {
+        EmbeddedChannel channel = new EmbeddedChannel(new WebSocket08FrameDecoder(
+                WebSocketDecoderConfig.newBuilder().maxFramePayloadLength(65536).build()));
+        // Only the header of a frame with a 64-bit payload length of 65537, the payload never arrives.
+        byte[] header = { (byte) (FIN | OPCODE_BINARY), (byte) 0xFF, 0, 0, 0, 0, 0, 1, 0, 1 };
+        assertProtocolViolation(channel, header, WebSocketCloseStatus.MESSAGE_TOO_BIG,
+                "Max frame length of 65536 has been exceeded.");
+    }
+
+    @ParameterizedTest(name = "status code {0}")
+    @ValueSource(ints = { 0, 999, 1004, 1005, 1006, 1015, 2999 })
+    void closeFrameWithInvalidStatusCodeIsProtocolViolation(final int statusCode) {
+        final EmbeddedChannel channel = new EmbeddedChannel(new WebSocket08FrameDecoder(
+                WebSocketDecoderConfig.newBuilder().build()));
+        final byte[] close = masked(FIN | OPCODE_CLOSE, new byte[] { (byte) (statusCode >> 8), (byte) statusCode });
+
+        assertThatThrownBy(() -> channel.writeInbound(Unpooled.wrappedBuffer(close)))
+                .isInstanceOfSatisfying(CorruptedWebSocketFrameException.class, e -> {
+                    assertThat(e).hasMessage("Invalid close frame getStatus code: " + statusCode);
+                    assertThat(e.closeStatus()).isEqualTo(WebSocketCloseStatus.PROTOCOL_ERROR);
+                });
+        assertThat((Object) channel.readInbound()).isNull();
+        assertThat(channel.isActive()).isFalse();
+        channel.finishAndReleaseAll();
+    }
+
+    @Test
     void decodesFrameStream() {
         assertDecodesFrameStream(false);
     }
@@ -277,19 +304,20 @@ public class WebSocket08FrameDecoderTest {
 
     private static void assertDecodesFrameStream(boolean byteByByte) {
         // Covers every payload length encoding, masking with a zero and a non-zero key, a fragmented message with
-        // an interleaved control frame, and a new message after the fragmented one has completed.
+        // an interleaved control frame, a new message after the fragmented one has completed, and RSV bits on every
+        // frame type.
         List<FrameSpec> specs = Arrays.asList(
                 new FrameSpec(FIN | OPCODE_TEXT, MASK, new byte[0]),
-                new FrameSpec(FIN | OPCODE_BINARY, MASK, payload(1)),
+                new FrameSpec(FIN | RSV1 | OPCODE_BINARY, MASK, payload(1)),
                 new FrameSpec(FIN | OPCODE_BINARY, 0, payload(7)),
-                new FrameSpec(OPCODE_TEXT, MASK, ascii("fragmented ")),
-                new FrameSpec(FIN | OPCODE_PING, MASK, payload(125)),
-                new FrameSpec(OPCODE_CONT, MASK, ascii("text message")),
+                new FrameSpec(RSV1 | OPCODE_TEXT, MASK, ascii("fragmented ")),
+                new FrameSpec(FIN | 0x20 | OPCODE_PING, MASK, payload(125)),
+                new FrameSpec(0x10 | OPCODE_CONT, MASK, ascii("text message")),
                 new FrameSpec(FIN | OPCODE_CONT, MASK, payload(126)),
                 new FrameSpec(FIN | OPCODE_BINARY, MASK, payload(65535)),
                 new FrameSpec(FIN | OPCODE_BINARY, MASK, payload(65536)),
-                new FrameSpec(FIN | OPCODE_PONG, MASK, new byte[0]),
-                new FrameSpec(FIN | OPCODE_CLOSE, MASK, concat(new byte[] { 0x03, (byte) 0xE8 }, ascii("bye"))));
+                new FrameSpec(FIN | 0x70 | OPCODE_PONG, MASK, new byte[0]),
+                new FrameSpec(FIN | 0x30 | OPCODE_CLOSE, MASK, concat(new byte[] { 0x03, (byte) 0xE8 }, ascii("bye"))));
 
         List<byte[]> encoded = new ArrayList<byte[]>();
         for (FrameSpec spec : specs) {
@@ -298,7 +326,7 @@ public class WebSocket08FrameDecoderTest {
         byte[] wire = concat(encoded.toArray(new byte[0][]));
 
         EmbeddedChannel channel = new EmbeddedChannel(new WebSocket08FrameDecoder(
-                WebSocketDecoderConfig.newBuilder().maxFramePayloadLength(65536).build()));
+                WebSocketDecoderConfig.newBuilder().maxFramePayloadLength(65536).allowExtensions(true).build()));
         if (byteByByte) {
             for (byte b : wire) {
                 channel.writeInbound(Unpooled.wrappedBuffer(new byte[] { b }));
@@ -373,19 +401,24 @@ public class WebSocket08FrameDecoderTest {
         assertThat(channel.finish()).isFalse();
     }
 
-    private static void assertProtocolViolation(final EmbeddedChannel channel, byte[] input, String reason) {
+    private static void assertProtocolViolation(EmbeddedChannel channel, byte[] input, String reason) {
+        assertProtocolViolation(channel, input, WebSocketCloseStatus.PROTOCOL_ERROR, reason);
+    }
+
+    private static void assertProtocolViolation(final EmbeddedChannel channel, byte[] input,
+                                                final WebSocketCloseStatus status, String reason) {
         final ByteBuf buffer = Unpooled.wrappedBuffer(input);
         assertThatThrownBy(() -> channel.writeInbound(buffer))
                 .isInstanceOfSatisfying(CorruptedWebSocketFrameException.class, e -> {
                     assertThat(e).hasMessage(reason);
-                    assertThat(e.closeStatus()).isEqualTo(WebSocketCloseStatus.PROTOCOL_ERROR);
+                    assertThat(e.closeStatus()).isEqualTo(status);
                 });
         assertThat(buffer.refCnt()).isZero();
 
         CloseWebSocketFrame closeFrame = channel.readOutbound();
         assertThat(closeFrame).isNotNull();
         try {
-            assertThat(closeFrame.statusCode()).isEqualTo(WebSocketCloseStatus.PROTOCOL_ERROR.code());
+            assertThat(closeFrame.statusCode()).isEqualTo(status.code());
             assertThat(closeFrame.reasonText()).isEqualTo(reason);
         } finally {
             closeFrame.release();
