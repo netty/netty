@@ -19,6 +19,8 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
@@ -31,11 +33,15 @@ import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.netty.handler.codec.http.HttpHeadersTestUtils.of;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -606,6 +612,60 @@ public class HttpObjectAggregatorTest {
         assertNull(embedder.readInbound());
         assertFalse(embedder.isOpen());
         assertFalse(embedder.finish());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testCustomCloseAfterRejectionWaitsForResponseWrite(boolean expectContinue) {
+        AtomicReference<ChannelPromise> pendingWrite = new AtomicReference<ChannelPromise>();
+        AtomicInteger customCloses = new AtomicInteger();
+        EmbeddedChannel channel = new EmbeddedChannel(new ChannelOutboundHandlerAdapter() {
+            @Override
+            public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                pendingWrite.set(promise);
+                ctx.write(msg);
+            }
+        }, new HttpObjectAggregator(4) {
+            @Override
+            protected void closeAfterResponse(ChannelHandlerContext ctx, ChannelFuture responseWrite,
+                                              ChannelFutureListener closeListener) {
+                responseWrite.addListener((ChannelFutureListener) future -> {
+                    if (future.isSuccess()) {
+                        customCloses.incrementAndGet();
+                    } else {
+                        closeListener.operationComplete(future);
+                    }
+                });
+            }
+        });
+
+        try {
+            HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/");
+            if (expectContinue) {
+                request.headers().set(HttpHeaderNames.EXPECT, HttpHeaderValues.CONTINUE);
+                HttpUtil.setContentLength(request, 5);
+            }
+            assertThat(channel.writeInbound(request)).isFalse();
+            if (!expectContinue) {
+                assertThat(channel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(new byte[5])))).isFalse();
+            }
+
+            FullHttpResponse response = channel.readOutbound();
+            try {
+                assertThat(response.status()).isEqualTo(HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE);
+            } finally {
+                response.release();
+            }
+            assertThat(customCloses.get()).isZero();
+            assertThat(channel.isOpen()).isTrue();
+
+            pendingWrite.get().setSuccess();
+
+            assertThat(customCloses.get()).isEqualTo(1);
+            assertThat(channel.isOpen()).isTrue();
+        } finally {
+            channel.finishAndReleaseAll();
+        }
     }
 
     @Test
