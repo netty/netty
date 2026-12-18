@@ -116,9 +116,7 @@ public final class Http2CodecUtil {
      */
     public static final int SMALLEST_MAX_CONCURRENT_STREAMS = 100;
     static final int DEFAULT_MAX_RESERVED_STREAMS = SMALLEST_MAX_CONCURRENT_STREAMS;
-    // One full default-sized DATA frame per stream and round. Anything smaller makes the byte distributors split
-    // payloads into multiple frames as soon as two or more streams have data queued.
-    static final int DEFAULT_MIN_ALLOCATION_CHUNK = MAX_FRAME_SIZE_LOWER_BOUND;
+    static final int DEFAULT_MIN_ALLOCATION_CHUNK = 16 * 1024;
     static final int DEFAULT_MAX_SMALL_CONTINUATION_FRAME = 16;
 
     /**
