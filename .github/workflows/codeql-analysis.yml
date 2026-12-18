@@ -59,15 +59,14 @@ jobs:
         uses: actions/checkout@v5
 
       # Pinned to v6.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Restore local Maven repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         continue-on-error: true
         with:
           path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
+            cache-maven-linux-
 
       - name: Setup Java
         uses: actions/setup-java@v5
