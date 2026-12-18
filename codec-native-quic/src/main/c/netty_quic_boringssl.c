@@ -892,35 +892,84 @@ void quic_SSL_info_callback(const SSL *ssl, int type, int value) {
             return;
         }
 
+        // Calling most JNI functions while an exception is pending is undefined behavior. If an earlier callback
+        // left one pending, let it propagate once we return to Java.
+        if ((*e)->ExceptionCheck(e) == JNI_TRUE) {
+            return;
+        }
+
         jobject handshakeCompleteCallback = SSL_CTX_get_ex_data(ctx, handshakeCompleteCallbackIdx);
         if (handshakeCompleteCallback == NULL) {
             return;
         }
 
-        jbyteArray session_id = netty_boringssl_SSL_getSessionId(e, ssl);
-        jstring cipher = netty_boringssl_SSL_getCipher(e, ssl);
-        jstring version = netty_boringssl_SSL_getVersion(e, ssl);
-        jbyteArray peerCert = netty_boringssl_SSL_getPeerCertificate(e, ssl);
-        jobjectArray certChain = netty_boringssl_SSL_getPeerCertChain(e, ssl);
+        jbyteArray session_id = NULL;
+        jstring cipher = NULL;
+        jstring version = NULL;
+        jbyteArray peerCert = NULL;
+        jobjectArray certChain = NULL;
+        jbyteArray alpnSelected = NULL;
+        jstring groupName = NULL;
+        const char *name = NULL;
+        // These don't call into JNI.
         jlong creationTime = netty_boringssl_SSL_getTime(e, ssl);
         jlong timeout = netty_boringssl_SSL_getTimeout(e, ssl);
-        jbyteArray alpnSelected = netty_boringssl_SSL_getAlpnSelected(e, ssl);
         jboolean sessionReused = SSL_session_reused((SSL *) ssl) == 1 ? JNI_TRUE : JNI_FALSE;
+        uint16_t groupId = SSL_get_group_id(ssl);
+
+        // Each of the helpers below may fail with a pending exception (e.g. OutOfMemoryError). In that case don't call
+        // any further JNI functions, and don't call the callback; the exception is thrown once we return to Java.
+        session_id = netty_boringssl_SSL_getSessionId(e, ssl);
+        if (netty_boringssl_clear_exception(e) == 1) {
+            goto done;
+        }
+        cipher = netty_boringssl_SSL_getCipher(e, ssl);
+        if (netty_boringssl_clear_exception(e) == 1) {
+            goto done;
+        }
+        version = netty_boringssl_SSL_getVersion(e, ssl);
+        if (netty_boringssl_clear_exception(e) == 1) {
+            goto done;
+        }
+        peerCert = netty_boringssl_SSL_getPeerCertificate(e, ssl);
+        if (netty_boringssl_clear_exception(e) == 1) {
+            goto done;
+        }
+        certChain = netty_boringssl_SSL_getPeerCertChain(e, ssl);
+        if (netty_boringssl_clear_exception(e) == 1) {
+            goto done;
+        }
+        alpnSelected = netty_boringssl_SSL_getAlpnSelected(e, ssl);
+        if (netty_boringssl_clear_exception(e) == 1) {
+            goto done;
+        }
+        if (groupId != 0) {
+            name = SSL_get_group_name(groupId);
+        }
+        if (name != NULL) {
+            groupName = (*e)->NewStringUTF(e, name);
+            if (netty_boringssl_clear_exception(e) == 1) {
+                goto done;
+            }
+        }
 
         // Creating the arguments might have failed (e.g. OOME), in this case we must not call into Java.
         if (netty_boringssl_clear_exception(e) == 0) {
             // Execute the java callback
             (*e)->CallVoidMethod(e, handshakeCompleteCallback, handshakeCompleteCallbackMethod,
-                     (jlong) ssl, session_id, cipher, version, peerCert, certChain, creationTime, timeout, alpnSelected, sessionReused);
+                     (jlong) ssl, session_id, cipher, version, peerCert, certChain, creationTime, timeout, alpnSelected, sessionReused,
+                 groupName);
             netty_boringssl_clear_exception(e);
         }
 
+done:
         NETTY_JNI_UTIL_DELETE_LOCAL(e, session_id);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, cipher);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, version);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, peerCert);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, certChain);
         NETTY_JNI_UTIL_DELETE_LOCAL(e, alpnSelected);
+        NETTY_JNI_UTIL_DELETE_LOCAL(e, groupName);
     }
 }
 
@@ -1752,7 +1801,7 @@ jint netty_boringssl_JNI_OnLoad(JNIEnv* env, const char* packagePrefix) {
     NETTY_JNI_UTIL_PREPEND(packagePrefix, "io/netty/handler/codec/quic/BoringSSLHandshakeCompleteCallback", name, done);
     NETTY_JNI_UTIL_LOAD_CLASS_WEAK(env, handshakeCompleteCallbackClassWeak, name, done);
     NETTY_JNI_UTIL_NEW_LOCAL_FROM_WEAK(env, handshakeCompleteCallbackClass, handshakeCompleteCallbackClassWeak, done);
-    NETTY_JNI_UTIL_GET_METHOD(env, handshakeCompleteCallbackClass, handshakeCompleteCallbackMethod, "handshakeComplete", "(J[BLjava/lang/String;Ljava/lang/String;[B[[BJJ[BZ)V", done);
+    NETTY_JNI_UTIL_GET_METHOD(env, handshakeCompleteCallbackClass, handshakeCompleteCallbackMethod, "handshakeComplete", "(J[BLjava/lang/String;Ljava/lang/String;[B[[BJJ[BZLjava/lang/String;)V", done);
 
     NETTY_JNI_UTIL_PREPEND(packagePrefix, "io/netty/handler/codec/quic/BoringSSLTlsextServernameCallback", name, done);
     NETTY_JNI_UTIL_LOAD_CLASS_WEAK(env, servernameCallbackClassWeak, name, done);
