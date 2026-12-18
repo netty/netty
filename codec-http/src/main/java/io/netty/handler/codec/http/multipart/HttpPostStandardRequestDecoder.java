@@ -812,8 +812,8 @@ public class HttpPostStandardRequestDecoder implements InterfaceHttpPostRequestD
                     hiByte = value;
                     ++nextEscapedIdx;
                 } else {
-                    int hi = StringUtil.decodeHexNibble((char) hiByte);
-                    int lo = StringUtil.decodeHexNibble((char) value);
+                    int hi = StringUtil.decodeHexNibble(hiByte);
+                    int lo = StringUtil.decodeHexNibble(value);
                     if (hi == -1 || lo == -1) {
                         ++nextEscapedIdx;
                         return false;

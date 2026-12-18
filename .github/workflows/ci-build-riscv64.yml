@@ -16,9 +16,6 @@
 name: Build project on RiscV 64
 
 on:
-  push:
-    branches: [ "4.2"]
-
   schedule:
     - cron: '30 1 * * *'  # At 01:30 every day.
 
@@ -31,8 +28,6 @@ env:
 permissions:
   contents: read
 
-# Cancel running jobs when a new push happens to the same branch as otherwise it will
-# tie up too many resources without providing much value.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -55,17 +50,16 @@ jobs:
         shell: bash
         run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
 
-      # Cache .m2/repository
+      # Restore .m2/repository, it is seeded by ci-maven-cache.yml and never written by this job
       # Pinned to v5.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Restore local Maven repository
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         with:
           path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
+            cache-maven-linux-
 
       - uses: uraimo/run-on-arch-action@v3
         name: Run commands

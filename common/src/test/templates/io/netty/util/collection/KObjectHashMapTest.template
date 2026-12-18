@@ -483,6 +483,16 @@ public class @K@ObjectHashMapTest {
     }
 
     @Test
+    public void keySetRemoveShouldReturnTrueForNullValue() {
+        @k@ key = 1;
+        map.put(key, null);
+
+        assertTrue(map.keySet().remove(key));
+        assertFalse(map.containsKey(key));
+        assertFalse(map.keySet().remove(key));
+    }
+
+    @Test
     public void valuesShouldBeReturned() {
         @k@ k1 = 1;
         @k@ k2 = 2;
@@ -531,6 +541,21 @@ public class @K@ObjectHashMapTest {
                 }
             }
         }
+    }
+
+    @Test
+    public void equalsShouldDistinguishNullValueFromMissingKey() {
+        @K@ObjectHashMap<Value> other = new @K@ObjectHashMap<Value>();
+        map.put((@k@) 1, null);
+        other.put((@k@) 2, null);
+        assertFalse(map.equals(other));
+
+        other.clear();
+        other.put((@k@) 1, null);
+        assertTrue(map.equals(other));
+
+        other.put((@k@) 1, new Value("v"));
+        assertFalse(map.equals(other));
     }
 
     @Test
