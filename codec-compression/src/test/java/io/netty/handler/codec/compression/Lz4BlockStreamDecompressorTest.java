@@ -29,7 +29,7 @@ import static io.netty.handler.codec.compression.Lz4Constants.MAX_BLOCK_SIZE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-public class Lz4DecompressorTest extends AbstractDecompressorTest {
+public class Lz4BlockStreamDecompressorTest extends AbstractDecompressorTest {
     private static final int DEFAULT_MAX_DECOMPRESSED_LENGTH = 256 * 1024;
 
     @Override
@@ -39,39 +39,39 @@ public class Lz4DecompressorTest extends AbstractDecompressorTest {
 
     @Override
     protected Decompressor.AbstractDecompressorBuilder createDecompressor() {
-        return Lz4FrameDecompressor.builder();
+        return Lz4BlockStreamDecompressor.builder();
     }
 
     @Test
     public void testFactoryRejectsNull() {
-        assertThrows(NullPointerException.class, () -> Lz4FrameDecompressor.builder().factory(null));
+        assertThrows(NullPointerException.class, () -> Lz4BlockStreamDecompressor.builder().factory(null));
     }
 
     @Test
     public void testDefaultMaxDecompressedLength() throws Exception {
         assertRejectsDecompressedLength(
-                Lz4FrameDecompressor.builder(), DEFAULT_MAX_DECOMPRESSED_LENGTH + 1);
+                Lz4BlockStreamDecompressor.builder(), DEFAULT_MAX_DECOMPRESSED_LENGTH + 1);
     }
 
     @Test
     public void testCustomMaxDecompressedLength() throws Exception {
         assertAcceptsDecompressedLength(
-                Lz4FrameDecompressor.builder().maxDecompressedLength(DEFAULT_MAX_DECOMPRESSED_LENGTH + 1),
+                Lz4BlockStreamDecompressor.builder().maxDecompressedLength(DEFAULT_MAX_DECOMPRESSED_LENGTH + 1),
                 DEFAULT_MAX_DECOMPRESSED_LENGTH + 1);
     }
 
     @Test
     public void testZeroMaxDecompressedLengthAllowsFormatMaximum() throws Exception {
         assertAcceptsDecompressedLength(
-                Lz4FrameDecompressor.builder().maxDecompressedLength(0), MAX_BLOCK_SIZE);
+                Lz4BlockStreamDecompressor.builder().maxDecompressedLength(0), MAX_BLOCK_SIZE);
     }
 
     @Test
     public void testInvalidMaxDecompressedLength() {
         assertThrows(IllegalArgumentException.class,
-                () -> Lz4FrameDecompressor.builder().maxDecompressedLength(-1));
+                () -> Lz4BlockStreamDecompressor.builder().maxDecompressedLength(-1));
         assertThrows(IllegalArgumentException.class,
-                () -> Lz4FrameDecompressor.builder().maxDecompressedLength(MAX_BLOCK_SIZE + 1));
+                () -> Lz4BlockStreamDecompressor.builder().maxDecompressedLength(MAX_BLOCK_SIZE + 1));
     }
 
     @Test
