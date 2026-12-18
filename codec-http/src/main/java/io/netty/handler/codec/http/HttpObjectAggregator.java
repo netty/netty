@@ -21,6 +21,7 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.MessageAggregator;
@@ -243,8 +244,8 @@ public class HttpObjectAggregator
     }
 
     @Override
-    protected void prepareToCloseAfterContinueResponse(ChannelHandlerContext ctx) {
-        prepareToClose(ctx);
+    protected void prepareToCloseAfterContinueResponse(ChannelHandlerContext ctx, ChannelFuture responseWrite) {
+        prepareToClose(ctx, responseWrite);
     }
 
     @Override
@@ -294,11 +295,11 @@ public class HttpObjectAggregator
         }
     }
 
-    private void prepareToClose(ChannelHandlerContext ctx) {
+    private void prepareToClose(ChannelHandlerContext ctx, ChannelFuture responseWrite) {
         closing = true;
         long timeoutMillis = closeTimeoutMillis;
         if (timeoutMillis > 0 && ctx.channel() instanceof SocketChannel) {
-            HttpServerLingeringCloseHandler.install(ctx.pipeline(), timeoutMillis);
+            HttpServerLingeringCloseHandler.install(ctx.pipeline(), timeoutMillis, responseWrite);
         }
     }
 
@@ -322,9 +323,9 @@ public class HttpObjectAggregator
             // If auto read is false the channel must be closed or it will be stuck without a call to read()
             if (oversized instanceof FullHttpMessage || !ctx.channel().config().isAutoRead() ||
                 !HttpUtil.is100ContinueExpected(oversized) && !HttpUtil.isKeepAlive(oversized)) {
-                prepareToClose(ctx);
-                ChannelFuture future = ctx.writeAndFlush(TOO_LARGE_CLOSE.retainedDuplicate());
-                future.addListener(f -> {
+                ChannelPromise promise = ctx.newPromise();
+                prepareToClose(ctx, promise);
+                ctx.writeAndFlush(TOO_LARGE_CLOSE.retainedDuplicate(), promise).addListener(f -> {
                     if (!f.isSuccess()) {
                         logger.debug("Failed to send a 413 Request Entity Too Large.", f.cause());
                     }

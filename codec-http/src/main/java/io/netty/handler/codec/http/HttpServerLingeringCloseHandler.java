@@ -16,9 +16,9 @@
 package io.netty.handler.codec.http;
 
 import io.netty.channel.ChannelDuplexHandler;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
@@ -36,13 +36,14 @@ final class HttpServerLingeringCloseHandler extends ChannelDuplexHandler {
     private ScheduledFuture<?> deadline;
     private boolean shuttingDown;
 
-    static void install(ChannelPipeline pipeline, long closeTimeoutMillis) {
+    static void install(ChannelPipeline pipeline, long closeTimeoutMillis, ChannelFuture responseWrite) {
         ChannelHandlerContext ssl = pipeline.context(SslHandler.class);
+        DiscardInputHandler discardInput = new DiscardInputHandler(responseWrite);
         if (ssl == null) {
-            pipeline.addFirst(DiscardInputHandler.INSTANCE);
+            pipeline.addFirst(discardInput);
         } else {
             // Let TLS consume close_notify while discarding application data before HTTP decoding.
-            pipeline.addAfter(ssl.name(), null, DiscardInputHandler.INSTANCE);
+            pipeline.addAfter(ssl.name(), null, discardInput);
         }
         pipeline.addFirst(new HttpServerLingeringCloseHandler(closeTimeoutMillis));
     }
@@ -106,9 +107,26 @@ final class HttpServerLingeringCloseHandler extends ChannelDuplexHandler {
         }
     }
 
-    @Sharable
-    private static final class DiscardInputHandler extends ChannelInboundHandlerAdapter {
-        static final DiscardInputHandler INSTANCE = new DiscardInputHandler();
+    private static final class DiscardInputHandler extends ChannelDuplexHandler {
+        private final ChannelFuture responseWrite;
+        private boolean closeStarted;
+
+        DiscardInputHandler(ChannelFuture responseWrite) {
+            this.responseWrite = responseWrite;
+        }
+
+        @Override
+        public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+            if (responseWrite.isDone() && !closeStarted) {
+                if (promise.setUncancellable()) {
+                    closeStarted = true;
+                    ctx.close(promise);
+                }
+            } else if (!promise.isVoid()) {
+                // The aggregator closes when its response write completes. Wait before closing TLS or TCP output.
+                ctx.channel().closeFuture().addListener(f -> promise.trySuccess());
+            }
+        }
 
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) {

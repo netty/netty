@@ -23,6 +23,7 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
+import io.netty.channel.ChannelPromise;
 import io.netty.util.ReferenceCountUtil;
 
 import java.util.List;
@@ -234,14 +235,15 @@ public abstract class MessageAggregator<I, S, C extends ByteBufHolder, O extends
                 boolean closeAfterWrite = closeAfterContinueResponse(continueResponse);
                 handlingOversizedMessage = ignoreContentAfterContinueResponse(continueResponse);
 
+                final ChannelPromise promise = ctx.newPromise();
                 if (closeAfterWrite) {
-                    prepareToCloseAfterContinueResponse(ctx);
+                    prepareToCloseAfterContinueResponse(ctx, promise);
                 }
-                final ChannelFuture future = ctx.writeAndFlush(continueResponse).addListener(listener);
+                ctx.writeAndFlush(continueResponse, promise).addListener(listener);
 
                 if (closeAfterWrite) {
                     handleIncompleteAggregateDuringClose = false;
-                    future.addListener(ChannelFutureListener.CLOSE);
+                    promise.addListener(ChannelFutureListener.CLOSE);
                     return;
                 }
                 if (handlingOversizedMessage) {
@@ -364,7 +366,7 @@ public abstract class MessageAggregator<I, S, C extends ByteBufHolder, O extends
      * Called before writing a continue response for which {@link #closeAfterContinueResponse(Object)}
      * returned {@code true}.
      */
-    protected void prepareToCloseAfterContinueResponse(ChannelHandlerContext ctx) { }
+    protected void prepareToCloseAfterContinueResponse(ChannelHandlerContext ctx, ChannelFuture responseWrite) { }
 
     /**
      * Determine if all objects for the current request/response should be ignored or not.

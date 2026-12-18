@@ -18,6 +18,7 @@ package io.netty.handler.codec.http;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
@@ -140,17 +141,52 @@ class HttpServerLingeringCloseTest {
     }
 
     @ParameterizedTest
+    @CsvSource({
+            "Connection: close, false",
+            "Expect: 100-continue, false",
+            "Connection: close, true",
+            "Expect: 100-continue, true"
+    })
+    void closeWaitsForQueuedRejection(String header, boolean tls) throws Exception {
+        aggregator.setCloseTimeoutMillis(60000);
+        CompletableFuture<ChannelHandlerContext> flushAttempted = new CompletableFuture<ChannelHandlerContext>();
+        ChannelHandler flushGate = new ChannelOutboundHandlerAdapter() {
+            @Override
+            public void flush(ChannelHandlerContext ctx) {
+                flushAttempted.complete(ctx);
+            }
+        };
+        X509Bundle cert = tls ? newCertificate() : null;
+        try (Socket peer = tls ? clientSslContext(cert).getSocketFactory().createSocket() : new Socket()) {
+            Channel child = tls ? connect(peer, true, serverSslHandler(cert), flushGate)
+                    : connect(peer, true, flushGate);
+            sendRequest(peer, header + "\r\n");
+            ChannelHandlerContext flushContext = flushAttempted.get(10, TimeUnit.SECONDS);
+
+            ChannelFuture close = child.close();
+            child.eventLoop().submit(() -> {
+                flushContext.flush();
+            }).sync();
+
+            assertThat(readResponse(peer, 413).read()).isEqualTo(-1);
+            if (tls) {
+                peer.close();
+            } else {
+                assertThat(close.isDone()).isFalse();
+                peer.shutdownOutput();
+            }
+            close.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(longs = { 0, 10000 })
     void tlsPeerReceives413AndOrderlyShutdown(long closeNotifyReadTimeoutMillis) throws Exception {
-        X509Bundle cert = new CertificateBuilder().subject("CN=localhost").setIsCertificateAuthority(true)
-                .buildSelfSigned();
-        SslHandler ssl = SslContextBuilder.forServer(cert.toKeyManagerFactory()).sslProvider(SslProvider.JDK)
-                .build().newHandler(ByteBufAllocator.DEFAULT);
+        X509Bundle cert = newCertificate();
+        SslHandler ssl = serverSslHandler(cert);
         ssl.setCloseNotifyReadTimeoutMillis(closeNotifyReadTimeoutMillis);
-        SSLContext clientTls = SSLContext.getInstance("TLS");
-        clientTls.init(null, cert.toTrustManagerFactory().getTrustManagers(), null);
         Channel child;
-        try (Socket peer = clientTls.getSocketFactory().createSocket()) {
+        try (Socket peer = clientSslContext(cert).getSocketFactory().createSocket()) {
             child = connect(peer, true, ssl);
             sendRequest(peer, "Connection: close\r\n");
             BufferedReader response = readResponse(peer, 413);
@@ -163,6 +199,21 @@ class HttpServerLingeringCloseTest {
         }
         ssl.sslCloseFuture().get(10, TimeUnit.SECONDS);
         child.closeFuture().get(3, TimeUnit.SECONDS);
+    }
+
+    private static X509Bundle newCertificate() throws Exception {
+        return new CertificateBuilder().subject("CN=localhost").setIsCertificateAuthority(true).buildSelfSigned();
+    }
+
+    private static SslHandler serverSslHandler(X509Bundle cert) throws Exception {
+        return SslContextBuilder.forServer(cert.toKeyManagerFactory()).sslProvider(SslProvider.JDK)
+                .build().newHandler(ByteBufAllocator.DEFAULT);
+    }
+
+    private static SSLContext clientSslContext(X509Bundle cert) throws Exception {
+        SSLContext clientTls = SSLContext.getInstance("TLS");
+        clientTls.init(null, cert.toTrustManagerFactory().getTrustManagers(), null);
+        return clientTls;
     }
 
     private Channel connect(Socket peer, boolean autoRead, ChannelHandler... handlers) throws Exception {
