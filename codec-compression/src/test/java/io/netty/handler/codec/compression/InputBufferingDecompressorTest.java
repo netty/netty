@@ -86,17 +86,63 @@ public class InputBufferingDecompressorTest {
     }
 
     @Test
-    public void takeOutputReleasesOutputWhenStatusFails() throws DecompressionException {
+    public void takeOutputReportsStatusFailureAfterOutput() throws DecompressionException {
         TestInputBufferingDecompressor decompressor = new TestInputBufferingDecompressor();
         decompressor.statusException = new DecompressionException("status failed");
         ByteBuf input = Unpooled.buffer(2).writeByte(1).writeByte(2);
 
         decompressor.addInput(input);
 
-        assertSame(decompressor.statusException,
+        // the output was decompressed before the failure, so it is not lost
+        ByteBuf output = decompressor.takeOutput();
+        assertEquals(1, output.readableBytes());
+        output.release();
+        assertSame(decompressor.statusException, assertThrows(DecompressionException.class, decompressor::status));
+        decompressor.close();
+    }
+
+    @Test
+    public void takeOutputReportsInputFailureAfterOutput() throws DecompressionException {
+        TestInputBufferingDecompressor decompressor = new TestInputBufferingDecompressor();
+        ByteBuf input = Unpooled.buffer(3).writeByte(1).writeByte(2).writeByte(3);
+        decompressor.addInput(input);
+        decompressor.processInputException = new DecompressionException("input failed");
+        decompressor.needInputAfterOutput = true;
+
+        ByteBuf output = decompressor.takeOutput();
+        assertEquals(1, output.readableBytes());
+        output.release();
+        assertSame(decompressor.processInputException,
+                assertThrows(DecompressionException.class, decompressor::status));
+        decompressor.close();
+        assertEquals(0, input.refCnt());
+    }
+
+    @Test
+    public void takeOutputReleasesEmptyOutputWhenInputFails() throws DecompressionException {
+        TestInputBufferingDecompressor decompressor = new TestInputBufferingDecompressor();
+        decompressor.emptyOutput = true;
+        decompressor.needInputAfterOutput = true;
+        ByteBuf input = Unpooled.buffer(2).writeByte(1).writeByte(2);
+        decompressor.addInput(input);
+        decompressor.processInputException = new DecompressionException("input failed");
+
+        assertSame(decompressor.processInputException,
                 assertThrows(DecompressionException.class, decompressor::takeOutput));
         assertEquals(0, decompressor.lastOutput.refCnt());
         decompressor.close();
+    }
+
+    @Test
+    public void rejectsBufferedInputAfterCompletion() throws DecompressionException {
+        TestInputBufferingDecompressor decompressor = new TestInputBufferingDecompressor();
+        ByteBuf input = Unpooled.buffer(2).writeByte(1).writeByte(2);
+        decompressor.addInput(input);
+        decompressor.complete = true;
+
+        assertThrows(DecompressionException.class, decompressor::status);
+        decompressor.close();
+        assertEquals(0, input.refCnt());
     }
 
     @Test
@@ -115,6 +161,9 @@ public class InputBufferingDecompressorTest {
         int processInputCalls;
         DecompressionException processInputException;
         DecompressionException statusException;
+        boolean needInputAfterOutput;
+        boolean emptyOutput;
+        boolean complete;
         ByteBuf lastOutput;
 
         TestInputBufferingDecompressor() {
@@ -134,8 +183,13 @@ public class InputBufferingDecompressorTest {
 
         @Override
         ByteBuf processOutput(ByteBuf buf) {
-            ByteBuf output = allocator.buffer(buf.readableBytes());
-            output.writeBytes(buf);
+            if (emptyOutput) {
+                lastOutput = allocator.buffer(0);
+                return lastOutput;
+            }
+            int length = needInputAfterOutput ? buf.readableBytes() - 1 : buf.readableBytes();
+            ByteBuf output = allocator.buffer(length);
+            output.writeBytes(buf, length);
             lastOutput = output;
             return output;
         }
@@ -145,11 +199,14 @@ public class InputBufferingDecompressorTest {
         }
 
         @Override
-        public Status status() throws DecompressionException {
+        Status status0() throws DecompressionException {
             if (statusException != null) {
                 throw statusException;
             }
-            return available() == 0 ? Status.NEED_INPUT : Status.NEED_OUTPUT;
+            if (complete) {
+                return Status.COMPLETE;
+            }
+            return available() == 0 || needInputAfterOutput ? Status.NEED_INPUT : Status.NEED_OUTPUT;
         }
     }
 }
