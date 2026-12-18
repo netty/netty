@@ -124,6 +124,57 @@ jobs:
         uses: ./.github/actions/thread-dump-jvms
         if: ${{ cancelled() }}
 
+  # The wrapper (and so every other job) uses Maven 3. This job makes sure the build keeps working with Maven 4 too.
+  verify-pr-maven4:
+    runs-on: ubuntu-22.04
+    env:
+      # When bumping, take the checksum from the .sha512 file next to the zip on Maven Central.
+      MAVEN4_VERSION: 4.0.0-rc-7
+      MAVEN4_SHA512: 7eda14fa057d673a8866affeecb4296d2f50c2acb91b6a46e8ac993446ebe4d7236d70f418bd4eb5f344dc86ef403bb6d2bb3f02ca4da9261ba3657fd3a12753
+    steps:
+      # Pinned to v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # Maven 4 needs Java 17 or newer to run, this branch needs Java 25 to build like the other jobs.
+      - name: Set up JDK 25
+        # Pinned to v6.0.1
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: 'zulu'
+          java-version: '25'
+
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
+      # Restore .m2/repository, it is seeded by ci-maven-cache.yml and never written by this job
+      - name: Restore local Maven repository
+        # Pinned to v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-maven-linux-
+
+      - name: Install Maven ${{ env.MAVEN4_VERSION }}
+        run: |
+          set -eu
+          curl --fail --silent --show-error --location --retry 5 --retry-delay 10 --retry-all-errors \
+            --output "$RUNNER_TEMP/maven4.zip" \
+            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN4_VERSION}/apache-maven-${MAVEN4_VERSION}-bin.zip"
+          echo "${MAVEN4_SHA512}  $RUNNER_TEMP/maven4.zip" | sha512sum --check -
+          unzip -q "$RUNNER_TEMP/maven4.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/apache-maven-${MAVEN4_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Verify with Maven 4
+        run: mvn -V -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true
+
+      - name: print JVM thread dumps when cancelled
+        uses: ./.github/actions/thread-dump-jvms
+        if: ${{ cancelled() }}
+
   build-pr-windows:
     runs-on: windows-2022
     name: windows-x86_64-java25-boringssl
