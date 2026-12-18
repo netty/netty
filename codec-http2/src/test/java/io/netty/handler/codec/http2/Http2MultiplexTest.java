@@ -1710,14 +1710,14 @@ public abstract class Http2MultiplexTest<C extends Http2FrameCodec> {
     }
 
     @Test
-    public void readRequestedFromChannelReadNotLostWhenManyDataFramesArriveInOneParentRead() {
+    public void readRequestedFromChannelReadNotLostWhenManyDataFramesArriveInOneParentRead() throws Exception {
         // More DATA frames than the parent's read-complete pending queue holds, all decoded in one parent read.
         final int dataFrames = 2 * Http2CodecUtil.SMALLEST_MAX_CONCURRENT_STREAMS;
         final AtomicInteger dataFramesRead = new AtomicInteger();
         FlushSniffer flushSniffer = new FlushSniffer();
         parentChannel.pipeline().addFirst(flushSniffer);
 
-        Http2StreamChannel childChannel = newInboundStream(3, false, new ChannelInboundHandlerAdapter() {
+        Http2StreamChannel childChannel = newInboundStream(3, false, new ChannelInboundHandler() {
             @Override
             public void channelRead(ChannelHandlerContext ctx, Object msg) {
                 if (msg instanceof Http2DataFrame) {
