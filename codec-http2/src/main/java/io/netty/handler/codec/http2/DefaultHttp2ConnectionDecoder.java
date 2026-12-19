@@ -762,6 +762,12 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                 return;
             }
 
+            if (stream.state() == Http2Stream.State.RESERVED_REMOTE) {
+                // RFC 9113, section 5.1: only HEADERS, RST_STREAM and PRIORITY are allowed in reserved (remote)
+                throw connectionError(PROTOCOL_ERROR, "WINDOW_UPDATE received for reserved (remote) stream %d",
+                        streamId);
+            }
+
             // Update the outbound flow control window.
             encoder.flowController().incrementWindowSize(stream, windowSizeIncrement);
 
