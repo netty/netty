@@ -460,6 +460,17 @@ public class Http2FrameCodecTest {
     }
 
     @Test
+    public void rejectedStreamCreationResetsPeerStream() {
+        frameCodec.connection().remote().maxActiveStreams(0);
+        frameInboundWriter.writeInboundHeaders(3, request, 0, true);
+
+        verify(frameWriter).writeRstStream(eqFrameCodecCtx(), eq(3), eq(Http2Error.REFUSED_STREAM.code()),
+                anyChannelPromise());
+        assertThat(frameCodec.connection().stream(3)).isNull();
+        assertThat(channel.isActive()).isTrue();
+    }
+
+    @Test
     public void validateRequiredPseudoHeadersOptionRejectsMalformedRequest() throws Exception {
         // Verify the builder option is propagated into the decoder end-to-end.
         setUp(Http2FrameCodecBuilder.forServer().validateRequiredPseudoHeaders(true), new Http2Settings());
