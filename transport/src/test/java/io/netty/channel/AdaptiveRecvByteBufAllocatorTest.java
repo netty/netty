@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 
@@ -94,6 +95,33 @@ public class AdaptiveRecvByteBufAllocatorTest {
             allocRead(handle, alloc, 4096, i % 3 == 2 ? 2048 : lowReadSize);
             handle.readComplete();
             assertThat(handle.guess()).isEqualTo(4096);
+        }
+    }
+
+    @Test
+    public void repeatedSmallReadSequencesKeepBufferSize() {
+        AdaptiveRecvByteBufAllocator allocator = new AdaptiveRecvByteBufAllocator(64, 512, 65536);
+        RecvByteBufAllocator.ExtendedHandle handle = (RecvByteBufAllocator.ExtendedHandle) allocator.newHandle();
+        // Previously, two 492-byte reads shrank to 496, and the next full read caused growth.
+        for (int i = 0; i < 18; i++) {
+            handle.reset(config);
+            allocRead(handle, alloc, 512, i % 3 == 2 ? 496 : 492);
+            handle.readComplete();
+            assertThat(handle.guess()).isEqualTo(512);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "512, 496, 480", "1024, 512, 496" })
+    public void shrinksAtSmallBufferThreshold(int initial, int target, int threshold) {
+        AdaptiveRecvByteBufAllocator allocator = new AdaptiveRecvByteBufAllocator(64, initial, 65536);
+        RecvByteBufAllocator.ExtendedHandle handle = (RecvByteBufAllocator.ExtendedHandle) allocator.newHandle();
+        // Read completion must apply the same threshold on both sides of the boundary.
+        for (int i = 0; i < 2; i++) {
+            handle.reset(config);
+            allocRead(handle, alloc, initial, threshold);
+            handle.readComplete();
+            assertThat(handle.guess()).isEqualTo(i == 0 ? initial : target);
         }
     }
 
