@@ -461,7 +461,8 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
                     final HeadersBlockBuilder hdrBlockBuilder = headersBlockBuilder();
                     hdrBlockBuilder.addFragment(fragment, len, ctx.alloc(), endOfHeaders);
                     if (endOfHeaders) {
-                        listener.onHeadersRead(ctx, headersStreamId, hdrBlockBuilder.headers(), streamDependency,
+                        Http2Headers headers = hdrBlockBuilder.decodeHeadersFrame();
+                        listener.onHeadersRead(ctx, headersStreamId, headers, streamDependency,
                                 weight, exclusive, padding, headersFlags.endOfStream());
                     }
                 }
@@ -487,8 +488,8 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
                 final HeadersBlockBuilder hdrBlockBuilder = headersBlockBuilder();
                 hdrBlockBuilder.addFragment(fragment, len, ctx.alloc(), endOfHeaders);
                 if (endOfHeaders) {
-                    listener.onHeadersRead(ctx, headersStreamId, hdrBlockBuilder.headers(), padding,
-                                    headersFlags.endOfStream());
+                    Http2Headers headers = hdrBlockBuilder.decodeHeadersFrame();
+                    listener.onHeadersRead(ctx, headersStreamId, headers, padding, headersFlags.endOfStream());
                 }
             }
         };
@@ -773,6 +774,15 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
                 return headersDecoder.decodeHeaders(streamId, headerBlock);
             } finally {
                 close();
+            }
+        }
+
+        Http2Headers decodeHeadersFrame() throws Http2Exception {
+            try {
+                return headers();
+            } catch (Http2Exception.StreamException e) {
+                e.markHeadersFrameDecodeError();
+                throw e;
             }
         }
 
