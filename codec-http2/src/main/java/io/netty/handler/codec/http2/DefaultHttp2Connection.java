@@ -197,6 +197,10 @@ public class DefaultHttp2Connection implements Http2Connection {
         return remoteEndpoint.mayHaveCreatedStream(streamId) || localEndpoint.mayHaveCreatedStream(streamId);
     }
 
+    boolean remoteStreamAtOrBeforeLastRefused(int streamId) {
+        return streamId <= remoteEndpoint.lastStreamRefused && remoteEndpoint.isValidStreamId(streamId);
+    }
+
     @Override
     public int numActiveStreams() {
         return activeStreams.size();
@@ -754,10 +758,12 @@ public class DefaultHttp2Connection implements Http2Connection {
          * This is an always increasing sequence number used to hash {@link DefaultStream} instances.
          */
         private long lastCreatedStreamIdentity;
+        private int lastStreamCreated;
+        private int lastStreamRefused;
         /**
          * The minimum stream ID allowed when creating the next stream. This only applies at the time the stream is
-         * created. If the ID of the stream being created is less than this value, stream creation will fail. Upon
-         * successful creation of a stream, this value is incremented to the next valid stream ID.
+         * created. If the ID of the stream being created is less than this value, stream creation will fail. This
+         * advances after successful stream creation or when a remote stream is refused at the stream limit.
          */
         private int nextStreamIdToCreate;
         /**
@@ -806,12 +812,11 @@ public class DefaultHttp2Connection implements Http2Connection {
             return nextReservationStreamId >= 0 ? nextReservationStreamId += 2 : nextReservationStreamId;
         }
 
-        private void incrementExpectedStreamId(int streamId) {
+        private void advanceExpectedStreamId(int streamId) {
             if (streamId > nextReservationStreamId && nextReservationStreamId >= 0) {
                 nextReservationStreamId = streamId;
             }
             nextStreamIdToCreate = streamId + 2;
-            ++numStreams;
         }
 
         @Override
@@ -821,7 +826,7 @@ public class DefaultHttp2Connection implements Http2Connection {
 
         @Override
         public boolean mayHaveCreatedStream(int streamId) {
-            return isValidStreamId(streamId) && streamId <= lastStreamCreated();
+            return isValidStreamId(streamId) && streamId <= Math.max(lastStreamCreated, lastStreamRefused);
         }
 
         @Override
@@ -839,8 +844,6 @@ public class DefaultHttp2Connection implements Http2Connection {
 
             // Create and initialize the stream.
             DefaultStream stream = new DefaultStream(lastCreatedStreamIdentity, streamId, state);
-
-            incrementExpectedStreamId(streamId);
 
             addStream(stream);
 
@@ -877,14 +880,16 @@ public class DefaultHttp2Connection implements Http2Connection {
             // Create and initialize the stream.
             DefaultStream stream = new DefaultStream(lastCreatedStreamIdentity, streamId, state);
 
-            incrementExpectedStreamId(streamId);
-
             // Register the stream.
             addStream(stream);
             return stream;
         }
 
         private void addStream(DefaultStream stream) {
+            advanceExpectedStreamId(stream.id());
+            lastStreamCreated = stream.id();
+            ++numStreams;
+
             // Add the stream to the map and priority tree.
             streamMap.put(stream.id(), stream);
 
@@ -929,11 +934,7 @@ public class DefaultHttp2Connection implements Http2Connection {
 
         @Override
         public int lastStreamCreated() {
-            // Stream ids are always incremented by 2 so just subtract it. This is even ok in the case
-            // of nextStreamIdToCreate overflown as it will just return the correct positive number.
-            // Use max(...) to ensure we return the correct value for the case when its a client and no stream
-            // was created yet.
-            return Math.max(0, nextStreamIdToCreate - 2);
+            return lastStreamCreated;
         }
 
         @Override
@@ -992,6 +993,13 @@ public class DefaultHttp2Connection implements Http2Connection {
             }
             boolean isReserved = state == RESERVED_LOCAL || state == RESERVED_REMOTE;
             if (!isReserved && !canOpenStream() || isReserved && numStreams >= maxStreams) {
+                if (!isLocal()) {
+                    // Record the refused stream id so frames the remote peer already sent for it are treated as
+                    // frames on a closed stream and not on an idle stream. See RFC 9113, sections 5.1 and 5.4.2.
+                    lastStreamRefused = streamId;
+                    advanceExpectedStreamId(streamId);
+                }
+
                 throw streamError(streamId, REFUSED_STREAM, "Maximum active streams violated for this endpoint: " +
                         (isReserved ? maxStreams : maxActiveStreams));
             }

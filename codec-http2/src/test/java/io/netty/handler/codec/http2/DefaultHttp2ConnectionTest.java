@@ -16,7 +16,9 @@
 package io.netty.handler.codec.http2;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -36,10 +38,13 @@ import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 
 import javax.annotation.Nonnull;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static java.lang.Integer.MAX_VALUE;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -862,6 +867,100 @@ public class DefaultHttp2ConnectionTest {
                 }
             });
             assertEquals(Http2Error.REFUSED_STREAM, e.error());
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void refusedRemoteStreamShouldBeTreatedAsClosed() throws Http2Exception {
+        server.remote().maxActiveStreams(1);
+        Http2Stream active = server.remote().createStream(1, false);
+
+        Http2Exception e = assertThrows(Http2Exception.class, () -> server.remote().createStream(3, false));
+        assertEquals(Http2Error.REFUSED_STREAM, e.error());
+
+        assertTrue(server.streamMayHaveExisted(3));
+        assertEquals(1, server.remote().lastStreamCreated());
+        assertNull(server.stream(3));
+        assertEquals(1, server.numActiveStreams());
+
+        active.close();
+        assertThrows(Http2Exception.ClosedStreamCreationException.class,
+                () -> server.remote().createStream(3, false));
+        assertEquals(5, server.remote().createStream(5, false).id());
+    }
+
+    @Test
+    public void framesOnRefusedStreamShouldNotSendAnotherReset() throws Exception {
+        Http2ConnectionHandler handler = new Http2ConnectionHandlerBuilder()
+                .frameListener(new Http2FrameAdapter())
+                .initialSettings(new Http2Settings().maxConcurrentStreams(1))
+                .build();
+
+        EmbeddedChannel channel = new EmbeddedChannel(handler);
+        try {
+            assertFalse(channel.writeInbound(Http2CodecUtil.connectionPrefaceBuf()));
+            Http2FrameInboundWriter writer = new Http2FrameInboundWriter(channel);
+            writer.writeInboundSettings(new Http2Settings());
+
+            Http2Headers headers = new DefaultHttp2Headers()
+                    .method("POST").path("/").scheme("https").authority("example.com");
+            writer.writeInboundHeaders(1, headers, 0, false);
+
+            // Stream 3 exceeds the limit and is refused, frames the client sent before it saw the
+            // RST_STREAM must not close the connection.
+            writer.writeInboundHeaders(3, headers, 0, false);
+            Http2Connection connection = handler.connection();
+            assertNull(connection.stream(3));
+
+            writer.writeInboundRstStream(1, Http2Error.CANCEL.code());
+            writer.writeInboundHeaders(5, headers, 0, false);
+            assertNotNull(connection.stream(5));
+
+            Http2LocalFlowController flowController = handler.decoder().flowController();
+            Http2Stream connectionStream = connection.connectionStream();
+            int window = flowController.windowSize(connectionStream);
+            byte[] data = { 1, 2, 3 };
+            writer.writeInboundData(3, Unpooled.wrappedBuffer(data), 0, false);
+            assertEquals(window - data.length, flowController.windowSize(connectionStream));
+            assertEquals(0, flowController.unconsumedBytes(connectionStream));
+
+            Http2Headers trailers = new DefaultHttp2Headers().add("x-trailer", "value");
+            writer.writeInboundHeaders(3, trailers, 0, true);
+            writer.writeInboundWindowUpdate(3, 1024);
+            writer.writeInboundRstStream(3, Http2Error.CANCEL.code());
+
+            writer.writeInboundRstStream(5, Http2Error.CANCEL.code());
+            // reference the HPACK entry added by the late trailer
+            writer.writeInboundHeaders(7, headers.add(trailers), 0, false);
+
+            assertFalse(connection.goAwaySent());
+            assertTrue(channel.isActive());
+            assertNotNull(connection.stream(7));
+
+            List<Long> resetErrors = new ArrayList<>();
+            DefaultHttp2FrameReader reader = new DefaultHttp2FrameReader();
+            CompositeByteBuf frames = Unpooled.compositeBuffer();
+            try {
+                for (ByteBuf buf; (buf = channel.readOutbound()) != null;) {
+                    frames.addComponent(true, buf);
+                }
+
+                reader.readFrame(channel.pipeline().context(handler), frames, new Http2FrameAdapter() {
+                    @Override
+                    public void onRstStreamRead(ChannelHandlerContext ctx, int streamId, long errorCode) {
+                        assertEquals(3, streamId);
+                        resetErrors.add(errorCode);
+                    }
+                });
+                assertFalse(frames.isReadable());
+            } finally {
+                frames.release();
+                reader.close();
+            }
+
+            assertThat(resetErrors).containsExactly(Http2Error.REFUSED_STREAM.code());
         } finally {
             channel.finishAndReleaseAll();
         }
