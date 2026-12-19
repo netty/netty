@@ -204,6 +204,12 @@ public final class KQueueIoHandler implements IoHandler {
     }
 
     private int kqueueWait(int timeoutSec, int timeoutNs) throws IOException {
+        // kevent(...) reports a change that failed (e.g. EV_DELETE for an fd that was already closed) as an EV_ERROR
+        // event, but only as long as there is room left in the eventlist. Otherwise it fails and does not apply the
+        // remaining changes. As the changelist is not cleared in this case we would try again and fail with the same
+        // changes forever, so ensure the eventlist can always hold an EV_ERROR event for every change. This might grow
+        // the eventlist beyond maxEvents, but that is better than not being able to process any events at all.
+        eventList.ensureCapacity(changeList.size());
         int numEvents = Native.keventWait(kqueueFd.intValue(), changeList, eventList, timeoutSec, timeoutNs);
         changeList.clear();
         return numEvents;
