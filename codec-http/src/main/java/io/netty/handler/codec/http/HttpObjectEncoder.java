@@ -336,6 +336,7 @@ public abstract class HttpObjectEncoder<H extends HttpMessage> extends MessageTo
                 encodeInitialLine(buf, m);
 
                 sanitizeHeadersBeforeEncode(m, state == ST_CONTENT_ALWAYS_EMPTY);
+                removeConflictingContentLength(state, m);
 
                 encodeHeaders(m.headers(), buf);
                 ByteBufUtil.writeShortBE(buf, CRLF_SHORT);
@@ -536,6 +537,7 @@ public abstract class HttpObjectEncoder<H extends HttpMessage> extends MessageTo
                     HttpUtil.isTransferEncodingChunked(m) ? ST_CONTENT_CHUNK : ST_CONTENT_NON_CHUNK;
 
             sanitizeHeadersBeforeEncode(m, nextState == ST_CONTENT_ALWAYS_EMPTY);
+            removeConflictingContentLength(nextState, m);
 
             encodeHeaders(m.headers(), buf);
             ByteBufUtil.writeShortBE(buf, CRLF_SHORT);
@@ -600,6 +602,27 @@ public abstract class HttpObjectEncoder<H extends HttpMessage> extends MessageTo
      */
     protected void sanitizeHeadersBeforeEncode(@SuppressWarnings("unused") H msg, boolean isAlwaysEmpty) {
         // noop
+    }
+
+    /**
+     * Drops a {@code Content-Length} header that conflicts with the chunked transfer coding this encoder is about
+     * to write for the message.
+     * <p>
+     * <a href="https://www.rfc-editor.org/rfc/rfc9112.html#section-6.1-15">RFC 9112, Section 6.1</a> states that a
+     * sender must not send a {@code Content-Length} header field in a message that also carries a
+     * {@code Transfer-Encoding} header field. A recipient that uses {@code Content-Length} to find the end of the
+     * message disagrees about the message boundary with one that applies
+     * <a href="https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3-2.3">Section 6.3</a> and prefers the chunked
+     * coding, which is the desync behind request smuggling and response splitting. The chunked coding written here
+     * already delimits the body, so the header is dropped rather than put on the wire.
+     * <p>
+     * {@link HttpObjectDecoder} rejects such a message on the inbound side, see
+     * {@link HttpObjectDecoder#handleTransferEncodingChunkedWithContentLength(HttpMessage)}.
+     */
+    private static void removeConflictingContentLength(int state, HttpMessage msg) {
+        if (state == ST_CONTENT_CHUNK && msg.headers().contains(HttpHeaderNames.CONTENT_LENGTH)) {
+            msg.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
+        }
     }
 
     /**
