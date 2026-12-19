@@ -17,6 +17,7 @@ package io.netty.handler.codec.quic;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOption;
@@ -42,6 +43,13 @@ import java.util.function.Function;
  */
 final class QuicheQuicServerCodec extends QuicheQuicCodec {
     private static final InternalLogger LOGGER = InternalLoggerFactory.getInstance(QuicheQuicServerCodec.class);
+
+    // Use the class name to guard the access to EpollDatagramChannel. The dependency on
+    // netty-transport-classes-epoll is optional for this module, so the class might not be present at runtime
+    // (for example when the NIO transport is used). In this case we must not try to resolve it.
+    private static final String EPOLL_DATAGRAM_CHANNEL_CLASS_NAME =
+            "io.netty.channel.epoll.EpollDatagramChannel";
+
     private final Function<QuicChannel, ? extends QuicSslEngine> sslEngineProvider;
     private final Executor sslTaskExecutor;
     private final QuicConnectionIdGenerator connectionIdAddressGenerator;
@@ -88,6 +96,37 @@ final class QuicheQuicServerCodec extends QuicheQuicCodec {
     protected void handlerAdded(ChannelHandlerContext ctx, int localConnIdLength) {
         connIdBuffer = Quiche.allocateNativeOrder(localConnIdLength);
         mintTokenBuffer = Unpooled.directBuffer(tokenHandler.maxTokenLength());
+        if (ctx.channel().isActive()) {
+            // channelActive(...) will not be fired again if the codec is added to a channel that is already
+            // active. Try to enable the option here as well in this case.
+            maybeEnableRecvOrigDstAddr(ctx.channel());
+        }
+    }
+
+    @Override
+    public void channelActive(ChannelHandlerContext ctx) throws Exception {
+        maybeEnableRecvOrigDstAddr(ctx.channel());
+        super.channelActive(ctx);
+    }
+
+    private static void maybeEnableRecvOrigDstAddr(Channel channel) {
+        if (!EPOLL_DATAGRAM_CHANNEL_CLASS_NAME.equals(channel.getClass().getName())) {
+            return;
+        }
+        SocketAddress localAddress = channel.localAddress();
+        if (!(localAddress instanceof InetSocketAddress) ||
+                !((InetSocketAddress) localAddress).getAddress().isAnyLocalAddress()) {
+            // If the channel is bound to a specific address the recipient of a DatagramPacket is already the
+            // address the client connected to, so there is no need to enable IP_RECVORIGDSTADDR.
+            return;
+        }
+        try {
+            // The channel is bound to a wildcard address, so we need to enable IP_RECVORIGDSTADDR to be able
+            // to report the address the client connected to as the local address of the QuicChannel.
+            EpollQuicUtils.enableRecvOrigDstAddr(channel);
+        } catch (Exception e) {
+            LOGGER.debug("Unable to enable IP_RECVORIGDSTADDR", e);
+        }
     }
 
     @Override
