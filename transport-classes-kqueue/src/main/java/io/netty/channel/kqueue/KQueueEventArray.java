@@ -86,6 +86,15 @@ final class KQueueEventArray {
                 fflags, data, udata);
     }
 
+    /**
+     * Ensure this {@link KQueueEventArray} can store at least {@code minCapacity} {@code kevent}s.
+     */
+    void ensureCapacity(int minCapacity) {
+        while (capacity < minCapacity) {
+            realloc(true);
+        }
+    }
+
     private void reallocIfNeeded() {
         if (size == capacity) {
             realloc(true);

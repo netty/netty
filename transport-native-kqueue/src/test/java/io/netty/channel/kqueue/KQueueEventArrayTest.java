@@ -59,6 +59,22 @@ public class KQueueEventArrayTest {
     }
 
     @Test
+    public void testEnsureCapacity() {
+        array = new KQueueEventArray(2);
+        array.evSet(1, Native.EVFILT_READ, Native.EV_ADD_ENABLE, 0, 10, 100);
+
+        array.ensureCapacity(2);
+        assertEquals(2, array.capacity());
+
+        array.ensureCapacity(7);
+        assertTrue(array.capacity() >= 7);
+        assertEquals(1, array.size());
+        assertEquals(1, array.fd(0));
+        assertEquals(10L, array.data(0));
+        assertEquals(100L, array.udata(0));
+    }
+
+    @Test
     public void testReallocGrowsCapacityAndKeepsContent() {
         array = new KQueueEventArray(2);
         array.evSet(1, Native.EVFILT_READ, Native.EV_ADD_ENABLE, 0, 10, 100);
