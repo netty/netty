@@ -712,6 +712,33 @@ public class DefaultHttp2ConnectionDecoderTest {
     }
 
     @Test
+    public void connectRequestWithSchemeRejectedWhenEnabled() throws Exception {
+        when(connection.isServer()).thenReturn(true);
+        // RFC 9113, 8.5: :scheme must be omitted on a CONNECT request.
+        Http2Headers headers = new DefaultHttp2Headers().method("CONNECT").authority("example.org:443")
+                .scheme("https");
+        assertThat(assertHeadersRejected(strictDecode(), headers, false).getMessage()).contains(":scheme");
+    }
+
+    @Test
+    public void connectRequestWithPathRejectedWhenEnabled() throws Exception {
+        when(connection.isServer()).thenReturn(true);
+        // RFC 9113, 8.5: :path must be omitted on a CONNECT request.
+        Http2Headers headers = new DefaultHttp2Headers().method("CONNECT").authority("example.org:443")
+                .path("/admin");
+        assertThat(assertHeadersRejected(strictDecode(), headers, false).getMessage()).contains(":path");
+    }
+
+    @Test
+    public void extendedConnectMissingAuthorityRejectedWhenEnabled() throws Exception {
+        when(connection.isServer()).thenReturn(true);
+        // Extended CONNECT (RFC 8441) still carries the tunnel target in :authority.
+        Http2Headers headers = new DefaultHttp2Headers().method("CONNECT").scheme("https").path("/chat");
+        headers.add(Http2Headers.PseudoHeaderName.PROTOCOL.value(), "websocket");
+        assertThat(assertHeadersRejected(strictDecode(), headers, false).getMessage()).contains(":authority");
+    }
+
+    @Test
     public void extendedConnectRequiresSchemeAndPathWhenEnabled() throws Exception {
         when(connection.isServer()).thenReturn(true);
         // Extended CONNECT (RFC 8441) is identified by :protocol and must include :scheme and :path.
