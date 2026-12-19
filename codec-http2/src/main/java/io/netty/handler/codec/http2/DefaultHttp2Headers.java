@@ -95,6 +95,13 @@ public class DefaultHttp2Headers
         @Override
         public void validate(CharSequence value) {
             int index = HttpHeaderValidationUtil.validateValidHeaderValue(value);
+            int last = value.length() - 1;
+            // RFC 9113 section 8.2.1 also prohibits trailing SP and HTAB
+            if (index == -1 && last > 0) {
+                char c = value.charAt(last);
+                index = c == ' ' || c == '\t' ? last : -1;
+            }
+
             if (index != -1) {
                 throw new IllegalArgumentException("a header value contains prohibited character 0x" +
                         Integer.toHexString(value.charAt(index)) + " at index " + index + '.');

@@ -429,13 +429,14 @@ public class Http2StreamFrameToHttpObjectCodecTest {
     public void testDowngradeHeadersRejectsNonHttpSchemeAuthorityWithUserInfo() {
         for (String scheme : new String[] {"ftp", "foo", "https\t"}) {
             for (boolean endStream : new boolean[] {false, true}) {
-                final EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
-                final Http2Headers headers = new DefaultHttp2Headers();
+                // let the downgrade codec check the malformed scheme
+                final Http2Headers headers = new DefaultHttp2Headers(true, false, 16);
                 headers.method("GET");
                 headers.scheme(scheme);
                 headers.authority("trusted.example@attacker.example");
                 headers.path("/admin");
 
+                final EmbeddedChannel ch = new EmbeddedChannel(new Http2StreamFrameToHttpObjectCodec(true));
                 try {
                     DecoderException exception = assertThrows(DecoderException.class,
                         () -> ch.writeInbound(new DefaultHttp2HeadersFrame(headers, endStream)), scheme);

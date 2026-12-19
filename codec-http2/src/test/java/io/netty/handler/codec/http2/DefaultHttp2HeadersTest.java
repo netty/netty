@@ -73,6 +73,22 @@ public class DefaultHttp2HeadersTest {
         });
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"a ", "a\t"})
+    void headerValueWithTrailingWhitespaceIsRejected(String value) {
+        Http2Headers headers = new DefaultHttp2Headers();
+        assertThrows(IllegalArgumentException.class, () -> headers.add("headername", value));
+        assertThrows(IllegalArgumentException.class, () -> headers.add("headername", AsciiString.of(value)));
+        assertThrows(IllegalArgumentException.class, () -> headers.authority(value));
+    }
+
+    @Test
+    void headerValueWithTrailingWhitespaceIsAllowedWithoutValueValidation() {
+        Http2Headers headers = new DefaultHttp2Headers(true, false, 16);
+        headers.add("headername", "a ");
+        assertEquals("a ", headers.get("headername").toString());
+    }
+
     @Test
     public void testPseudoHeadersMustComeFirstWhenIterating() {
         Http2Headers headers = newHeaders();
