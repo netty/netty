@@ -17,11 +17,13 @@ package io.netty.resolver.dns;
 
 import io.netty.util.concurrent.FastThreadLocal;
 import io.netty.util.concurrent.FastThreadLocalThread;
-import io.netty.util.internal.InternalThreadLocalMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.lang.ref.WeakReference;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -42,16 +44,41 @@ class ThreadLocalNameServerAddressStreamTest {
             ThreadLocalNameServerAddressStream stream =
                     new ThreadLocalNameServerAddressStream(hostname -> ADDRESSES.stream(), "example.com");
             stream.next();
-            int indexesBefore = InternalThreadLocalMap.lastVariableIndex();
             int entriesBefore = FastThreadLocal.size();
             for (int i = 0; i < 64; i++) {
                 DnsServerAddressStream duplicate = stream.duplicate();
                 duplicate.next();
                 duplicate.size();
             }
-            assertTrue(FastThreadLocal.size() - entriesBefore <= 1,
-                    "duplicating 64 times retained " + (FastThreadLocal.size() - entriesBefore) + " entries");
-            assertEquals(0, InternalThreadLocalMap.lastVariableIndex() - indexesBefore);
+            assertEquals(entriesBefore, FastThreadLocal.size());
+        });
+    }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    void droppedDuplicatesAreCollected() throws Exception {
+        runOnFastThreadLocalThread(() -> {
+            List<WeakReference<DnsServerAddressStream>> refs = new ArrayList<>();
+            ThreadLocalNameServerAddressStream stream = new ThreadLocalNameServerAddressStream(hostname -> {
+                DnsServerAddressStream s = ADDRESSES.stream();
+                refs.add(new WeakReference<>(s));
+                return s;
+            }, "example.com");
+            for (int i = 0; i < 16; i++) {
+                stream.duplicate().next();
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            boolean cleared = false;
+            while (!cleared && System.nanoTime() < deadline) {
+                System.gc();
+                stream.next();
+                cleared = true;
+                for (int i = 0; i < refs.size() - 1; i++) {
+                    cleared &= refs.get(i).get() == null;
+                }
+                Thread.sleep(10);
+            }
+            assertTrue(cleared, "dropped duplicates were never collected");
         });
     }
 
