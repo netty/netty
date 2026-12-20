@@ -527,9 +527,17 @@ public final class MqttMessageBuilders {
         PubAckBuilder() {
         }
 
+        /**
+         * @deprecated Use the reasonCode(MqttReasonCodes.PubAck) method.
+         * */
+        @Deprecated
         public PubAckBuilder reasonCode(byte reasonCode) {
             this.reasonCode = reasonCode;
             return this;
+        }
+
+        public PubAckBuilder reasonCode(MqttReasonCodes.PubAck reasonCode) {
+            return reasonCode(reasonCode.byteValue());
         }
 
         public PubAckBuilder packetId(int packetId) {
@@ -675,9 +683,17 @@ public final class MqttMessageBuilders {
             return this;
         }
 
+        /**
+         * @deprecated Use the reasonCode(MqttReasonCodes.Disconnect) method.
+         * */
+        @Deprecated
         public DisconnectBuilder reasonCode(byte reasonCode) {
             this.reasonCode = reasonCode;
             return this;
+        }
+
+        public DisconnectBuilder reasonCode(MqttReasonCodes.Disconnect reasonCode) {
+            return reasonCode(reasonCode.byteValue());
         }
 
         public MqttMessage build() {
@@ -703,9 +719,17 @@ public final class MqttMessageBuilders {
             return this;
         }
 
+        /**
+         * @deprecated Use the reasonCode(MqttReasonCodes.Auth) method.
+         * */
+        @Deprecated
         public AuthBuilder reasonCode(byte reasonCode) {
             this.reasonCode = reasonCode;
             return this;
+        }
+
+        public AuthBuilder reasonCode(MqttReasonCodes.Auth reasonCode) {
+            return reasonCode(reasonCode.byteValue());
         }
 
         public MqttMessage build() {
