@@ -37,6 +37,15 @@ import java.util.List;
 
 import static io.netty.channel.unix.Errors.ioResult;
 
+/**
+ * A TCP socket channel that uses Linux io_uring.
+ *
+ * <p>Writing a {@link io.netty.channel.DefaultFileRegion} can use {@code splice(2)}. For files opened with
+ * {@code O_DIRECT}, support for splicing and alignment requirements for the file offset and transfer length
+ * depend on the filesystem and kernel. A splice can fail with {@code EINVAL} or use buffered I/O instead.
+ * Netty does not retry a failed splice using buffered I/O. To avoid this limitation, open the file without
+ * {@code O_DIRECT} or read the file explicitly and write the resulting buffers to the channel.</p>
+ */
 public final class IoUringSocketChannel extends AbstractIoUringStreamChannel implements SocketChannel {
     private final IoUringSocketChannelConfig config;
 
