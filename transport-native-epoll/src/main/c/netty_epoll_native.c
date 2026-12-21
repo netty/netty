@@ -621,10 +621,8 @@ static jint netty_epoll_native_recvmmsg0(JNIEnv* env, jclass clazz, jint fd, jbo
     memset(addr, 0, addrSize);
     int storageSize = sizeof(struct sockaddr_storage);
     int controlSize = CMSG_SPACE(sizeof(int)) + storageSize;
-    char* controls = malloc(controlSize * len);
-    if (controls == NULL) {
-        return -ENOMEM;
-    }
+    // Keep the control buffers on the stack just like msg and addr. Ensure they are suitably aligned for cmsghdr.
+    char controls[controlSize * len] __attribute__((aligned(sizeof(size_t))));
 
     int i;
 
@@ -633,7 +631,6 @@ static jint netty_epoll_native_recvmmsg0(JNIEnv* env, jclass clazz, jint fd, jbo
         if (packet == NULL) {
             // This should never happen but just handle it and return early. This way if GetObjectArrayElement(...)
             // did put an exception on the stack we will see it and not crash.
-            free(controls);
             return -1;
         }
         msg[i].msg_hdr.msg_iov = (struct iovec*) (intptr_t) (*env)->GetLongField(env, packet, packetMemoryAddressFieldId);
@@ -661,7 +658,6 @@ static jint netty_epoll_native_recvmmsg0(JNIEnv* env, jclass clazz, jint fd, jbo
             init_packet(env, packet, &msg[i].msg_hdr, msg[i].msg_len);
         }
     }
-    free(controls);
 
     if (res < 0) {
         return -err;
