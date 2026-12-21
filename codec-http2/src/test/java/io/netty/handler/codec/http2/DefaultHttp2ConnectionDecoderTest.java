@@ -1084,6 +1084,31 @@ public class DefaultHttp2ConnectionDecoderTest {
     }
 
     @Test
+    public void windowUpdateReadForReservedRemoteStreamShouldThrowConnectionError() throws Exception {
+        when(connection.stream(PUSH_STREAM_ID)).thenReturn(pushStream);
+        when(pushStream.state()).thenReturn(RESERVED_REMOTE);
+
+        Http2Exception e = assertThrows(Http2Exception.class,
+                () -> decode().onWindowUpdateRead(ctx, PUSH_STREAM_ID, 10));
+        assertThat(e).isNotInstanceOf(Http2Exception.StreamException.class);
+        assertThat(e.error()).isEqualTo(PROTOCOL_ERROR);
+        verify(remoteFlow, never()).incrementWindowSize(any(Http2Stream.class), anyInt());
+        verify(listener, never()).onWindowUpdateRead(eq(ctx), anyInt(), anyInt());
+    }
+
+    @Test
+    public void windowUpdateReadForReservedLocalStreamShouldSucceed() throws Exception {
+        when(connection.isServer()).thenReturn(true);
+        when(connection.stream(PUSH_STREAM_ID)).thenReturn(pushStream);
+        when(pushStream.state()).thenReturn(RESERVED_LOCAL);
+
+        decode().onWindowUpdateRead(ctx, PUSH_STREAM_ID, 10);
+
+        verify(remoteFlow).incrementWindowSize(pushStream, 10);
+        verify(listener).onWindowUpdateRead(ctx, PUSH_STREAM_ID, 10);
+    }
+
+    @Test
     public void rstStreamReadAfterGoAwayShouldSucceed() throws Exception {
         when(connection.goAwaySent()).thenReturn(true);
         decode().onRstStreamRead(ctx, STREAM_ID, PROTOCOL_ERROR.code());
