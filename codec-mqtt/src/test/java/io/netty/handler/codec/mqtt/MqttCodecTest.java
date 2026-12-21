@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.mockito.stubbing.Answer;
@@ -2072,6 +2073,74 @@ public class MqttCodecTest {
             assertThrows(MqttIdentifierRejectedException.class, () -> MqttEncoder.doEncode(ctx, message));
         } finally {
             payload.release();
+        }
+    }
+
+    /**
+     * Builds a minimal MQTT 3.1.1 CONNECT packet with the Will Flag set and the supplied Will Topic.
+     * Will QoS is 0, clean-session flag set, keepalive 60. Test packets stay small, so a single-byte
+     * Remaining Length is sufficient.
+     */
+    private static ByteBuf buildConnectWithWillTopic(String willTopic) {
+        final byte[] clientIdBytes = CLIENT_ID.getBytes(CharsetUtil.UTF_8);
+        final byte[] willTopicBytes = willTopic.getBytes(CharsetUtil.UTF_8);
+        final byte[] willMessageBytes = WILL_MESSAGE.getBytes(CharsetUtil.UTF_8);
+        ByteBuf buf = Unpooled.buffer();
+        buf.writeByte(0x10); // CONNECT
+        buf.writeByte(10 + 2 + clientIdBytes.length + 2 + willTopicBytes.length + 2 + willMessageBytes.length);
+        // Variable header
+        buf.writeShort(4);
+        buf.writeBytes(new byte[] {'M', 'Q', 'T', 'T'});
+        buf.writeByte(0x04); // protocol level (MQTT 3.1.1)
+        buf.writeByte(0x06); // clean session + will flag, will QoS 0
+        buf.writeShort(60);  // keep alive
+        // Payload: ClientId, Will Topic, Will Message
+        buf.writeShort(clientIdBytes.length);
+        buf.writeBytes(clientIdBytes);
+        buf.writeShort(willTopicBytes.length);
+        buf.writeBytes(willTopicBytes);
+        buf.writeShort(willMessageBytes.length);
+        buf.writeBytes(willMessageBytes);
+        return buf;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"#", "+", "sport/tennis/#", "sport/+/player1"})
+    public void decodeConnectMessageWithWildcardInWillTopicIsRejected(String willTopic) throws Exception {
+        MqttMessage msg = decodeUtf8TestPacket(new MqttDecoder(), buildConnectWithWillTopic(willTopic));
+        assertNotNull(msg);
+        try {
+            assertTrue(msg.decoderResult().isFailure(), "expected decoder failure but got: " + msg);
+            assertInstanceOf(DecoderException.class, msg.decoderResult().cause());
+        } finally {
+            ReferenceCountUtil.release(msg);
+        }
+    }
+
+    @Test
+    public void lenientDecoderRejectsWildcardInWillTopic() throws Exception {
+        MqttDecoder lenient = new MqttDecoder(8 * 1024 * 1024, 23, false);
+        MqttMessage msg = decodeUtf8TestPacket(lenient, buildConnectWithWillTopic("#"));
+        assertNotNull(msg);
+        try {
+            assertTrue(msg.decoderResult().isFailure(), "expected decoder failure but got: " + msg);
+            assertInstanceOf(DecoderException.class, msg.decoderResult().cause());
+        } finally {
+            ReferenceCountUtil.release(msg);
+        }
+    }
+
+    @Test
+    public void decodeConnectMessageWithWillTopicIsAccepted() throws Exception {
+        MqttMessage msg = decodeUtf8TestPacket(new MqttDecoder(), buildConnectWithWillTopic(WILL_TOPIC));
+        assertNotNull(msg);
+        try {
+            assertTrue(msg.decoderResult().isSuccess(),
+                    "expected success but got: " + msg.decoderResult().cause());
+            assertInstanceOf(MqttConnectMessage.class, msg);
+            assertEquals(WILL_TOPIC, ((MqttConnectMessage) msg).payload().willTopic());
+        } finally {
+            ReferenceCountUtil.release(msg);
         }
     }
 }
