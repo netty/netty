@@ -2075,6 +2075,7 @@ public class MqttCodecTest {
             payload.release();
         }
     }
+
     /**
      * Builds a minimal MQTT 3.1.1 CONNECT packet with the Will Flag set and the supplied Will Topic.
      * Will QoS is 0, clean-session flag set, keepalive 60. Test packets stay small, so a single-byte
@@ -2105,7 +2106,7 @@ public class MqttCodecTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"#", "+", "sport/tennis/#", "sport/+/player1"})
-    public void decodeConnectMessageWithWildcardInWillTopicIsRejected(String willTopic) {
+    public void decodeConnectMessageWithWildcardInWillTopicIsRejected(String willTopic) throws Exception {
         MqttMessage msg = decodeUtf8TestPacket(new MqttDecoder(), buildConnectWithWillTopic(willTopic));
         assertNotNull(msg);
         try {
@@ -2117,7 +2118,7 @@ public class MqttCodecTest {
     }
 
     @Test
-    public void lenientDecoderRejectsWildcardInWillTopic() {
+    public void lenientDecoderRejectsWildcardInWillTopic() throws Exception {
         MqttDecoder lenient = new MqttDecoder(8 * 1024 * 1024, 23, false);
         MqttMessage msg = decodeUtf8TestPacket(lenient, buildConnectWithWillTopic("#"));
         assertNotNull(msg);
@@ -2130,7 +2131,7 @@ public class MqttCodecTest {
     }
 
     @Test
-    public void decodeConnectMessageWithWillTopicIsAccepted() {
+    public void decodeConnectMessageWithWillTopicIsAccepted() throws Exception {
         MqttMessage msg = decodeUtf8TestPacket(new MqttDecoder(), buildConnectWithWillTopic(WILL_TOPIC));
         assertNotNull(msg);
         try {
