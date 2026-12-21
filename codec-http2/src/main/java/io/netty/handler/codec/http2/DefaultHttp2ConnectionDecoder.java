@@ -464,6 +464,11 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
             boolean allowHalfClosedRemote = false;
             boolean isTrailers = false;
             if (stream == null && !connection.streamMayHaveExisted(streamId)) {
+                if (connection.remote().isServer()) {
+                    // The server must reserve the stream with PUSH_PROMISE first (RFC 9113, section 5.1).
+                    throw connectionError(PROTOCOL_ERROR, "HEADERS received for idle stream %d", streamId);
+                }
+
                 stream = connection.remote().createStream(streamId, endOfStream);
                 // Allow the state to be HALF_CLOSE_REMOTE if we're creating it in that state.
                 allowHalfClosedRemote = stream.state() == HALF_CLOSED_REMOTE;

@@ -595,12 +595,32 @@ public class DefaultHttp2ConnectionDecoderTest {
                 eq(DEFAULT_PRIORITY_WEIGHT), eq(false), eq(0), eq(true));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {PUSH_STREAM_ID, STREAM_DEPENDENCY_ID})
+    public void clientHeadersReadForIdleStreamShouldFail(int streamId) throws Exception {
+        when(remote.isServer()).thenReturn(true);
+        Http2Headers headers = new DefaultHttp2Headers().status("200");
+
+        Http2Exception ex = assertThrows(Http2Exception.class,
+                () -> decode().onHeadersRead(ctx, streamId, headers, 0, false));
+        assertThat(ex).isNotInstanceOf(Http2Exception.StreamException.class);
+        assertEquals(PROTOCOL_ERROR, ex.error());
+        verify(remote, never()).createStream(anyInt(), anyBoolean());
+        verify(listener, never()).onHeadersRead(eq(ctx), anyInt(), any(Http2Headers.class), anyInt(),
+                anyShort(), anyBoolean(), anyInt(), anyBoolean());
+    }
+
     @Test
     public void headersReadForPromisedStreamShouldHalfOpenStream() throws Exception {
-        when(stream.state()).thenReturn(RESERVED_REMOTE);
-        decode().onHeadersRead(ctx, STREAM_ID, EmptyHttp2Headers.INSTANCE, 0, false);
-        verify(stream).open(false);
-        verify(listener).onHeadersRead(eq(ctx), eq(STREAM_ID), eq(EmptyHttp2Headers.INSTANCE), eq(0),
+        when(remote.isServer()).thenReturn(true);
+        when(connection.stream(PUSH_STREAM_ID)).thenReturn(pushStream);
+        when(pushStream.state()).thenReturn(RESERVED_REMOTE);
+        Http2Headers headers = new DefaultHttp2Headers().status("200");
+
+        decode().onHeadersRead(ctx, PUSH_STREAM_ID, headers, 0, false);
+
+        verify(pushStream).open(false);
+        verify(listener).onHeadersRead(eq(ctx), eq(PUSH_STREAM_ID), eq(headers), eq(0),
                 eq(DEFAULT_PRIORITY_WEIGHT), eq(false), eq(0), eq(false));
     }
 
