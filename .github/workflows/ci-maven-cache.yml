@@ -94,12 +94,16 @@ jobs:
       # 2. + 3. The dependencies that depend on the tcnative flavour: the one used by the docker legs (-fedora) and the
       #    statically linked boringssl one. The other profiles used by the PR legs (leak, jdk8-tests) only change
       #    properties and so do not need anything else.
+      #
+      # -DskipTests=true must be passed explicitly: -Pfast sets the skipTests property, but the linux profile of some
+      # modules (transport-native-epoll, ...) sets it back to false. Without it these tests
+      # run on the bare runner, where they are not expected to pass, and the failure prevents the cache from being saved.
       - name: Resolve the dependencies
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: |
           ./mvnw -B -ntp --file pom.xml verify -DskipTests=true
-          ./mvnw -B -ntp --file pom.xml verify -Pfast -Dtcnative.classifier=linux-x86_64-fedora
-          ./mvnw -B -ntp --file pom.xml verify -Pfast,boringssl
+          ./mvnw -B -ntp --file pom.xml verify -Pfast -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora
+          ./mvnw -B -ntp --file pom.xml verify -Pfast,boringssl -DskipTests=true
 
       # The surefire provider is only resolved when the tests are executed, which is not the case when they are skipped.
       # Run the plugin with a test filter that does not match anything so it is resolved but nothing is executed.
