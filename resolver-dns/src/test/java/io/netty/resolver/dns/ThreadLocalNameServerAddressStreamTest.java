@@ -37,73 +37,97 @@ class ThreadLocalNameServerAddressStreamTest {
     private static final InetSocketAddress SERVER2 = new InetSocketAddress("127.0.0.2", 53);
     private static final DnsServerAddresses ADDRESSES = DnsServerAddresses.sequential(SERVER, SERVER2);
 
+    private static final DnsServerAddressStreamProvider PROVIDER = new DnsServerAddressStreamProvider() {
+        @Override
+        public DnsServerAddressStream nameServerAddressStream(String hostname) {
+            return ADDRESSES.stream();
+        }
+    };
+
     @Test
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
     void duplicateMustNotLeakThreadLocalEntries() throws Exception {
-        runOnFastThreadLocalThread(() -> {
-            ThreadLocalNameServerAddressStream stream =
-                    new ThreadLocalNameServerAddressStream(hostname -> ADDRESSES.stream(), "example.com");
-            stream.next();
-            int entriesBefore = FastThreadLocal.size();
-            for (int i = 0; i < 64; i++) {
-                DnsServerAddressStream duplicate = stream.duplicate();
-                duplicate.next();
-                duplicate.size();
+        runOnFastThreadLocalThread(new ThrowingRunnable() {
+            @Override
+            public void run() {
+                ThreadLocalNameServerAddressStream stream =
+                        new ThreadLocalNameServerAddressStream(PROVIDER, "example.com");
+                stream.next();
+                int entriesBefore = FastThreadLocal.size();
+                for (int i = 0; i < 64; i++) {
+                    DnsServerAddressStream duplicate = stream.duplicate();
+                    duplicate.next();
+                    duplicate.size();
+                }
+                assertEquals(entriesBefore, FastThreadLocal.size());
             }
-            assertEquals(entriesBefore, FastThreadLocal.size());
         });
     }
 
     @Test
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
     void droppedDuplicatesAreCollected() throws Exception {
-        runOnFastThreadLocalThread(() -> {
-            List<WeakReference<DnsServerAddressStream>> refs = new ArrayList<>();
-            ThreadLocalNameServerAddressStream stream = new ThreadLocalNameServerAddressStream(hostname -> {
-                DnsServerAddressStream s = ADDRESSES.stream();
-                refs.add(new WeakReference<>(s));
-                return s;
-            }, "example.com");
-            for (int i = 0; i < 16; i++) {
-                stream.duplicate().next();
-            }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-            boolean cleared = false;
-            while (!cleared && System.nanoTime() < deadline) {
-                System.gc();
-                stream.next();
-                cleared = true;
-                for (int i = 0; i < refs.size() - 1; i++) {
-                    cleared &= refs.get(i).get() == null;
+        runOnFastThreadLocalThread(new ThrowingRunnable() {
+            @Override
+            public void run() throws Exception {
+                final List<WeakReference<DnsServerAddressStream>> refs =
+                        new ArrayList<WeakReference<DnsServerAddressStream>>();
+                ThreadLocalNameServerAddressStream stream = new ThreadLocalNameServerAddressStream(
+                        new DnsServerAddressStreamProvider() {
+                            @Override
+                            public DnsServerAddressStream nameServerAddressStream(String hostname) {
+                                DnsServerAddressStream s = ADDRESSES.stream();
+                                refs.add(new WeakReference<DnsServerAddressStream>(s));
+                                return s;
+                            }
+                        }, "example.com");
+                for (int i = 0; i < 16; i++) {
+                    stream.duplicate().next();
                 }
-                Thread.sleep(10);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                boolean cleared = false;
+                while (!cleared && System.nanoTime() < deadline) {
+                    System.gc();
+                    stream.next();
+                    cleared = true;
+                    for (int i = 0; i < refs.size() - 1; i++) {
+                        cleared &= refs.get(i).get() == null;
+                    }
+                    Thread.sleep(10);
+                }
+                assertTrue(cleared, "dropped duplicates were never collected");
             }
-            assertTrue(cleared, "dropped duplicates were never collected");
         });
     }
 
     @Test
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
     void duplicateIteratesIndependently() throws Exception {
-        runOnFastThreadLocalThread(() -> {
-            ThreadLocalNameServerAddressStream stream =
-                    new ThreadLocalNameServerAddressStream(hostname -> ADDRESSES.stream(), "example.com");
-            DnsServerAddressStream first = stream.duplicate();
-            DnsServerAddressStream second = stream.duplicate();
-            assertEquals(SERVER, first.next());
-            assertEquals(SERVER, second.next());
-            assertEquals(SERVER2, first.next());
-            assertEquals(SERVER2, second.next());
+        runOnFastThreadLocalThread(new ThrowingRunnable() {
+            @Override
+            public void run() {
+                ThreadLocalNameServerAddressStream stream =
+                        new ThreadLocalNameServerAddressStream(PROVIDER, "example.com");
+                DnsServerAddressStream first = stream.duplicate();
+                DnsServerAddressStream second = stream.duplicate();
+                assertEquals(SERVER, first.next());
+                assertEquals(SERVER, second.next());
+                assertEquals(SERVER2, first.next());
+                assertEquals(SERVER2, second.next());
+            }
         });
     }
 
-    private static void runOnFastThreadLocalThread(ThrowingRunnable task) throws Exception {
-        AtomicReference<Throwable> failure = new AtomicReference<Throwable>();
-        Thread thread = new FastThreadLocalThread(() -> {
-            try {
-                task.run();
-            } catch (Throwable cause) {
-                failure.set(cause);
+    private static void runOnFastThreadLocalThread(final ThrowingRunnable task) throws Exception {
+        final AtomicReference<Throwable> failure = new AtomicReference<Throwable>();
+        Thread thread = new FastThreadLocalThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    task.run();
+                } catch (Throwable cause) {
+                    failure.set(cause);
+                }
             }
         }, "dns-name-server-stream-test");
         thread.start();
