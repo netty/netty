@@ -16,10 +16,13 @@
 package io.netty.handler.codec.compression;
 
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
 import io.netty.util.CharsetUtil;
+import io.netty.util.test.Fragmentations;
+import io.netty.util.test.Fragmentations.Fragmentation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.Parameter;
 import org.junit.jupiter.params.ParameterizedClass;
@@ -62,6 +65,27 @@ public class JdkZlibDecompressorTest extends AbstractDecompressorTest {
     @Override
     protected Decompressor.AbstractDecompressorBuilder createDecompressor() {
         return JdkZlibDecompressor.builder().wrapper(wrapper);
+    }
+
+    @Test
+    public void testGzipWithOptionalHeaderFieldsRegardlessOfHowInputIsFragmented() throws Exception {
+        assumeTrue(wrapper == ZlibWrapper.GZIP);
+        byte[] payload = ZlibTest.gzipTestPayload();
+        for (Fragmentation fragmentation : Fragmentations.of(ZlibTest.gzipWithOptionalHeaderFields(payload))) {
+            try (Decompressor decompressor = JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP)
+                    .build(ByteBufAllocator.DEFAULT)) {
+                CompositeByteBuf decompressed = ByteBufAllocator.DEFAULT.compositeBuffer();
+                try {
+                    for (byte[] chunk : fragmentation.chunks()) {
+                        feedInput(decompressor, decompressed, Unpooled.wrappedBuffer(chunk));
+                    }
+                    finishDecompression(decompressor, decompressed);
+                    assertArrayEquals(payload, ByteBufUtil.getBytes(decompressed), fragmentation.toString());
+                } finally {
+                    decompressed.release();
+                }
+            }
+        }
     }
 
     @Test

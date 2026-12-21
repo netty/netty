@@ -21,6 +21,8 @@ import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.test.Fragmentations;
+import io.netty.util.test.Fragmentations.Fragmentation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -75,6 +77,24 @@ public abstract class AbstractDecompressorTest extends AbstractCompressionTest {
         ByteBuf direct = Unpooled.directBuffer(compressedBytes.length);
         direct.writeBytes(compressedBytes);
         return new ByteBuf[] { heap, direct };
+    }
+
+    @Test
+    public void testDecompressionRegardlessOfHowInputIsFragmented() throws Exception {
+        for (Fragmentation fragmentation : Fragmentations.of(compressToByteArray(BYTES_SMALL))) {
+            try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+                CompositeByteBuf decompressed = ByteBufAllocator.DEFAULT.compositeBuffer();
+                try {
+                    for (byte[] chunk : fragmentation.chunks()) {
+                        feedInput(decompressor, decompressed, Unpooled.wrappedBuffer(chunk));
+                    }
+                    finishDecompression(decompressor, decompressed);
+                    assertEquals(WRAPPED_BYTES_SMALL.duplicate(), decompressed, fragmentation.toString());
+                } finally {
+                    decompressed.release();
+                }
+            }
+        }
     }
 
     protected void testDecompression(final ByteBuf expected, final ByteBuf data) throws Exception {
@@ -157,14 +177,14 @@ public abstract class AbstractDecompressorTest extends AbstractCompressionTest {
         }
     }
 
-    private static void feedInput(Decompressor decompressor, CompositeByteBuf decompressed, ByteBuf input)
+    static void feedInput(Decompressor decompressor, CompositeByteBuf decompressed, ByteBuf input)
             throws DecompressionException {
         assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
         decompressor.addInput(input);
         drainOutput(decompressor, decompressed);
     }
 
-    private static void finishDecompression(Decompressor decompressor, CompositeByteBuf decompressed)
+    static void finishDecompression(Decompressor decompressor, CompositeByteBuf decompressed)
             throws DecompressionException {
         boolean sentEof = false;
         while (true) {
