@@ -19,6 +19,7 @@ import io.netty.channel.IoHandler;
 import io.netty.channel.IoHandlerContext;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.IoRegistration;
+import io.netty.channel.SingleThreadIoEventLoop;
 import io.netty.util.NetUtil;
 import io.netty.util.concurrent.ThreadAwareExecutor;
 import org.junit.jupiter.api.Test;
@@ -39,6 +40,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -166,6 +168,40 @@ public class NioIoHandlerTest {
             assertThat(selector.selects).isEqualTo(1);
         } finally {
             handler.destroy();
+        }
+    }
+
+    @Test
+    void testOnlyEarlierTimerWakesSelector() throws Exception {
+        CountingSelector selector = new CountingSelector();
+        SelectorProvider provider = mock(SelectorProvider.class);
+        when(provider.openSelector()).thenReturn(selector);
+        SingleThreadIoEventLoop loop = new SingleThreadIoEventLoop(null, Executors.defaultThreadFactory(),
+                NioIoHandler.newFactory(provider));
+        CompletableFuture<Void> selected = new CompletableFuture<>();
+        CompletableFuture<Void> ran = new CompletableFuture<>();
+        try {
+            // Start the fresh loop without a wakeup that could be coalesced with the earlier timer's wakeup.
+            loop.lazyExecute(() -> {
+                loop.schedule(() -> { }, 1, TimeUnit.MINUTES);
+                selector.onSelect = () -> {
+                    selector.onSelect = null;
+                    selected.complete(null);
+                    ran.join();
+                };
+            });
+            selected.get(5, TimeUnit.SECONDS);
+            int before = selector.wakeups.get();
+            loop.schedule(() -> { }, 2, TimeUnit.MINUTES);
+            assertEquals(before, selector.wakeups.get());
+            CompletableFuture<Void> executed = new CompletableFuture<>();
+            loop.schedule(() -> executed.complete(null), 0, TimeUnit.NANOSECONDS);
+            assertEquals(before + 1, selector.wakeups.get());
+            ran.complete(null);
+            executed.get(5, TimeUnit.SECONDS);
+        } finally {
+            ran.complete(null);
+            loop.shutdownGracefully(0, 5, TimeUnit.SECONDS).sync();
         }
     }
 

@@ -56,15 +56,14 @@ final class PlatformDependent0 {
     private static final MethodHandle MEMORY_SEGMENT_ADDRESS_OF_BUFFER;
     private static final MethodHandle SPLITTABLE_RANDOM_NEXT_BYTES;
     private static final boolean IS_ANDROID = isAndroid0();
-    private static final int JAVA_VERSION = javaVersion0();
+
+    static {
+        logger.debug("Java version: {}", javaVersion());
+    }
+
     private static final Throwable EXPLICIT_NO_UNSAFE_CAUSE = explicitNoUnsafeCause0();
 
     private static final Throwable UNSAFE_UNAVAILABILITY_CAUSE;
-
-    // See https://github.com/oracle/graal/blob/master/sdk/src/org.graalvm.nativeimage/src/org/graalvm/nativeimage/
-    // ImageInfo.java
-    private static final boolean RUNNING_IN_NATIVE_IMAGE = SystemPropertyUtil.contains(
-            "org.graalvm.nativeimage.imagecode");
 
     private static final boolean IS_EXPLICIT_TRY_REFLECTION_SET_ACCESSIBLE = explicitTryReflectionSetAccessible0();
 
@@ -357,21 +356,25 @@ final class PlatformDependent0 {
                                 Class.forName("java.nio.Bits", false, getSystemClassLoader());
                         int version = javaVersion();
                         if (version >= 9) {
-                            // Java9/10 use all lowercase and later versions all uppercase.
-                            String fieldName = version >= 11? "MAX_MEMORY" : "maxMemory";
-                            // On Java9 and later we try to directly access the field as we can do this without
-                            // adjust the accessible levels.
-                            try {
-                                Field maxMemoryField = bitsClass.getDeclaredField(fieldName);
-                                if (maxMemoryField.getType() == long.class) {
-                                    long offset = UNSAFE.staticFieldOffset(maxMemoryField);
-                                    Object object = UNSAFE.staticFieldBase(maxMemoryField);
-                                    maybeMaxMemory.lazySet(UNSAFE.getLong(object, offset));
+                            // Native Image substitutes this field with accessors; there is no field to read.
+                            // PlatformDependent.estimateMaxDirectMemory() uses RuntimeJvmArgs to look up
+                            // -XX:MaxDirectMemorySize and falls back to Runtime.maxMemory()
+                            // if no usable limit is found.
+                            if (!JavaVersion.IN_NATIVE_IMAGE) {
+                                // Java 9/10 use lowercase names; later versions use uppercase names.
+                                String fieldName = version >= 11 ? "MAX_MEMORY" : "maxMemory";
+                                try {
+                                    Field maxMemoryField = bitsClass.getDeclaredField(fieldName);
+                                    if (maxMemoryField.getType() == long.class) {
+                                        long offset = UNSAFE.staticFieldOffset(maxMemoryField);
+                                        Object object = UNSAFE.staticFieldBase(maxMemoryField);
+                                        maybeMaxMemory.lazySet(UNSAFE.getLong(object, offset));
+                                    }
+                                } catch (Throwable ignore) {
+                                    // ignore if can't access
                                 }
-                            } catch (Throwable ignore) {
-                                // ignore if can't access
                             }
-                            fieldName = version >= 11? "UNALIGNED" : "unaligned";
+                            String fieldName = version >= 11? "UNALIGNED" : "unaligned";
                             try {
                                 Field unalignedField = bitsClass.getDeclaredField(fieldName);
                                 if (unalignedField.getType() == boolean.class) {
@@ -625,7 +628,7 @@ final class PlatformDependent0 {
     }
 
     static boolean isNativeImage() {
-        return RUNNING_IN_NATIVE_IMAGE;
+        return JavaVersion.IN_NATIVE_IMAGE;
     }
 
     static boolean isExplicitNoUnsafe() {
@@ -1228,7 +1231,7 @@ final class PlatformDependent0 {
     private static boolean explicitTryReflectionSetAccessible0() {
         // we disable reflective access
         return SystemPropertyUtil.getBoolean("io.netty.tryReflectionSetAccessible",
-                javaVersion() < 9 || RUNNING_IN_NATIVE_IMAGE);
+                javaVersion() < 9 || JavaVersion.IN_NATIVE_IMAGE);
     }
 
     static boolean isExplicitTryReflectionSetAccessible() {
@@ -1236,21 +1239,56 @@ final class PlatformDependent0 {
     }
 
     static int javaVersion() {
-        return JAVA_VERSION;
+        return JavaVersion.JAVA_VERSION;
     }
 
-    private static int javaVersion0() {
-        final int majorVersion;
+    private static final class JavaVersion {
+        static final boolean IN_NATIVE_IMAGE = getProperty("org.graalvm.nativeimage.imagecode") != null;
+        static final int JAVA_VERSION = javaVersion0();
 
-        if (isAndroid()) {
-            majorVersion = 6;
-        } else {
-            majorVersion = majorVersionFromJavaSpecificationVersion();
+        private JavaVersion() {
         }
 
-        logger.debug("Java version: {}", majorVersion);
+        private static int javaVersion0() {
+            if (!IN_NATIVE_IMAGE) {
+                if (isAndroid()) {
+                    return 6;
+                } else {
+                    return majorVersionFromJavaSpecificationVersion();
+                }
+            }
 
-        return majorVersion;
+            // Native Image initializes this holder at build time, independently of PlatformDependent0.
+            String version = getProperty("java.specification.version");
+            if (version == null) {
+                return 6;
+            }
+            try {
+                // Java 8 uses "1.8" rather than "8" for the specification version.
+                String major = version.startsWith("1.") ? version.substring(2) : version;
+                return Math.max(6, Integer.parseInt(major));
+            } catch (NumberFormatException e) {
+                return 6;
+            }
+        }
+
+        private static String getProperty(final String key) {
+            // A Native Image executable has no Security Manager, but an older builder JVM can have one.
+            // Keep both reads independent of SystemPropertyUtil so its logger isn't initialized at build time.
+            try {
+                if (System.getSecurityManager() == null) {
+                    return System.getProperty(key);
+                }
+                return AccessController.doPrivileged(new PrivilegedAction<String>() {
+                    @Override
+                    public String run() {
+                        return System.getProperty(key);
+                    }
+                });
+            } catch (SecurityException ignored) {
+                return null;
+            }
+        }
     }
 
     // Package-private for testing only

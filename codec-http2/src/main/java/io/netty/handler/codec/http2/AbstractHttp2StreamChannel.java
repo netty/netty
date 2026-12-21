@@ -877,20 +877,13 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
                 // A WINDOW_UPDATE was just written above, but no read loop runs in this branch to flush it, so an
                 // unflushed frame here can stall the remote peer forever (netty/netty#17600).
                 //
-                // flush() alone is not enough: it no-ops while isParentReadInProgress(), since
-                // Http2MultiplexHandler batches all children's flushes into one ctx.flush() at the end of its read
-                // loop (processPendingReadCompleteQueue()) -- but that batched flush only runs if some channel
-                // registered via maybeAddChannelToReadCompletePendingQueue(), which doBeginRead()/fireChildRead()
-                // do but this branch doesn't. If a cross-thread setAutoRead(true) lands here as the only activity
-                // in the parent's read loop, the queue stays empty, the end-of-loop flush is skipped, and this
-                // WINDOW_UPDATE (flowControlledBytes already zeroed) is never retried -- permanent stall.
-                //
-                // So register into that queue while the parent is reading; otherwise flush immediately.
-                if (isParentReadInProgress()) {
-                    maybeAddChannelToReadCompletePendingQueue();
-                } else {
-                    flush();
-                }
+                // While the parent is reading, flush() is a no-op and the frame goes out with the flush the parent
+                // always does when its read completes (Http2ConnectionHandler.channelReadComplete(), or
+                // Http2MultiplexCodec's processPendingReadCompleteQueue()). Don't register into the read-complete
+                // pending queue here: this is often called from channelRead() of this very channel, and if that queue
+                // is full it is drained right away, which fires channelReadComplete() and resets the read state
+                // underneath the enclosing read, so this read() request is lost.
+                flush();
             }
         }
 

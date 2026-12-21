@@ -182,7 +182,8 @@ static jobject createDomainDatagramSocketAddress(JNIEnv* env, const struct socka
 
     obj = (*env)->NewObject(env, domainDatagramSocketAddressClass, domainDatagramSocketAddrMethodId, pathBytes, len, local);
     if ((*env)->ExceptionCheck(env) == JNI_TRUE) {
-        return NULL;
+        obj = NULL;
+        goto done;
     }
 done:
     NETTY_JNI_UTIL_DELETE_LOCAL(env, domainDatagramSocketAddressClass);

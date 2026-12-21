@@ -1723,6 +1723,44 @@ public abstract class Http2MultiplexTest<C extends Http2FrameCodec> {
     }
 
     @Test
+    public void readRequestedFromChannelReadNotLostWhenManyDataFramesArriveInOneParentRead() {
+        // More DATA frames than the parent's read-complete pending queue holds, all decoded in one parent read.
+        final int dataFrames = 2 * Http2CodecUtil.SMALLEST_MAX_CONCURRENT_STREAMS;
+        final AtomicInteger dataFramesRead = new AtomicInteger();
+        FlushSniffer flushSniffer = new FlushSniffer();
+        parentChannel.pipeline().addFirst(flushSniffer);
+
+        Http2StreamChannel childChannel = newInboundStream(3, false, new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                if (msg instanceof Http2DataFrame) {
+                    dataFramesRead.incrementAndGet();
+                }
+                release(msg);
+                // Ask for the next frame from within channelRead, like a proxy whose write of this frame to another
+                // channel completed synchronously.
+                ctx.read();
+            }
+        });
+        childChannel.config().setAutoRead(false);
+        flushSniffer.checkFlush();
+
+        ByteBuf frames = Unpooled.buffer();
+        for (int i = 0; i < dataFrames; i++) {
+            frames.writeMedium(1);
+            frames.writeByte(Http2FrameTypes.DATA);
+            frames.writeByte(0);
+            frames.writeInt(childChannel.stream().id());
+            frames.writeByte(0);
+        }
+        parentChannel.writeInbound(frames);
+
+        assertEquals(dataFrames, dataFramesRead.get());
+        // The WINDOW_UPDATEs written by those reads must be flushed.
+        assertTrue(flushSniffer.checkFlush());
+    }
+
+    @Test
     public void windowUpdateFlushedWhenReadRequestedWhileReadInProgress() {
         LastInboundHandler inboundHandler = new LastInboundHandler();
         FlushSniffer flushSniffer = new FlushSniffer();
