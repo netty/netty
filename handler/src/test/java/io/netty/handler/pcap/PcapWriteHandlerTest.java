@@ -15,6 +15,10 @@
  */
 package io.netty.handler.pcap;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
@@ -47,6 +51,7 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.util.NetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -65,6 +70,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1494,6 +1500,54 @@ public class PcapWriteHandlerTest {
         public void channelRead(ChannelHandlerContext ctx, Object msg) {
             //Discard
             ReferenceCountUtil.release(msg);
+        }
+    }
+
+    @Test
+    public void udpOversizedPayloadWarningReportsActualSize() {
+        // A UDP payload above the hard IPv4 limit is dropped with a warning. The warning promises to
+        // report the offending size via its "{}" placeholder, so the placeholder must receive the size
+        // as an argument; otherwise the rendered message keeps the literal "{}" and the size is lost.
+        final int oversized = 65508; // one byte over the 65507 maximum
+
+        Logger logger = (Logger) LoggerFactory.getLogger(PcapWriteHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        Level oldLevel = logger.getLevel();
+        logger.setLevel(Level.WARN);
+        logger.addAppender(appender);
+
+        ByteBuf pcapBuffer = Unpooled.buffer();
+        ByteBuf payload = Unpooled.buffer().writeZero(oversized);
+        try {
+            EmbeddedChannel embeddedChannel = new EmbeddedChannel(
+                    PcapWriteHandler.builder()
+                            .forceUdpChannel(new InetSocketAddress("2.2.2.2", 3456),
+                                             new InetSocketAddress("1.1.1.1", 1234))
+                            .build(new ByteBufOutputStream(pcapBuffer))
+            );
+
+            assertTrue(embeddedChannel.writeOutbound(payload.retainedDuplicate()));
+            ByteBuf read = embeddedChannel.readOutbound();
+            read.release();
+            assertFalse(embeddedChannel.finish());
+
+            ILoggingEvent warning = null;
+            for (ILoggingEvent event : appender.list) {
+                if (event.getLevel() == Level.WARN && event.getMessage().contains("Payload of size")) {
+                    warning = event;
+                    break;
+                }
+            }
+            assertNotNull(warning);
+            String rendered = warning.getFormattedMessage();
+            assertThat(rendered).doesNotContain("{}");
+            assertThat(rendered).contains(Integer.toString(oversized));
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(oldLevel);
+            payload.release();
+            pcapBuffer.release();
         }
     }
 

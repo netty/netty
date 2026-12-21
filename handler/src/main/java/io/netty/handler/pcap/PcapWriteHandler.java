@@ -492,7 +492,8 @@ public final class PcapWriteHandler extends ChannelDuplexHandler implements Clos
                 }
 
                 if (((DatagramPacket) msg).content().readableBytes() > 65507) {
-                    logger.warn("Unable to write UDP packet to PCAP. Payload of size {} exceeds max size of 65507");
+                    logger.warn("Unable to write UDP packet to PCAP. Payload of size {} exceeds max size of 65507",
+                                ((DatagramPacket) msg).content().readableBytes());
                     return;
                 }
 
@@ -522,7 +523,8 @@ public final class PcapWriteHandler extends ChannelDuplexHandler implements Clos
                 }
 
                 if (((ByteBuf) msg).readableBytes() > 65507) {
-                    logger.warn("Unable to write UDP packet to PCAP. Payload of size {} exceeds max size of 65507");
+                    logger.warn("Unable to write UDP packet to PCAP. Payload of size {} exceeds max size of 65507",
+                                ((ByteBuf) msg).readableBytes());
                     return;
                 }
 
