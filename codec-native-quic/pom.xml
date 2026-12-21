@@ -63,7 +63,7 @@
     <quicheHomeIncludeDir>${quicheHomeDir}/quiche/include</quicheHomeIncludeDir>
     <quicheRepository>https://github.com/cloudflare/quiche</quicheRepository>
     <quicheBranch>master</quicheBranch>
-    <quicheCommitSha>7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b</quicheCommitSha>
+    <quicheCommitSha>39247d722b59b470723cc4dad51ed2bad9f63d46</quicheCommitSha>
     <!-- quiche accepts any boring/boring-sys in ">=4.19, <6" and does not commit a Cargo.lock, so cargo would otherwise
          pick the newest release on every build. boring 5.7.2 (2026-12-15) calls BoringSSL APIs that are newer than
          d03dbc3e5d7de44183ff17018af22323af650fbc and broke the build against it, so pin the exact version we have
