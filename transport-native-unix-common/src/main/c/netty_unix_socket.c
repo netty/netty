@@ -409,6 +409,18 @@ static jint _sendTo(JNIEnv* env, jint fd, jboolean ipv6, void* buffer, jint pos,
     return (jint) res;
 }
 
+// Copies the path of a domain socket address directly into sun_path of the given (zeroed) address and returns the
+// length of the path, or -ENAMETOOLONG if it does not fit. A path that fills sun_path completely is valid and does
+// not need to be NUL terminated.
+static jint netty_unix_socket_copyDomainSocketPath(JNIEnv* env, jbyteArray socketPath, struct sockaddr_un* addr) {
+    jint socket_path_len = (*env)->GetArrayLength(env, socketPath);
+    if ((size_t) socket_path_len > sizeof(addr->sun_path)) {
+        return -ENAMETOOLONG;
+    }
+    (*env)->GetByteArrayRegion(env, socketPath, 0, socket_path_len, (jbyte*) addr->sun_path);
+    return socket_path_len;
+}
+
 static jint _sendToDomainSocket(JNIEnv* env, jint fd, void* buffer, jint pos, jint limit, jbyteArray socketPath) {
     struct sockaddr_un addr;
     jint socket_path_len;
@@ -416,16 +428,10 @@ static jint _sendToDomainSocket(JNIEnv* env, jint fd, void* buffer, jint pos, ji
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
 
-    jbyte* socket_path = (*env)->GetByteArrayElements(env, socketPath, 0);
-    if (socket_path == NULL) {
-        return -1;
+    socket_path_len = netty_unix_socket_copyDomainSocketPath(env, socketPath, &addr);
+    if (socket_path_len < 0) {
+        return socket_path_len;
     }
-    socket_path_len = (*env)->GetArrayLength(env, socketPath);
-    if (socket_path_len > sizeof(addr.sun_path)) {
-        (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
-        return -ENAMETOOLONG;
-    }
-    memcpy(addr.sun_path, socket_path, socket_path_len);
 
     ssize_t res;
     int err;
@@ -433,8 +439,6 @@ static jint _sendToDomainSocket(JNIEnv* env, jint fd, void* buffer, jint pos, ji
         res = sendto(fd, buffer + pos, (size_t) (limit - pos), 0, (struct sockaddr*) &addr, _UNIX_ADDR_LENGTH(socket_path_len));
         // keep on writing if it was interrupted
     } while (res == -1 && ((err = errno) == EINTR));
-
-    (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
 
     if (res < 0) {
         return -err;
@@ -853,16 +857,10 @@ static jint netty_unix_socket_sendToAddressesDomainSocket(JNIEnv* env, jclass cl
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
 
-    jbyte* socket_path = (*env)->GetByteArrayElements(env, socketPath, 0);
-    if (socket_path == NULL) {
-        return -1;
+    socket_path_len = netty_unix_socket_copyDomainSocketPath(env, socketPath, &addr);
+    if (socket_path_len < 0) {
+        return socket_path_len;
     }
-    socket_path_len = (*env)->GetArrayLength(env, socketPath);
-    if (socket_path_len > sizeof(addr.sun_path)) {
-        (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
-        return -ENAMETOOLONG;
-    }
-    memcpy(addr.sun_path, socket_path, socket_path_len);
 
     struct msghdr m = { 0 };
     m.msg_name = (void*) &addr;
@@ -878,8 +876,6 @@ static jint netty_unix_socket_sendToAddressesDomainSocket(JNIEnv* env, jclass cl
         res = sendmsg(fd, &m, 0);
         // keep on writing if it was interrupted
     } while (res == -1 && ((err = errno) == EINTR));
-
-    (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
 
     if (res < 0) {
         return -err;
@@ -911,19 +907,10 @@ static jint netty_unix_socket_bindDomainSocket(JNIEnv* env, jclass clazz, jint f
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
 
-    jbyte* socket_path = (*env)->GetByteArrayElements(env, socketPath, 0);
-    if (socket_path == NULL) {
-        return -1;
+    jint socket_path_len = netty_unix_socket_copyDomainSocketPath(env, socketPath, &addr);
+    if (socket_path_len < 0) {
+        return socket_path_len;
     }
-    jint socket_path_len = (*env)->GetArrayLength(env, socketPath);
-
-    // A path that fills sun_path completely is valid and does not need to be NUL terminated.
-    if (socket_path_len > sizeof(addr.sun_path)) {
-        (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
-        return -ENAMETOOLONG;
-    }
-    memcpy(addr.sun_path, socket_path, socket_path_len);
-    (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
 
     // sun_path is not NUL terminated if the path fills it completely, so use a terminated copy for lstat/unlink.
     char path[sizeof(addr.sun_path) + 1];
@@ -956,19 +943,10 @@ static jint netty_unix_socket_connectDomainSocket(JNIEnv* env, jclass clazz, jin
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
 
-    jbyte* socket_path = (*env)->GetByteArrayElements(env, socketPath, 0);
-    if (socket_path == NULL) {
-        return -1;
+    socket_path_len = netty_unix_socket_copyDomainSocketPath(env, socketPath, &addr);
+    if (socket_path_len < 0) {
+        return socket_path_len;
     }
-    socket_path_len = (*env)->GetArrayLength(env, socketPath);
-
-    // A path that fills sun_path completely is valid and does not need to be NUL terminated.
-    if (socket_path_len > sizeof(addr.sun_path)) {
-        (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
-        return -ENAMETOOLONG;
-    }
-    memcpy(addr.sun_path, socket_path, socket_path_len);
-    (*env)->ReleaseByteArrayElements(env, socketPath, socket_path, 0);
 
     int res;
     int err;
