@@ -45,4 +45,19 @@ public enum MqttQoS {
             throw new IllegalArgumentException("invalid QoS: " + value);
         }
     }
+
+    static MqttQoS fromOrdinal(int ordinal) {
+        switch (ordinal) {
+        case 0:
+            return AT_MOST_ONCE;
+        case 1:
+            return AT_LEAST_ONCE;
+        case 2:
+            return EXACTLY_ONCE;
+        case 3:
+            return FAILURE;
+        default:
+            throw new IllegalArgumentException("invalid QoS ordinal: " + ordinal);
+        }
+    }
 }

@@ -35,6 +35,29 @@ public final class MqttSubAckMessage extends MqttMessage {
         this(mqttFixedHeader, variableHeader.withDefaultEmptyProperties(), payload);
     }
 
+    public MqttSubAckMessage(
+            MqttMessageType messageType,
+            boolean isDup,
+            MqttQoS qosLevel,
+            boolean isRetain,
+            int remainingLength,
+            MqttMessageIdAndPropertiesVariableHeader variableHeader,
+            MqttSubAckPayload payload) {
+        super(messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader, payload);
+    }
+
+    public MqttSubAckMessage(
+            MqttMessageType messageType,
+            boolean isDup,
+            MqttQoS qosLevel,
+            boolean isRetain,
+            int remainingLength,
+            MqttMessageIdVariableHeader variableHeader,
+            MqttSubAckPayload payload) {
+        this(messageType, isDup, qosLevel, isRetain, remainingLength,
+                variableHeader.withDefaultEmptyProperties(), payload);
+    }
+
     @Override
     public MqttMessageIdVariableHeader variableHeader() {
         return (MqttMessageIdVariableHeader) super.variableHeader();
