@@ -24,8 +24,7 @@ permissions:
   actions: read
   checks: read
 
-# Only compare attempts of one Build PR run. Separate runs can test the same SHA against
-# different bases, so identify the source attempt in the check summary instead.
+# Serialize reports for the same build without cancelling unrelated PRs.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.workflow_run.id }}
   queue: max
@@ -37,217 +36,115 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       reports: ${{ steps.find.outputs.result }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - name: Find test results for this build
         id: find
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-        with:
-          script: &read-reports |
-            // Retry each GET separately, including individual pages. Never shorten a
-            // server-requested wait to fit the budget or retry a permission failure.
-            async function read(request) {
-              let backoff = 1;
-              for (let retry = 0; ; retry++) {
-                try {
-                  return await request();
-                } catch (error) {
-                  const headers = error.response?.headers ?? {};
-                  const after = headers['retry-after'];
-                  const exhausted = headers['x-ratelimit-remaining'] === '0';
-                  const reset = headers['x-ratelimit-reset'];
-                  const limited = error.status === 429 || (error.status === 403 &&
-                    (exhausted || after !== undefined || /secondary rate limit/i.test(error.response?.data?.message)));
-                  const transient = [408, 500, 502, 503, 504].includes(error.status) ||
-                    ['AbortError', 'TimeoutError'].includes(error.name) ||
-                    ['UND_ERR_SOCKET', 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH', 'ECONNRESET'].includes(error.cause?.code);
-                  if (retry >= 2 || !(limited || transient) ||
-                      (after !== undefined && !/^\d+$/.test(after)) || (exhausted && !/^\d+$/.test(reset))) {
-                    throw error;
-                  }
-                  const untilReset = exhausted ? Number(reset) - Math.floor(Date.now() / 1000) : 0;
-                  const fallback = limited && !exhausted ? 60 : 0;
-                  const delay = Math.max(backoff, untilReset, Number(after ?? fallback));
-                  if (delay > 60) {
-                    throw error;
-                  }
-                  await require('node:timers/promises').setTimeout(delay * 1000);
-                  backoff = delay * 2;
-                }
-              }
-            }
+        timeout-minutes: 3
+        with: &read-reports
+          script: |
+            // Retry one failed GET per page or download. Leave rate limits and server delays to a later run.
+            github.hook.wrap('request', (request, options) => request(options).catch(async error => {
+              const { status, headers } = error.response ?? {};
+              if (!headers || options.method !== 'GET' || ![502, 503, 504].includes(status) ||
+                  headers['retry-after'] != null || headers['x-ratelimit-remaining'] === '0') throw error;
+              await require('node:timers/promises').setTimeout(1000);
+              return request(options);
+            }));
 
-            const downloadId = process.env.ARTIFACT_ID;
-            github.hook.wrap('request', (request, options) => {
-              if (options.method !== 'GET') {
-                return request(options);
-              }
-              const send = options.request?.fetch ?? fetch;
-              async function get() {
-                // Octokit can lose the status and headers if reading the error body fails.
-                let response;
-                const capture = async (...args) => {
-                  response = await send(...args);
-                  return response;
-                };
-                try {
-                  // Octokit's inner hooks are already bound to this options object.
-                  options.request = { ...options.request, fetch: capture };
-                  // Give each API attempt its own deadline, including the response body.
-                  // ZIP requests already carry a signal that covers the entire transfer.
-                  if (!downloadId) {
-                    options.request.signal = AbortSignal.timeout(30000);
-                  }
-                  return await request(options);
-                } catch (error) {
-                  if (!error.response && response?.status >= 400) {
-                    const status = response.status;
-                    throw Object.assign(new Error(`Incomplete HTTP ${status} response`), {
-                      status, response: { headers: Object.fromEntries(response.headers) }
-                    });
-                  }
-                  throw error;
-                }
-              }
-              // For ZIPs the retry must include streaming the body to disk.
-              return downloadId ? get() : read(get);
-            });
-
-            if (downloadId) {
-              // Start each transfer at the artifact ID. The redirect URL expires after one minute.
-              const { createWriteStream } = require('node:fs');
-              const { pipeline } = require('node:stream/promises');
+            const actions = github.rest.actions;
+            const artifact_id = process.env.ARTIFACT_ID;
+            if (artifact_id) {
+              const timeoutSeconds = 90;
+              const signal = AbortSignal.timeout(timeoutSeconds * 1000);
               try {
-                await read(async () => {
-                  const connect = new AbortController();
-                  const timer = setTimeout(() => connect.abort(), 15000);
-                  const signal = AbortSignal.any([connect.signal, AbortSignal.timeout(90000)]);
-                  const { data } = await github.rest.actions.downloadArtifact({
-                    ...context.repo, artifact_id: downloadId, archive_format: 'zip',
-                    request: { signal, parseSuccessResponseBody: false }
-                  }).finally(() => clearTimeout(timer));
-                  await pipeline(data, createWriteStream(process.env.RUNNER_TEMP + '/results.zip'), { signal });
+                const { data } = await actions.downloadArtifact({
+                  ...context.repo, artifact_id, archive_format: 'zip', request: { signal, parseSuccessResponseBody: false }
                 });
+                const file = require('node:fs').createWriteStream(process.env.RUNNER_TEMP + '/results.zip');
+                await require('node:stream/promises').pipeline(data, file, { signal });
               } catch (error) {
-                // The full response can include a signed redirect URL.
-                core.setFailed(`Download of artifact ${downloadId} failed (${error.status ?? error.code ?? error.name})`);
+                // The original error can contain a signed redirect URL.
+                const reason = signal.aborted ? `timed out after ${timeoutSeconds} seconds` :
+                  `failed (${error.status ?? error.code ?? error.name})`;
+                core.setFailed(`Download of artifact ${artifact_id} ${reason}`);
               }
               return;
             }
 
             const run = context.payload.workflow_run;
-            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
-              ...context.repo, run_id: run.id, per_page: 100
-            });
-
-            // Reruns share a run ID. If any report in the run has an attempt number
-            // in its name, ignore all unnumbered reports. Otherwise match by upload
-            // time. Download the selected artifact by ID.
-            const resultName = /^test-results-(?:(\d+)-)?((?:linux|macos|windows)-(?:x86_64|aarch64)-java\d+(?:-[a-z0-9]+)*)$/;
-            const numbered = artifacts.some(a => resultName.exec(a.name)?.[1]);
-            const current = new Map();
+            const params = { ...context.repo, run_id: run.id };
+            const artifacts = await github.paginate(actions.listWorkflowRunArtifacts, { ...params, per_page: 100 });
+            const pattern = /^test-results-(?:(\d+)-)?((?:linux|macos|windows)-(?:x86_64|aarch64)-java\d+(?:-[a-z0-9]+)*)$/;
+            const numbered = artifacts.some(a => pattern.exec(a.name)?.[1]);
+            const reports = new Map();
             const newer = new Set();
-            const attempts = new Map();
-            async function getAttempt(number) {
-              if (!attempts.has(number)) {
-                const { data } = await github.rest.actions.getWorkflowRunAttempt({
-                  ...context.repo, run_id: run.id, attempt_number: number
-                });
-                attempts.set(number, data);
-              }
-              return attempts.get(number);
-            }
 
-            // Map unnumbered uploads (including other branches) to the last attempt
-            // that started before the upload, even if that attempt was cancelled.
+            // Legacy uploads have no attempt number. Only a delayed report needs the later run boundaries.
+            const attempts = {};
+            async function attempt(n) {
+              return attempts[n] ??= (await actions.getWorkflowRunAttempt({ ...params, attempt_number: n })).data;
+            }
             let latest;
-            async function legacyAttempt(created) {
-              if (created <= run.updated_at) {
-                return run.run_attempt;
+            for (const { id, name, created_at, expired, digest } of artifacts) {
+              const match = pattern.exec(name);
+              if (!match || expired) continue;
+              const [, number, setup] = match;
+              if (!number && (numbered || created_at < run.run_started_at)) continue;
+              let n = Number(number || run.run_attempt);
+              if (!number && created_at > run.updated_at) {
+                latest ??= (await actions.getWorkflowRun(params)).data;
+                attempts[latest.run_attempt] = latest;
+                n = latest.run_attempt;
+                while (n > run.run_attempt && (await attempt(n)).run_started_at > created_at) n--;
+                if (n === run.run_attempt) continue;
               }
-              if (!latest) {
-                const { data } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id });
-                latest = data.run_attempt;
-                attempts.set(latest, data);
+              if (n === run.run_attempt && id > (reports.get(setup)?.id ?? 0)) {
+                reports.set(setup, { setup, id, digest });
+              } else if (n > run.run_attempt) {
+                const later = await attempt(n);
+                if (later.status === 'completed' && later.conclusion && later.conclusion !== 'cancelled') newer.add(setup);
               }
-              for (let n = latest; n > run.run_attempt; n--) {
-                if ((await getAttempt(n)).run_started_at <= created) {
-                  return n;
+            }
+
+            const retry = process.env.RECHECK_REPORT && JSON.parse(process.env.RECHECK_REPORT);
+            // A newer check survives deletion of its artifact. Match this build, not just its commit.
+            if (reports.size || retry) {
+              const checks = await github.paginate(github.rest.checks.listForRef, {
+                ...context.repo, ref: run.head_sha, filter: 'all', status: 'completed', per_page: 100
+              });
+              for (const check of checks) {
+                const source = check.output?.summary?.match(/\]\((\S+)\/attempts\/(\d+)\)$/);
+                const name = check.name.match(/^(.+) test reports$/);
+                if (name && source && source[1] === run.html_url && Number(source[2]) > run.run_attempt) {
+                  newer.add(name[1]);
                 }
               }
             }
 
-            for (const { name, id, expired, created_at, digest } of artifacts) {
-              const match = resultName.exec(name);
-              if (!match || expired) {
-                continue;
-              }
-              const [, attempt, setup] = match;
-              if (!attempt && (numbered || created_at < run.run_started_at)) {
-                continue;
-              }
-              const number = attempt ? Number(attempt) : await legacyAttempt(created_at);
-              if (number === run.run_attempt) {
-                if (!current.has(setup) || current.get(setup).id < id) {
-                  current.set(setup, { setup, id, digest });
-                }
-              } else if (number > run.run_attempt) {
-                // Uploads become visible while a build is still running. Cancelled builds never publish.
-                const later = await getAttempt(number);
-                if (later.status === 'completed' && later.conclusion && later.conclusion !== 'cancelled') {
-                  newer.add(setup);
-                }
-              }
-            }
-
-            // A published check outlives its ZIP. Look through all checks, since another
-            // Build PR run on the same SHA can have the same check name.
-            const checks = await github.paginate(github.rest.checks.listForRef, {
-              ...context.repo, ref: run.head_sha, filter: 'all', status: 'completed', per_page: 100
-            });
-            for (const check of checks) {
-              const source = check.output?.summary?.match(/\]\((\S+)\/attempts\/(\d+)\)$/);
-              const name = check.name.match(/^(.+) test reports$/);
-              if (name && source && source[1] === run.html_url && Number(source[2]) > run.run_attempt) {
-                newer.add(name[1]);
-              }
-            }
-
-            if (process.env.RECHECK_REPORT) {
-              const { setup, id, required } = JSON.parse(process.env.RECHECK_REPORT);
-              if (newer.has(setup)) {
-                return false;
-              }
-              if (current.get(setup)?.id === id) {
-                return true;
-              }
-              if (required) {
-                core.setFailed(`Missing test results for ${setup} in attempt ${run.run_attempt} (artifact ${id})`);
-              }
+            if (retry) {
+              if (newer.has(retry.setup)) return false;
+              if (reports.get(retry.setup)?.id === retry.id) return true;
+              if (retry.required) core.setFailed(`Missing test results for ${retry.setup} (artifact ${retry.id})`);
               return false;
             }
 
-            // Java 25 is the mandatory full-suite job only on 5.0.
-            // Fork events can lack a base ref. The unsafe-buffer job is specific to 5.0.
-            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
-              ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100
+            // Only the full suite must produce XML. Partial reruns can include jobs from an earlier attempt.
+            const jobs = await github.paginate(actions.listJobsForWorkflowRunAttempt, {
+              ...params, attempt_number: run.run_attempt, per_page: 100
             });
             const base = run.pull_requests?.[0]?.base?.ref;
-            const isFive = base ? base === '5.0' : jobs.some(job => job.name === 'linux-x86_64-java25-unsafe-buffer build');
-            const requiredSetup = isFive ? 'linux-x86_64-java25' : 'linux-x86_64-java11-boringssl';
-            const full = jobs.find(job => job.name === requiredSetup + ' build');
-            // Partial reruns can list successful jobs carried over from a previous attempt.
+            const five = base ? base === '5.0' : jobs.some(j => j.name === 'linux-x86_64-java25-unsafe-buffer build');
+            const setup = five ? 'linux-x86_64-java25' : 'linux-x86_64-java11-boringssl';
+            const full = jobs.find(j => j.name === setup + ' build');
             if (full?.conclusion === 'success' && (run.run_attempt === 1 || full.started_at >= run.run_started_at)) {
-              if (current.has(requiredSetup)) {
-                // A single-job retry must remember this obligation even if the artifact disappears.
-                current.get(requiredSetup).required = true;
-              } else {
-                core.setFailed(`Missing test results for ${full.name} in attempt ${run.run_attempt}`);
-              }
+              if (reports.has(setup)) reports.get(setup).required = true;
+              else core.setFailed(`Missing test results for ${full.name} in attempt ${run.run_attempt}`);
             } else if (run.conclusion === 'success' && run.run_attempt === 1) {
               core.setFailed('Build PR succeeded without a successful full test job');
             }
-
-            return Array.from(current.values()).filter(r => !newer.has(r.setup));
+            return [...reports.values()].filter(r => !newer.has(r.setup));
 
   tests:
     needs: discover
@@ -266,22 +163,21 @@ jobs:
       # A retry of just this job reuses the old matrix without running discover again.
       - name: Check that the selected report is still current
         id: recheck
-        if: github.run_attempt > 1
+        if: github.run_attempt > 1 && needs.discover.outputs.attempt != github.run_attempt
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           RECHECK_REPORT: ${{ toJSON(matrix) }}
-        with:
-          script: *read-reports
+        timeout-minutes: 3
+        with: *read-reports
       # Download by ID directly. download-artifact filters out older IDs with the same legacy name.
       # Never check out PR code in this workflow.
       - name: Download test results
-        if: &selected github.run_attempt == 1 || steps.recheck.outputs.result == 'true'
-        timeout-minutes: 7
+        if: &selected steps.recheck.outcome == 'skipped' || steps.recheck.outputs.result == 'true'
+        timeout-minutes: 3
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           ARTIFACT_ID: ${{ matrix.id }}
-        with:
-          script: *read-reports
+        with: *read-reports
       - name: Verify and extract test results
         if: *selected
         env:
