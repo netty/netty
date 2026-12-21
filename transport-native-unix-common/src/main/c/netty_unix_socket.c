@@ -365,6 +365,10 @@ int netty_unix_socket_initSockaddr(JNIEnv* env, jboolean ipv6, jbyteArray addres
     //     https://bugs.openjdk.java.net/browse/JDK-8057573
     //     https://bugs.openjdk.java.net/browse/JDK-8057586
     (*env)->GetByteArrayRegion(env, address, 0, len, addressBytes);
+    if (len < 16) {
+        // The java side always passes 16 bytes, but never read uninitialized stack memory below if it did not.
+        memset(addressBytes + len, 0, 16 - len);
+    }
 
     if (ipv6 == JNI_TRUE) {
         struct sockaddr_in6* ip6addr = (struct sockaddr_in6*) addr;
