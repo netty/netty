@@ -38,7 +38,11 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
 import java.net.NetworkInterface;
+import java.net.ProtocolFamily;
+import java.net.StandardProtocolFamily;
+import java.net.StandardSocketOptions;
 import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -67,6 +71,7 @@ public class DatagramMulticastTest extends AbstractDatagramTest {
         NetworkInterface iface = multicastNetworkInterface();
         assumeTrue(iface != null, "No NetworkInterface found that supports multicast and " +
                              socketInternetProtocalFamily());
+        assumeCanSendToGroup(iface);
 
         MulticastTestHandler mhandler = new MulticastTestHandler();
 
@@ -259,6 +264,32 @@ public class DatagramMulticastTest extends AbstractDatagramTest {
             }
         }
         throw new AssertionError();
+    }
+
+    /**
+     * {@link #multicastNetworkInterface()} only checks that a {@link MulticastSocket} can send to the group. The test
+     * sends from a socket of {@link #socketInternetProtocalFamily()} that is bound to an address of the interface, and
+     * whether this works depends on the host, e.g. on its routes when an IPv6 socket sends to an IPv4 group. Do the
+     * same send up front and skip the test with the cause when the host does not support it, instead of failing in
+     * the middle of the test.
+     */
+    private void assumeCanSendToGroup(NetworkInterface iface) {
+        ProtocolFamily family = socketInternetProtocalFamily() == SocketProtocolFamily.INET6 ?
+                StandardProtocolFamily.INET6 : StandardProtocolFamily.INET;
+        String failure = null;
+        try (java.nio.channels.DatagramChannel channel = java.nio.channels.DatagramChannel.open(family)) {
+            channel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
+            channel.setOption(StandardSocketOptions.IP_MULTICAST_IF, iface);
+            channel.bind(newSocketAddress(iface));
+            int port = ((InetSocketAddress) channel.getLocalAddress()).getPort();
+            channel.send(ByteBuffer.wrap(new byte[] { 0, 0, 0, 1 }),
+                    new InetSocketAddress(groupAddress(), port));
+        } catch (IOException e) {
+            failure = e.toString();
+        }
+        assumeTrue(failure == null, "Can not send from a " + socketInternetProtocalFamily() + " socket bound to " +
+                iface.getName() + " to the " + groupInternetProtocalFamily() + " group " + groupAddress() +
+                " on this host: " + failure);
     }
 
     private NetworkInterface multicastNetworkInterface() throws IOException {
