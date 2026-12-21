@@ -680,7 +680,7 @@ public abstract class DatagramUnicastTest extends AbstractDatagramTest {
             Future<Void> wf = write(cc, buf, wrapType);
             cc.flush();
             wf.sync();
-            byte[] actual = received.join();
+            byte[] actual = received.get();
             assertArrayEquals(expected, actual);
         } finally {
             // release as we used buf.retain() before
