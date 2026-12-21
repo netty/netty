@@ -30,10 +30,8 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -165,11 +163,11 @@ public class WebSocket08FrameDecoderTest {
     private static final int MASK = 0x1A2B3C4D;
     private static final String NOT_MINIMAL_LENGTH = "invalid data frame length (not using minimal length encoding)";
 
-    static Stream<Arguments> protocolViolations() {
+    static List<Arguments> protocolViolations() {
         WebSocketDecoderConfig server = WebSocketDecoderConfig.newBuilder().build();
         WebSocketDecoderConfig client = WebSocketDecoderConfig.newBuilder().expectMaskedFrames(false).build();
         byte[] a = { 'a' };
-        return Stream.of(
+        return Arrays.asList(
                 Arguments.of("RSV set without negotiated extension", server,
                         masked(FIN | RSV1 | OPCODE_TEXT, a), "RSV != 0 and no extension negotiated, RSV:4"),
                 Arguments.of("server receives unmasked frame", server,
@@ -232,10 +230,9 @@ public class WebSocket08FrameDecoderTest {
                 WebSocketDecoderConfig.newBuilder().closeOnProtocolViolation(false).build()));
         final byte[] valid = masked(FIN | OPCODE_TEXT, ascii("valid"));
 
-        assertThatThrownBy(() -> channel.writeInbound(
-                Unpooled.wrappedBuffer(concat(unmasked(FIN | OPCODE_TEXT, ascii("unmasked")), valid))))
-                .isInstanceOf(CorruptedWebSocketFrameException.class)
-                .hasMessage("received a frame that is not masked as expected");
+        CorruptedWebSocketFrameException exception = writeInboundExpectingCorruption(channel,
+                Unpooled.wrappedBuffer(concat(unmasked(FIN | OPCODE_TEXT, ascii("unmasked")), valid)));
+        assertThat(exception).hasMessage("received a frame that is not masked as expected");
         assertThat(channel.isActive()).isTrue();
         assertThat((Object) channel.readOutbound()).isNull();
 
@@ -282,11 +279,10 @@ public class WebSocket08FrameDecoderTest {
                 WebSocketDecoderConfig.newBuilder().build()));
         final byte[] close = masked(FIN | OPCODE_CLOSE, new byte[] { (byte) (statusCode >> 8), (byte) statusCode });
 
-        assertThatThrownBy(() -> channel.writeInbound(Unpooled.wrappedBuffer(close)))
-                .isInstanceOfSatisfying(CorruptedWebSocketFrameException.class, e -> {
-                    assertThat(e).hasMessage("Invalid close frame getStatus code: " + statusCode);
-                    assertThat(e.closeStatus()).isEqualTo(WebSocketCloseStatus.PROTOCOL_ERROR);
-                });
+        CorruptedWebSocketFrameException exception =
+                writeInboundExpectingCorruption(channel, Unpooled.wrappedBuffer(close));
+        assertThat(exception).hasMessage("Invalid close frame getStatus code: " + statusCode);
+        assertThat(exception.closeStatus()).isEqualTo(WebSocketCloseStatus.PROTOCOL_ERROR);
         assertThat((Object) channel.readInbound()).isNull();
         assertThat(channel.isActive()).isFalse();
         channel.finishAndReleaseAll();
@@ -405,14 +401,22 @@ public class WebSocket08FrameDecoderTest {
         assertProtocolViolation(channel, input, WebSocketCloseStatus.PROTOCOL_ERROR, reason);
     }
 
-    private static void assertProtocolViolation(final EmbeddedChannel channel, byte[] input,
-                                                final WebSocketCloseStatus status, String reason) {
-        final ByteBuf buffer = Unpooled.wrappedBuffer(input);
-        assertThatThrownBy(() -> channel.writeInbound(buffer))
-                .isInstanceOfSatisfying(CorruptedWebSocketFrameException.class, e -> {
-                    assertThat(e).hasMessage(reason);
-                    assertThat(e.closeStatus()).isEqualTo(status);
-                });
+    private static CorruptedWebSocketFrameException writeInboundExpectingCorruption(
+            final EmbeddedChannel channel, final ByteBuf buffer) {
+        return assertThrows(CorruptedWebSocketFrameException.class, new Executable() {
+            @Override
+            public void execute() {
+                channel.writeInbound(buffer);
+            }
+        });
+    }
+
+    private static void assertProtocolViolation(EmbeddedChannel channel, byte[] input,
+                                                WebSocketCloseStatus status, String reason) {
+        ByteBuf buffer = Unpooled.wrappedBuffer(input);
+        CorruptedWebSocketFrameException exception = writeInboundExpectingCorruption(channel, buffer);
+        assertThat(exception).hasMessage(reason);
+        assertThat(exception.closeStatus()).isEqualTo(status);
         assertThat(buffer.refCnt()).isZero();
 
         CloseWebSocketFrame closeFrame = channel.readOutbound();
