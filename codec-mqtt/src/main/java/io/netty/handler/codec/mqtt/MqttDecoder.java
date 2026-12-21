@@ -620,6 +620,14 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
                 willProperties = MqttProperties.NO_PROPERTIES;
             }
             decodedWillTopic = decodeString(buffer, 0, 32767, maxAllowedRemainingBytes);
+            // The Will Topic is a Topic Name, so the same wildcard rule as for a PUBLISH topic applies
+            // (MQTT 3.1.1 section 4.7.1 / MQTT 5.0 section 4.7.1): wildcards are only valid in a Topic
+            // Filter. MqttEncoder already refuses to write such a CONNECT, so without this check the
+            // decoder hands up a message it cannot re-encode.
+            if (!isValidPublishTopicName(decodedWillTopic.value)) {
+                throw new DecoderException(
+                        "invalid will topic: " + decodedWillTopic.value + " (contains wildcards)");
+            }
             numberOfBytesConsumed += decodedWillTopic.numberOfBytesConsumed;
             maxAllowedRemainingBytes -= decodedWillTopic.numberOfBytesConsumed;
             decodedWillMessage = decodeByteArray(buffer, maxAllowedRemainingBytes);
