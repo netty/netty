@@ -146,7 +146,36 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
         });
     }
 
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    @Timeout(10)
+    public void testConnectAndQLogWithSupplementaryCharacters(Executor executor) throws Throwable {
+        // JNI uses modified UTF-8, which is not valid UTF-8 for supplementary characters. quiche requires valid
+        // UTF-8 and so would panic (and abort the JVM) if these were not converted correctly.
+        String title = "testTitle-\uD83D\uDE00";
+        String description = "test-\u00e9-\uD83D\uDE80";
+        Path path = Files.createTempFile("qlog", ".quic");
+        assertTrue(path.toFile().delete());
+        testQLog(executor, path, title, description, p -> {
+            try {
+                // Some log should have been written at some point.
+                while (Files.readAllLines(p).isEmpty()) {
+                    Thread.sleep(100);
+                }
+                String content = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
+                assertThat(content).contains(title).contains(description);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
     private void testQLog(Executor executor, Path path, Consumer<Path> consumer) throws Throwable {
+        testQLog(executor, path, "testTitle", "test", consumer);
+    }
+
+    private void testQLog(Executor executor, Path path, String title, String description,
+                          Consumer<Path> consumer) throws Throwable {
         QuicChannelValidationHandler serverValidationHandler = new QuicChannelValidationHandler();
         QuicChannelValidationHandler clientValidationHandler = new QuicChannelValidationHandler();
         Channel server = QuicTestUtils.newServer(executor, serverValidationHandler,
@@ -157,7 +186,7 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
                     .handler(clientValidationHandler)
                     .option(QuicChannelOption.QLOG,
-                            new QLogConfiguration(path.toString(), "testTitle", "test"))
+                            new QLogConfiguration(path.toString(), title, description))
                     .streamHandler(new ChannelInboundHandlerAdapter())
                     .remoteAddress(address)
                     .connect()
@@ -204,6 +233,19 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             called.set(true);
         });
         assertTrue(called.get());
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testCustomKeylogThrows(Executor executor) throws Throwable {
+        // The keylog is called multiple times during the handshake. An exception thrown by it must neither break the
+        // handshake nor prevent it from being called again for the following keys.
+        AtomicInteger called = new AtomicInteger();
+        testKeylog(executor, (BoringSSLKeylog) (engine, log) -> {
+            called.incrementAndGet();
+            throw new IllegalStateException("keylog failed");
+        });
+        assertThat(called.get()).isGreaterThan(1);
     }
 
     private static void testKeylog(Executor sslTaskExecutor, Object keylog) throws Throwable {
@@ -424,10 +466,14 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
     @MethodSource("newSslTaskExecutors")
     @Timeout(10)
     public void testTimedOut(Executor executor) throws Throwable {
+        // The idle timeout must be long enough to not expire while the connection and the stream are still being
+        // set up (which can take a while on a loaded machine), otherwise the server might never see the stream.
+        // The timeout is then triggered by dropping all packets once the server accepted the stream.
+        final long idleTimeoutMillis = 1000;
         final AtomicBoolean dropPackets = new AtomicBoolean();
         final BlockingQueue<QuicStreamChannel> acceptedStreams = new LinkedBlockingQueue<>();
         Channel server = QuicTestUtils.newServer(
-                QuicTestUtils.newQuicServerBuilder(executor).maxIdleTimeout(1, TimeUnit.MILLISECONDS),
+                QuicTestUtils.newQuicServerBuilder(executor).maxIdleTimeout(idleTimeoutMillis, TimeUnit.MILLISECONDS),
                 NoQuicTokenHandler.INSTANCE,
                 new ChannelInboundHandlerAdapter() {
                     @Override
@@ -498,7 +544,8 @@ public class QuicChannelConnectTest extends AbstractQuicTest {
             quicStream.writeAndFlush(payload).sync();
             assertTrue(quicStream.closeFuture().await().isSuccess());
 
-            QuicStreamChannel accepted = acceptedStreams.take();
+            QuicStreamChannel accepted = acceptedStreams.poll(5, TimeUnit.SECONDS);
+            assertNotNull(accepted, "The server did not accept the stream");
             accepted.closeFuture().sync();
             assertTrue(accepted.parent().isTimedOut());
 

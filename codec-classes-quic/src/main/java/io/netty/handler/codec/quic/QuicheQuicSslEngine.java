@@ -55,6 +55,8 @@ final class QuicheQuicSslEngine extends QuicSslEngine {
     private boolean handshakeFinished;
     private String applicationProtocol;
     private boolean sessionReused;
+    @Nullable
+    private String namedGroup;
     final String tlsHostName;
     volatile QuicheQuicConnection connection;
 
@@ -269,7 +271,8 @@ final class QuicheQuicSslEngine extends QuicSslEngine {
     synchronized void handshakeFinished(byte[] id, String cipher, String protocol, byte[] peerCertificate,
                                         byte[][] peerCertificateChain,
                                         long creationTime, long timeout,
-                                        byte @Nullable [] applicationProtocol, boolean sessionReused) {
+                                        byte @Nullable [] applicationProtocol, boolean sessionReused,
+                                        @Nullable String namedGroup) {
         if (applicationProtocol == null) {
             this.applicationProtocol = null;
         } else {
@@ -277,6 +280,7 @@ final class QuicheQuicSslEngine extends QuicSslEngine {
         }
         session.handshakeFinished(id, cipher, protocol, peerCertificate, peerCertificateChain, creationTime, timeout);
         this.sessionReused = sessionReused;
+        this.namedGroup = namedGroup;
         handshakeFinished = true;
     }
 
@@ -286,6 +290,14 @@ final class QuicheQuicSslEngine extends QuicSslEngine {
 
     synchronized boolean isSessionReused() {
         return sessionReused;
+    }
+
+    /**
+     * Returns the group used for the key exchange, or {@code null} if none was used or it can't be determined.
+     */
+    @Nullable
+    synchronized String namedGroup() {
+        return namedGroup;
     }
 
     private final class QuicheQuicSslSession implements SSLSession {

@@ -613,7 +613,7 @@ public final class NioIoHandler implements IoHandler {
             // we set the deadline to a bogus (unused) value for us to represent infinity
             long selectDeadLineNanos = Long.MAX_VALUE;
             if (delayNanos != Long.MAX_VALUE) {
-                selectDeadLineNanos = currentTimeNanos + runner.delayNanos(currentTimeNanos);
+                selectDeadLineNanos = currentTimeNanos + delayNanos;
             }
             for (;;) {
                 final long timeoutMillis;
@@ -632,7 +632,7 @@ public final class NioIoHandler implements IoHandler {
                     timeoutMillis = 0;
                 }
                 // Recheck the queue after publishing SELECTING. A later submission can wake the selector.
-                if (!runner.canBlock() || wakeupState.get() == WAKEUP_REQUESTED) {
+                if (!runner.canBlockUntilNextDeadline() || wakeupState.get() == WAKEUP_REQUESTED) {
                     selector.selectNow();
                     selectCnt = 1;
                     break;

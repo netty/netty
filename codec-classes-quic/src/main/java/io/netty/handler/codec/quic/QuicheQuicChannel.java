@@ -34,6 +34,7 @@ import io.netty.channel.EventLoop;
 import io.netty.channel.RecvByteBufAllocator;
 import io.netty.channel.socket.DatagramPacket;
 import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.KeyExchangeLogger;
 import io.netty.handler.ssl.SniCompletionEvent;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.util.AttributeKey;
@@ -304,10 +305,17 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     return;
                 }
                 handshakeCompletionNotified = true;
+                reportKeyExchange(connection.engine());
                 pipeline().fireUserEventTriggered(SslHandshakeCompletionEvent.SUCCESS);
                 break;
             default:
                 break;
+        }
+    }
+
+    private void reportKeyExchange(QuicheQuicSslEngine engine) {
+        if (KeyExchangeLogger.isEnabled() && !engine.isSessionReused()) {
+            KeyExchangeLogger.report(remote, engine.getSession().getProtocol(), engine.namedGroup());
         }
     }
 
@@ -1707,7 +1715,13 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                 promise.setFailure(Quiche.convertToException(Quiche.QUICHE_ERR_STREAM_LIMIT));
                 return;
             }
-            long streamId = idGenerator.nextStreamId(type == QuicStreamType.BIDIRECTIONAL);
+            final long streamId;
+            try {
+                streamId = idGenerator.nextStreamId(type == QuicStreamType.BIDIRECTIONAL);
+            } catch (IllegalStateException e) {
+                promise.setFailure(e);
+                return;
+            }
 
             try {
                 int res = streamSend0(connection, streamId, Unpooled.EMPTY_BUFFER, false);
@@ -1962,7 +1976,11 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
         private void handlePathEvents(QuicheQuicConnection conn) {
             long event;
-            while (!conn.isFreed() && (event = Quiche.quiche_conn_path_event_next(conn.address())) > 0) {
+            // -1 is returned if there is no event. Don't check for > 0 instead, as the address of an event might be
+            // negative when used as a long: for example on Android arm64 heap pointers are tagged in the top byte
+            // (0xB4), which sets the sign bit. -1 itself can never be the address of an event, as events are allocated
+            // via malloc(...) and so are at least 8 byte aligned, while -1 has all bits set.
+            while (!conn.isFreed() && (event = Quiche.quiche_conn_path_event_next(conn.address())) != -1) {
                 try {
                     int type = Quiche.quiche_path_event_type(event);
 

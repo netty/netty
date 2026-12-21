@@ -301,7 +301,7 @@ static inline void timespec_add(struct timespec *t1, const struct timespec *t2)
 {
     t1->tv_sec += t2->tv_sec;
     t1->tv_nsec += t2->tv_nsec;
-    if (t1->tv_nsec > 1000000000) {
+    if (t1->tv_nsec >= 1000000000) {
         t1->tv_sec++;
         t1->tv_nsec -= 1000000000;
     }

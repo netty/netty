@@ -72,6 +72,8 @@ final class CertificateBuilderCertGenerator {
                 builder.algorithm(CertificateBuilder.Algorithm.ecp256);
             } else if (bits == 384) {
                 builder.algorithm(CertificateBuilder.Algorithm.ecp384);
+            } else if (bits == 512 || bits == 521) {
+                builder.algorithm(CertificateBuilder.Algorithm.ecp521);
             } else {
                 throw new IllegalArgumentException("Unsupported EC-P bit-width: " + bits);
             }
