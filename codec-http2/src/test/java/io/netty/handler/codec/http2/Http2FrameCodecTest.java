@@ -51,11 +51,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Constructor;
 import java.net.InetSocketAddress;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -481,6 +483,46 @@ public class Http2FrameCodecTest {
             assertFalse(msg instanceof Http2HeadersFrame);
             ReferenceCountUtil.release(msg);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+    public void invalidHeadersOnIdleServerStreamIsConnectionError(boolean server, boolean oversized) throws Exception {
+        if (!server) {
+            setUp(Http2FrameCodecBuilder.forClient(), new Http2Settings(), false);
+            frameInboundWriter.writeInboundSettings(new Http2Settings());
+        }
+
+        Http2Headers headers = new DefaultHttp2Headers(false).add(server ? request : response);
+        if (oversized) {
+            // above the default max header list size, below the size that closes the connection on decode
+            char[] value = new char[9000];
+            Arrays.fill(value, 'a');
+            headers.add("x-big", new String(value));
+        } else {
+            headers.add("X-Upper", "value");
+        }
+
+        // RFC 9113, Section 5.1: a HEADERS frame on an idle server-initiated stream is a connection error
+        frameInboundWriter.writeInboundHeaders(2, headers, 0, true);
+
+        verify(frameWriter).writeGoAway(eqFrameCodecCtx(), anyInt(), eq(Http2Error.PROTOCOL_ERROR.code()),
+                any(ByteBuf.class), anyChannelPromise());
+        verify(frameWriter, never()).writeRstStream(eqFrameCodecCtx(), eq(2), anyLong(), anyChannelPromise());
+        assertNull(frameCodec.connection().stream(2));
+        assertFalse(channel.isActive());
+        Http2Exception e = assertThrows(Http2Exception.class, inboundHandler::checkException);
+        assertThat(e).isNotInstanceOf(Http2Exception.StreamException.class);
+        assertEquals(Http2Error.PROTOCOL_ERROR, e.error());
+    }
+
+    @Test
+    public void priorityErrorOnIdleStreamStaysAStreamError() {
+        frameInboundWriter.writeInboundPriority(2, 2, (short) 16, false);
+
+        verify(frameWriter).writeRstStream(eqFrameCodecCtx(), eq(2), eq(Http2Error.PROTOCOL_ERROR.code()),
+                anyChannelPromise());
+        assertTrue(channel.isActive());
     }
 
     @Test
