@@ -163,33 +163,43 @@ public class WebSocket08FrameDecoderTest {
     private static final int MASK = 0x1A2B3C4D;
     private static final String NOT_MINIMAL_LENGTH = "invalid data frame length (not using minimal length encoding)";
 
+    // Arguments.of(...) is a static interface method, which is not allowed with -source 6.
+    private static Arguments arguments(final Object... values) {
+        return new Arguments() {
+            @Override
+            public Object[] get() {
+                return values;
+            }
+        };
+    }
+
     static List<Arguments> protocolViolations() {
         WebSocketDecoderConfig server = WebSocketDecoderConfig.newBuilder().build();
         WebSocketDecoderConfig client = WebSocketDecoderConfig.newBuilder().expectMaskedFrames(false).build();
         byte[] a = { 'a' };
         return Arrays.asList(
-                Arguments.of("RSV set without negotiated extension", server,
+                arguments("RSV set without negotiated extension", server,
                         masked(FIN | RSV1 | OPCODE_TEXT, a), "RSV != 0 and no extension negotiated, RSV:4"),
-                Arguments.of("server receives unmasked frame", server,
+                arguments("server receives unmasked frame", server,
                         unmasked(FIN | OPCODE_TEXT, a), "received a frame that is not masked as expected"),
-                Arguments.of("client receives masked frame", client,
+                arguments("client receives masked frame", client,
                         masked(FIN | OPCODE_TEXT, a), "received a frame that is not masked as expected"),
-                Arguments.of("fragmented control frame", server,
+                arguments("fragmented control frame", server,
                         masked(OPCODE_PING, a), "fragmented control frame"),
-                Arguments.of("control frame payload > 125", server,
+                arguments("control frame payload > 125", server,
                         masked(FIN | OPCODE_PING, new byte[126]), "control frame with payload length > 125 octets"),
-                Arguments.of("reserved control opcode", server,
+                arguments("reserved control opcode", server,
                         masked(FIN | 0xB, a), "control frame using reserved opcode 11"),
-                Arguments.of("close frame with payload length 1", server,
+                arguments("close frame with payload length 1", server,
                         masked(FIN | OPCODE_CLOSE, new byte[] { 0x03 }),
                         "received close control frame with payload len 1"),
-                Arguments.of("reserved data opcode", server,
+                arguments("reserved data opcode", server,
                         masked(FIN | 0x3, a), "data frame using reserved opcode 3"),
-                Arguments.of("continuation frame outside fragmented message", server,
+                arguments("continuation frame outside fragmented message", server,
                         masked(FIN | OPCODE_CONT, a), "received continuation data frame outside fragmented message"),
-                Arguments.of("16-bit length below 126", server,
+                arguments("16-bit length below 126", server,
                         new byte[] { (byte) (FIN | OPCODE_BINARY), (byte) 0xFE, 0x00, 0x7D }, NOT_MINIMAL_LENGTH),
-                Arguments.of("64-bit length below 65536", server,
+                arguments("64-bit length below 65536", server,
                         new byte[] { (byte) (FIN | OPCODE_BINARY), (byte) 0xFF,
                                 0, 0, 0, 0, 0, 0, (byte) 0xFF, (byte) 0xFF },
                         NOT_MINIMAL_LENGTH));
