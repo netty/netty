@@ -16,8 +16,8 @@
 package io.netty.channel.kqueue;
 
 import io.netty.channel.DefaultSelectStrategyFactory;
+import io.netty.channel.EventLoop;
 import io.netty.channel.IoEvent;
-import io.netty.channel.IoEventLoop;
 import io.netty.channel.IoRegistration;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.unix.FileDescriptor;
@@ -51,7 +51,7 @@ public class KQueueIoHandlerFailedChangesTest {
         FileDescriptor[] unused = FileDescriptor.pipe();
         FileDescriptor[] pipe = FileDescriptor.pipe();
         try {
-            IoEventLoop loop = (IoEventLoop) group.next();
+            EventLoop loop = group.next();
             List<IoRegistration> failingRegistrations = new ArrayList<>();
             for (int i = 0; i < failingChanges; i++) {
                 failingRegistrations.add(loop.register(new TestHandle(unused[0].intValue(), null)).sync().getNow());
