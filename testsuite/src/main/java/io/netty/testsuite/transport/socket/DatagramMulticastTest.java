@@ -30,6 +30,7 @@ import io.netty.channel.socket.oio.OioDatagramChannel;
 import io.netty.testsuite.transport.TestsuitePermutation;
 import io.netty.util.NetUtil;
 import io.netty.util.internal.SocketUtils;
+import io.netty.util.internal.SuppressJava6Requirement;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
@@ -273,11 +274,14 @@ public class DatagramMulticastTest extends AbstractDatagramTest {
      * same send up front and skip the test with the cause when the host does not support it, instead of failing in
      * the middle of the test.
      */
+    @SuppressJava6Requirement(reason = "Uses the Java 7 DatagramChannel API, the tests are run on Java 8+")
     private void assumeCanSendToGroup(NetworkInterface iface) {
-        ProtocolFamily family = socketInternetProtocalFamily() == SocketProtocolFamily.INET6 ?
+        ProtocolFamily family = socketInternetProtocalFamily() == InternetProtocolFamily.IPv6 ?
                 StandardProtocolFamily.INET6 : StandardProtocolFamily.INET;
         String failure = null;
-        try (java.nio.channels.DatagramChannel channel = java.nio.channels.DatagramChannel.open(family)) {
+        java.nio.channels.DatagramChannel channel = null;
+        try {
+            channel = java.nio.channels.DatagramChannel.open(family);
             channel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
             channel.setOption(StandardSocketOptions.IP_MULTICAST_IF, iface);
             channel.bind(newSocketAddress(iface));
@@ -286,6 +290,14 @@ public class DatagramMulticastTest extends AbstractDatagramTest {
                     new InetSocketAddress(groupAddress(), port));
         } catch (IOException e) {
             failure = e.toString();
+        } finally {
+            if (channel != null) {
+                try {
+                    channel.close();
+                } catch (IOException ignore) {
+                    // ignore
+                }
+            }
         }
         assumeTrue(failure == null, "Can not send from a " + socketInternetProtocalFamily() + " socket bound to " +
                 iface.getName() + " to the " + groupInternetProtocalFamily() + " group " + groupAddress() +
