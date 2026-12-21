@@ -248,8 +248,10 @@ final class Http3FrameCodec extends ByteToMessageDecoder implements ChannelOutbo
     }
 
     private int decodeFrame(ChannelHandlerContext ctx, long longType, int payLoadLength, ByteBuf in, List<Object> out) {
-        if (longType > Integer.MAX_VALUE && !Http3CodecUtils.isReservedFrameType(longType)) {
-            return skipBytes(in, payLoadLength);
+        if (longType > Integer.MAX_VALUE) {
+            // Frame types are 62-bit integers. A type that does not fit in an int is never a known frame type, and
+            // must not be mistaken for one whose type equals its low 32 bits.
+            return decodeUnknownFrame(ctx, longType, payLoadLength, in, out);
         }
         int type = (int) longType;
         // See https://tools.ietf.org/html/draft-ietf-quic-http-32#section-11.2.1
@@ -378,22 +380,27 @@ final class Http3FrameCodec extends ByteToMessageDecoder implements ChannelOutbo
                 out.add(new DefaultHttp3MaxPushIdFrame(readVariableLengthInteger(in, pidLen)));
                 return payLoadLength;
             default:
-                if (!Http3CodecUtils.isReservedFrameType(longType)) {
-                    return skipBytes(in, payLoadLength);
-                }
-                // Handling reserved frame types
-                // https://tools.ietf.org/html/draft-ietf-quic-http-32#section-7.2.8
-                if (!enforceMaxPayloadLength(ctx, in, type, payLoadLength,
-                        maxUnknownFramePayloadLength, Http3ErrorCode.H3_EXCESSIVE_LOAD)) {
-                    return 0;
-                }
-                out.add(new DefaultHttp3UnknownFrame(longType, in.readRetainedSlice(payLoadLength)));
-                return payLoadLength;
+                return decodeUnknownFrame(ctx, longType, payLoadLength, in, out);
         }
     }
 
+    private int decodeUnknownFrame(ChannelHandlerContext ctx, long type, int payLoadLength, ByteBuf in,
+                                   List<Object> out) {
+        if (!Http3CodecUtils.isReservedFrameType(type)) {
+            return skipBytes(in, payLoadLength);
+        }
+        // Handling reserved frame types
+        // https://tools.ietf.org/html/draft-ietf-quic-http-32#section-7.2.8
+        if (!enforceMaxPayloadLength(ctx, in, type, payLoadLength,
+                maxUnknownFramePayloadLength, Http3ErrorCode.H3_EXCESSIVE_LOAD)) {
+            return 0;
+        }
+        out.add(new DefaultHttp3UnknownFrame(type, in.readRetainedSlice(payLoadLength)));
+        return payLoadLength;
+    }
+
     private boolean enforceMaxPayloadLength(
-            ChannelHandlerContext ctx, ByteBuf in, int type, int payLoadLength,
+            ChannelHandlerContext ctx, ByteBuf in, long type, int payLoadLength,
             long maxPayLoadLength, Http3ErrorCode error) {
         if (payLoadLength > maxPayLoadLength) {
             connectionError(ctx, error,
