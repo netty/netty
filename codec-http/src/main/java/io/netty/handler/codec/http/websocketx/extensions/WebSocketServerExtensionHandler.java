@@ -30,6 +30,7 @@ import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http.PipelineDepthExceededException;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.ObjectUtil;
 
@@ -137,7 +138,7 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
         if (maxPipelineDepth <= validExtensions.size()) {
             ReferenceCountUtil.release(request);
             ctx.close();
-            throw new IllegalStateException("maxPipelineDepth exceeded: " + maxPipelineDepth);
+            throw new PipelineDepthExceededException(maxPipelineDepth);
         }
 
         List<WebSocketServerExtension> validExtensionsList = null;

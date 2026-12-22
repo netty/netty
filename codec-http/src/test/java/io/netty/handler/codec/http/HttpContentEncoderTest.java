@@ -457,8 +457,11 @@ public class HttpContentEncoderTest {
         ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/"));
         ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/"));
 
-        assertThrows(DecoderException.class, () -> ch.writeInbound(
+        DecoderException exception = assertThrows(DecoderException.class, () -> ch.writeInbound(
                 new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/")));
+        assertThat(exception).cause()
+                .isInstanceOf(PipelineDepthExceededException.class)
+                .hasMessage("maxPipelineDepth exceeded: 2");
 
         ch.finishAndReleaseAll();
     }
