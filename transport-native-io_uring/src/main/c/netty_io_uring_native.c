@@ -77,8 +77,7 @@
 #define STATICALLY_CLASSNAME "io/netty/channel/uring/NativeStaticallyReferencedJniMethods"
 #define LIBRARYNAME "netty_transport_native_io_uring42"
 
-static jclass longArrayClass = NULL;
-static char* staticPackagePrefix = NULL;
+static const char* staticPackagePrefix = NULL;
 static int register_unix_called = 0;
 
 static jfieldID fileChannelFieldId = NULL;
@@ -91,8 +90,6 @@ static void netty_io_uring_native_JNI_OnUnLoad(JNIEnv* env, const char* packageP
     netty_unix_filedescriptor_JNI_OnUnLoad(env, packagePrefix);
     netty_unix_socket_JNI_OnUnLoad(env, packagePrefix);
     netty_unix_buffer_JNI_OnUnLoad(env, packagePrefix);
-
-    NETTY_JNI_UTIL_UNLOAD_CLASS(env, longArrayClass);
 }
 
 void io_uring_setup_ring_pointers(struct io_uring_params *p,
@@ -974,12 +971,6 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
     }
     linuxsocketOnLoadCalled = 1;
 
-    NETTY_JNI_UTIL_LOAD_CLASS(env, longArrayClass, "[J", done);
-
-    if (packagePrefix != NULL) {
-        staticPackagePrefix = strdup(packagePrefix);
-    }
-
     NETTY_JNI_UTIL_PREPEND(packagePrefix, "io/netty/channel/DefaultFileRegion", nettyClassName, done);
     NETTY_JNI_UTIL_FIND_CLASS(env, fileRegionCls, nettyClassName, done);
     netty_jni_util_free_dynamic_name(&nettyClassName);
@@ -996,6 +987,8 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
          NETTY_JNI_UTIL_GET_FIELD(env, fileDescriptorCls, fdFieldId, "descriptor", "I", done);
     }
     ret = NETTY_JNI_UTIL_JNI_VERSION;
+    // We take ownership of packagePrefix, it will be freed in netty_iouring_native_JNI_OnUnload.
+    staticPackagePrefix = packagePrefix;
 done:
     if (ret == JNI_ERR) {
         if (staticallyRegistered == 1) {
@@ -1007,7 +1000,10 @@ done:
         if (linuxsocketOnLoadCalled == 1) {
             netty_io_uring_linuxsocket_JNI_OnUnLoad(env, packagePrefix);
         }
+        // We own packagePrefix but will never be unloaded, so free it now.
+        free((void *) packagePrefix);
     }
+    free(nettyClassName);
     return ret;
 }
 
