@@ -92,17 +92,10 @@ final class Http3CodecUtils {
     }
 
     static boolean isReservedHttp2FrameType(long type) {
-        switch ((int) type) {
-            // Reserved types that were used in HTTP/2
-            // https://tools.ietf.org/html/draft-ietf-quic-http-32#section-11.2.1
-            case 0x2:
-            case 0x6:
-            case 0x8:
-            case 0x9:
-                return true;
-            default:
-                return false;
-        }
+        // Reserved types that were used in HTTP/2
+        // https://tools.ietf.org/html/draft-ietf-quic-http-32#section-11.2.1
+        // Compare the full 62-bit type, so that larger types whose low bits match are not rejected.
+        return type == 0x2 || type == 0x6 || type == 0x8 || type == 0x9;
     }
 
     static boolean isReservedHttp2Setting(long key) {

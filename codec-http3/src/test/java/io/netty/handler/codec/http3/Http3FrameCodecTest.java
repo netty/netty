@@ -23,6 +23,7 @@ import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.codec.quic.QuicStreamType;
+import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.DefaultEventExecutor;
 import io.netty.util.concurrent.EventExecutorGroup;
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.channels.ClosedChannelException;
 import java.util.Collection;
@@ -404,6 +406,30 @@ public class Http3FrameCodecTest {
         setUp(maxBlockedStreams, delayQpackStreams);
         testFrameEncodedAndDecoded(fragmented, maxBlockedStreams, delayQpackStreams,
                 new DefaultHttp3UnknownFrame(Http3CodecUtils.MIN_RESERVED_FRAME_TYPE, Unpooled.buffer().writeLong(8)));
+    }
+
+    // Frame types are 62-bit integers. A reserved type above Integer.MAX_VALUE whose low 32 bits equal the type of a
+    // known frame must still be treated as an unknown frame.
+    @ParameterizedTest(name = "{index}: type = {0}")
+    @ValueSource(longs = { 1L << 32, (1L << 32) + 0x1, (1L << 32) + 0x2, (1L << 32) + 0x4, (1L << 32) + 0x7,
+            Http3CodecUtils.MAX_RESERVED_FRAME_TYPE })
+    public void testHttp3UnknownFrameWithLargeType(long type) throws Exception {
+        setUp(0, false);
+        ByteBuf buffer = Unpooled.buffer();
+        Http3CodecUtils.writeVariableLengthInteger(buffer, type);
+        Http3CodecUtils.writeVariableLengthInteger(buffer, 3);
+        buffer.writeBytes(new byte[] { 'a', 'b', 'c' });
+        assertTrue(codecChannel.writeInbound(buffer));
+
+        Http3UnknownFrame frame = codecChannel.readInbound();
+        try {
+            assertEquals(type, frame.type());
+            assertEquals("abc", frame.content().toString(CharsetUtil.US_ASCII));
+        } finally {
+            frame.release();
+        }
+        assertNull(codecChannel.readInbound());
+        assertTrue(parent.isActive());
     }
 
     @ParameterizedTest(name = "{index}: fragmented = {0}, maxBlockedStreams = {1}, delayQpackStreams = {2}")

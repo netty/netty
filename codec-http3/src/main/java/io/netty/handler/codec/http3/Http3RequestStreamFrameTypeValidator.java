@@ -26,6 +26,11 @@ final class Http3RequestStreamFrameTypeValidator implements Http3FrameTypeValida
 
     @Override
     public void validate(long type, boolean first) throws Http3Exception {
+        if (type > Integer.MAX_VALUE) {
+            // Frame types are 62-bit integers. Types that do not fit in an int are unknown, and unknown frames are
+            // allowed on every stream.
+            return;
+        }
         switch ((int) type) {
             case Http3CodecUtils.HTTP3_CANCEL_PUSH_FRAME_TYPE:
             case Http3CodecUtils.HTTP3_GO_AWAY_FRAME_TYPE:
