@@ -40,7 +40,7 @@ class NettyHandlerNativeImageConfigurationTest {
     private static void assertInitializedAtRuntime(String className) throws IOException {
         Properties properties = new Properties();
         try (InputStream input = NettyHandlerNativeImageConfigurationTest.class.getClassLoader().getResourceAsStream(
-                "META-INF/native-image/io.netty/netty-handler/native-image.properties")) {
+                "META-INF/native-image/io.netty/netty5-handler/native-image.properties")) {
             assertNotNull(input);
             properties.load(input);
         }
