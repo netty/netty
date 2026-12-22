@@ -539,9 +539,11 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
      * byte, so it can make the round trip time up to one second, and idle time between requests can do the same. The
      * windows then grow to about {@code 2 / windowUpdateRatio} times the bytes the application consumes per second, up
      * to the maximum, without being the bottleneck. When the windows are never the bottleneck, samples measure the time
-     * to use up a window rather than the round trip, so windows configured above about twice the bandwidth-delay
-     * product can be doubled once. The shortest sample is kept, so windows do not follow a round trip time that grows
-     * later.
+     * to use up the rest of a window rather than the round trip, so windows configured above about twice the
+     * bandwidth-delay product can still grow once: to about {@code 2 * n} times their size with {@code n} concurrent
+     * uploads, but with the default window update ratio to at most about three times the connection window, or six
+     * times the stream windows if the connection window is twice them, as with {@link Http2FrameCodec}. The shortest
+     * sample is kept, so windows do not follow a round trip time that grows later.
      * <p>
      * A {@code maxWindowSize} of {@code 0} disables auto-tuning, which is the default; otherwise it must be at least
      * {@value Http2CodecUtil#DEFAULT_WINDOW_SIZE}.

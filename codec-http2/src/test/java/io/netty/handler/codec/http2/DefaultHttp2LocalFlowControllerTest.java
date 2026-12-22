@@ -57,6 +57,8 @@ import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 
 import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.TimeUnit;
 
@@ -630,6 +632,24 @@ public class DefaultHttp2LocalFlowControllerTest {
     }
 
     @Test
+    public void autoTuningIgnoresSamplesCutShortBySettings() throws Http2Exception {
+        MockTicker ticker = autoTune(16 * 1024 * 1024);
+        // Like Http2FrameCodec with an initial window of 262144, so the stream window is the bottleneck.
+        controller.incrementWindowSize(connection.connectionStream(), 2 * (262144 - DEFAULT_WINDOW_SIZE));
+        // Starts a stream sample about 30 ms after SETTINGS raising the initial window to 262144 were sent.
+        receiveAndConsume(32768);
+        ticker.advance(10, MILLISECONDS);
+        // The SETTINGS are acknowledged, and the peer, which applied them first, passes the old limit at once.
+        controller.initialWindowSize(262144);
+        receiveAndConsume(32768);
+        // The next stream sample takes the 40 ms round trip.
+        receiveAndConsume(98304);
+        ticker.advance(40, MILLISECONDS);
+        receiveAndConsume(131073);
+        assertEquals(4 * 131073, controller.initialWindowSize(stream(STREAM_ID)));
+    }
+
+    @Test
     public void autoTuningStopsWhenWindowIsLoweredByIncrement() throws Http2Exception {
         MockTicker ticker = growTo131072();
         controller.incrementWindowSize(stream(STREAM_ID), -16384);
@@ -752,7 +772,7 @@ public class DefaultHttp2LocalFlowControllerTest {
     public void autoTuningReachesTheLinkRate() throws Http2Exception {
         MockTicker ticker = autoTune(16 * 1024 * 1024);
         // 20 Mbit/s and 40 ms: the bandwidth-delay product of 100000 bytes is larger than the default windows.
-        long received = simulateUpload(ticker, 2500, 40, 3);
+        long received = simulateUpload(ticker, 2500, 40, 3, STREAM_ID);
         assertTrue(received >= 2500 * 1000 * 95 / 100, "received: " + received);
         assertTrue(controller.initialWindowSize(stream(STREAM_ID)) <= 4 * 2500 * 41,
                 "window: " + controller.initialWindowSize(stream(STREAM_ID)));
@@ -761,7 +781,7 @@ public class DefaultHttp2LocalFlowControllerTest {
     @Test
     public void autoTuningReachesTheLinkRateWhileAnotherStreamStalls() throws Http2Exception {
         MockTicker ticker = autoTune(16 * 1024 * 1024);
-        simulateUpload(ticker, 2500, 40, 3);
+        simulateUpload(ticker, 2500, 40, 3, STREAM_ID);
         // Stream 3's first WINDOW_UPDATE announces the grown window, which the peer fills while the application stops
         // reading, so stream 3 holds half the connection window.
         connection.local().createStream(3, false);
@@ -771,7 +791,7 @@ public class DefaultHttp2LocalFlowControllerTest {
         receiveFlowControlledFrame(3, window(3), 0, false);
         assertEquals(controller.initialWindowSize(stream(STREAM_ID)), controller.initialWindowSize(stream(3)));
         // Stream 1 still reaches the link rate.
-        long received = simulateUpload(ticker, 2500, 40, 3);
+        long received = simulateUpload(ticker, 2500, 40, 3, STREAM_ID);
         assertTrue(received >= 2500 * 1000 * 95 / 100, "received: " + received);
     }
 
@@ -788,11 +808,28 @@ public class DefaultHttp2LocalFlowControllerTest {
         // Like Http2FrameCodec with 1 MiB windows, far larger than the bandwidth-delay product of 100000 bytes.
         controller.initialWindowSize(1024 * 1024);
         controller.incrementWindowSize(connection.connectionStream(), 2 * 1024 * 1024 - DEFAULT_WINDOW_SIZE);
-        simulateUpload(ticker, 2500, 40, 10);
+        simulateUpload(ticker, 2500, 40, 10, STREAM_ID);
         // Twice the configured windows, plus four times what the simulation's one millisecond steps add to a sample.
         assertTrue(controller.initialWindowSize(stream(STREAM_ID)) <= 2 * 1024 * 1024 + 4 * 2500,
                 "window: " + controller.initialWindowSize(stream(STREAM_ID)));
         assertTrue(controller.initialWindowSize(connection.connectionStream()) <= 2 * (2 * 1024 * 1024 + 4 * 2500),
+                "window: " + controller.initialWindowSize(connection.connectionStream()));
+    }
+
+    @Test
+    public void autoTuningGrowsWindowsLargerThanNeededAtMostOnceWithConcurrentUploads() throws Http2Exception {
+        MockTicker ticker = autoTune(64 * 1024 * 1024);
+        controller.initialWindowSize(1024 * 1024);
+        controller.incrementWindowSize(connection.connectionStream(), 2 * 1024 * 1024 - DEFAULT_WINDOW_SIZE);
+        for (int streamId = 3; streamId <= 7; streamId += 2) {
+            connection.local().createStream(streamId, false);
+        }
+        simulateUpload(ticker, 2500, 40, 10, STREAM_ID, 3, 5, 7);
+        // With four uploads, the connection sample is the shortest: it takes the time to use up three quarters of the
+        // connection window, so the stream windows grow to about three times it, plus the simulation's steps.
+        assertTrue(controller.initialWindowSize(stream(STREAM_ID)) <= 3 * 2 * 1024 * 1024 + 4 * 2500,
+                "window: " + controller.initialWindowSize(stream(STREAM_ID)));
+        assertTrue(controller.initialWindowSize(connection.connectionStream()) <= 2 * (3 * 2 * 1024 * 1024 + 4 * 2500),
                 "window: " + controller.initialWindowSize(connection.connectionStream()));
     }
 
@@ -877,14 +914,19 @@ public class DefaultHttp2LocalFlowControllerTest {
     }
 
     /**
-     * Simulates a link on which the peer uploads on {@link #STREAM_ID} as fast as the link and its windows allow, and
-     * the application consumes every byte when it arrives. Returns the bytes received in the last second.
+     * Simulates a link on which the peer uploads on the given streams as fast as the link and its windows allow,
+     * sharing the link fairly between them, and the application consumes every byte when it arrives. Returns the bytes
+     * received in the last second.
      */
-    private long simulateUpload(MockTicker ticker, int bytesPerMilli, int rttMillis, int seconds)
+    private long simulateUpload(MockTicker ticker, int bytesPerMilli, int rttMillis, int seconds, int... streamIds)
             throws Http2Exception {
         long delayNanos = MILLISECONDS.toNanos(rttMillis / 2);
         // The peer's view of the connection and stream windows, which WINDOW_UPDATEs reach half a round trip later.
-        long[] peerWindows = {window(CONNECTION_STREAM_ID), window(STREAM_ID)};
+        Map<Integer, Long> peerWindows = new HashMap<>();
+        peerWindows.put(CONNECTION_STREAM_ID, (long) window(CONNECTION_STREAM_ID));
+        for (int streamId : streamIds) {
+            peerWindows.put(streamId, (long) window(streamId));
+        }
         Queue<long[]> windowUpdates = new ArrayDeque<>();
         doAnswer(invocation -> {
             windowUpdates.add(new long[] {ticker.nanoTime() + delayNanos, invocation.<Integer>getArgument(1),
@@ -897,19 +939,27 @@ public class DefaultHttp2LocalFlowControllerTest {
             long now = ticker.nanoTime();
             while (!windowUpdates.isEmpty() && windowUpdates.peek()[0] <= now) {
                 long[] update = windowUpdates.poll();
-                peerWindows[update[1] == CONNECTION_STREAM_ID ? 0 : 1] += update[2];
+                peerWindows.computeIfPresent((int) update[1], (streamId, window) -> window + update[2]);
             }
-            long bytes = Math.min(bytesPerMilli, Math.min(peerWindows[0], peerWindows[1]));
-            if (bytes > 0) {
-                peerWindows[0] -= bytes;
-                peerWindows[1] -= bytes;
-                inFlight.add(new long[] {now + delayNanos, bytes});
+            long budget = bytesPerMilli;
+            for (int i = 0; i < streamIds.length; i++) {
+                // Starts with a different stream every millisecond, so that rounding favours none.
+                int streamId = streamIds[(millis + i) % streamIds.length];
+                long bytes = Math.min(budget / (streamIds.length - i),
+                        Math.min(peerWindows.get(CONNECTION_STREAM_ID), peerWindows.get(streamId)));
+                if (bytes > 0) {
+                    budget -= bytes;
+                    peerWindows.merge(CONNECTION_STREAM_ID, -bytes, Long::sum);
+                    peerWindows.merge(streamId, -bytes, Long::sum);
+                    inFlight.add(new long[] {now + delayNanos, streamId, bytes});
+                }
             }
             while (!inFlight.isEmpty() && inFlight.peek()[0] <= now) {
-                int arrived = (int) inFlight.poll()[1];
-                receiveAndConsume(arrived);
+                long[] arrived = inFlight.poll();
+                receiveFlowControlledFrame((int) arrived[1], (int) arrived[2], 0, false);
+                consumeBytes((int) arrived[1], (int) arrived[2]);
                 if (millis >= (seconds - 1) * 1000) {
-                    received += arrived;
+                    received += arrived[2];
                 }
             }
             ticker.advance(1, MILLISECONDS);

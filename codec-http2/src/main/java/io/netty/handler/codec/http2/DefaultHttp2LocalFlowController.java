@@ -149,6 +149,11 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
         if (delta < 0 && autoTuner != null && autoTuner.grew) {
             autoTuner = null;
         }
+        // The peer may send past the limit of a running stream sample since it received these SETTINGS, which can be
+        // before that sample started.
+        if (delta > 0 && autoTuner != null) {
+            autoTuner.streamSample.timedState = null;
+        }
 
         WindowUpdateVisitor visitor = new WindowUpdateVisitor(delta);
         connection.forEachActiveStream(visitor);
