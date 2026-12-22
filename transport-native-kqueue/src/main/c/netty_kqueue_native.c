@@ -424,6 +424,8 @@ error:
    if (eventarrayOnLoadCalled == 1) {
        netty_kqueue_eventarray_JNI_OnUnLoad(env, packagePrefix);
    }
+   // We own packagePrefix but will never be unloaded, so free it now.
+   free((void *) packagePrefix);
    return JNI_ERR;
 }
 
