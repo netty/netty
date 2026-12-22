@@ -2425,7 +2425,14 @@ final class AdaptivePoolingAllocator {
         @Override
         public ByteBuf getBytes(int index, ByteBuf dst, int dstIndex, int length) {
             checkIndex(index, length);
-            rootParent().getBytes(idx(index), dst, dstIndex, length);
+            AbstractByteBuf root = rootParent();
+            if (!PlatformDependent.hasUnsafe() && PlatformDependent.javaVersion() >= 16 &&
+                    root instanceof UnpooledDirectByteBuf && dst instanceof AdaptiveByteBuf &&
+                    ((AdaptiveByteBuf) dst).rootParent instanceof UnpooledDirectByteBuf) {
+                ((AdaptiveByteBuf) dst).setBytes(dstIndex, ((UnpooledDirectByteBuf) root).buffer, idx(index), length);
+                return this;
+            }
+            root.getBytes(idx(index), dst, dstIndex, length);
             return this;
         }
 
@@ -2514,17 +2521,36 @@ final class AdaptivePoolingAllocator {
             }
             checkIndex(index, length);
             if (src instanceof AdaptiveByteBuf && PlatformDependent.javaVersion() >= 16) {
-                AdaptiveByteBuf srcBuf = (AdaptiveByteBuf) src;
-                srcBuf.checkIndex(srcIndex, length);
-                ByteBuffer dstBuffer = rootParent()._internalNioBuffer();
-                ByteBuffer srcBuffer = srcBuf.rootParent()._internalNioBuffer();
-                PlatformDependent.absolutePut(dstBuffer, idx(index), srcBuffer, srcBuf.idx(srcIndex), length);
+                setBytes(index, (AdaptiveByteBuf) src, srcIndex, length);
+            } else if (!PlatformDependent.hasUnsafe() && PlatformDependent.javaVersion() >= 16 &&
+                    src.getClass() == UnpooledSlicedByteBuf.class && src.unwrap() instanceof AdaptiveByteBuf) {
+                // Check the slice before translating its index. The parent may have been resized since
+                // the slice was created, so the adaptive copy also checks the translated range.
+                UnpooledSlicedByteBuf slice = (UnpooledSlicedByteBuf) src;
+                slice.checkIndex0(srcIndex, length);
+                setBytes(index, (AdaptiveByteBuf) slice.unwrap(), slice.idx(srcIndex), length);
             } else {
                 ByteBuffer tmp = internalNioBuffer();
                 tmp.position(index);
                 tmp.put(src.nioBuffer(srcIndex, length));
             }
             return this;
+        }
+
+        // The destination segment has already been checked by the caller.
+        private void setBytes(int index, AdaptiveByteBuf src, int srcIndex, int length) {
+            src.checkIndex(srcIndex, length);
+            ByteBuffer dstBuffer = rootParent()._internalNioBuffer();
+            ByteBuffer srcBuffer = src.rootParent()._internalNioBuffer();
+            PlatformDependent.absolutePut(dstBuffer, idx(index), srcBuffer, src.idx(srcIndex), length);
+        }
+
+        // The source range is already checked. Check the destination segment before translating its
+        // index, since the absolute put only knows the bounds of the entire chunk.
+        private void setBytes(int index, ByteBuffer src, int srcIndex, int length) {
+            checkIndex(index, length);
+            PlatformDependent.absolutePut(((UnpooledDirectByteBuf) rootParent).buffer, idx(index),
+                    src, srcIndex, length);
         }
 
         @Override

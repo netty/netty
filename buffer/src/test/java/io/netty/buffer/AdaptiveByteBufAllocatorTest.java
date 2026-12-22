@@ -39,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -82,6 +83,80 @@ public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<A
         assertInstanceOf(heapBuffer, AdaptivePoolingAllocator.AdaptiveByteBuf.class);
         assertFalse(heapBuffer.isDirect());
         heapBuffer.release();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void copyFromDirectSliceChecksBothSegmentsAndPreservesIndices(boolean setBytes) {
+        AdaptiveByteBufAllocator allocator = newAllocator(true);
+        ByteBuf source = allocator.directBuffer(16, 16);
+        ByteBuf target = allocator.directBuffer(16, 16);
+        try {
+            source.writeZero(16).setLong(6, 0x0102030405060708L);
+            ByteBuf slice = unwrapToAbstractByteBuf(source).slice(3, 13).slice(2, 10).setIndex(2, 9);
+            ByteBuf dst = unwrapToAbstractByteBuf(target).writeZero(16).setIndex(1, 3);
+
+            if (setBytes) {
+                assertThat(dst.setBytes(7, slice, 1, 8)).isSameAs(dst);
+                assertThrows(IndexOutOfBoundsException.class, () -> dst.setBytes(0, slice, 3, 8));
+                assertThrows(IndexOutOfBoundsException.class, () -> dst.setBytes(9, slice, 1, 8));
+            } else {
+                assertThat(slice.getBytes(1, dst, 7, 8)).isSameAs(slice);
+                assertThrows(IndexOutOfBoundsException.class, () -> slice.getBytes(3, dst, 0, 8));
+                assertThrows(IndexOutOfBoundsException.class, () -> source.getBytes(9, dst, 0, 8));
+                assertThrows(IndexOutOfBoundsException.class, () -> slice.getBytes(1, dst, 9, 8));
+            }
+            assertThat(dst.getLong(7)).isEqualTo(0x0102030405060708L);
+            assertThat(dst.getByte(6)).isZero();
+            assertThat(dst.getByte(15)).isZero();
+            assertThat(slice.readerIndex()).isEqualTo(2);
+            assertThat(slice.writerIndex()).isEqualTo(9);
+            assertThat(dst.readerIndex()).isEqualTo(1);
+            assertThat(dst.writerIndex()).isEqualTo(3);
+        } finally {
+            source.release();
+            target.release();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void setBytesFromSliceChecksCurrentParentCapacity(boolean direct) {
+        assumeTrue(!PlatformDependent.hasUnsafe() && PlatformDependent.javaVersion() >= 16);
+        AdaptiveByteBufAllocator allocator = newAllocator(true);
+        ByteBuf source = direct ? allocator.directBuffer(16, 16) : allocator.heapBuffer(16, 16);
+        ByteBuf target = direct ? allocator.heapBuffer(8, 8) : allocator.directBuffer(8, 8);
+        try {
+            source.writeZero(16).setLong(8, 0x0102030405060708L);
+            ByteBuf slice = unwrapToAbstractByteBuf(source).slice(8, 8);
+            target.setBytes(0, slice, 0, 8);
+            assertThat(target.getLong(0)).isEqualTo(0x0102030405060708L);
+
+            source.capacity(12);
+            target.setZero(0, 8);
+            assertThrows(IndexOutOfBoundsException.class, () -> target.setBytes(0, slice, 0, 8));
+            assertThat(target.getLong(0)).isZero();
+            target.setBytes(0, slice, 0, 4);
+            assertThat(target.getInt(0)).isEqualTo(0x01020304);
+        } finally {
+            source.release();
+            target.release();
+        }
+    }
+
+    @Test
+    void getBytesBetweenOverlappingRangesOfDirectBuffer() {
+        ByteBuf buffer = newAllocator(true).directBuffer(16, 16);
+        try {
+            ByteBuf buf = unwrapToAbstractByteBuf(buffer);
+            buf.writeLong(0x0102030405060708L);
+            buf.getBytes(0, buf, 3, 8);
+            assertThat(buf.getLong(3)).isEqualTo(0x0102030405060708L);
+            buf.getBytes(3, buf, 0, 8);
+            assertThat(buf.getLong(0)).isEqualTo(0x0102030405060708L);
+        } finally {
+            buffer.release();
+        }
     }
 
     @Test
