@@ -425,6 +425,13 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
         private KQueueRecvByteAllocatorHandle allocHandle;
 
         void readReady() {
+            if (connectPromise != null) {
+                // Don't read until finishConnect() completed the connect. kqueue may report READ before WRITE, in which
+                // case reading now would fire channelRead(...) before channelActive(). The read filter is
+                // level-triggered, so it reports unread data again after finishConnect() and may repeat READ on each
+                // poll until WRITE or EOF arrives.
+                return;
+            }
             readReady(recvBufAllocHandle());
         }
 
@@ -442,9 +449,9 @@ abstract class AbstractKQueueChannel extends AbstractChannel implements UnixChan
 
         final boolean failConnectPromise(Throwable cause) {
             if (connectPromise != null) {
-                // SO_ERROR has been shown to return 0 on macOS if detect an error via read() and the write filter was
-                // not set before calling connect. This means finishConnect will not detect any error and would
-                // successfully complete the connectPromise and update the channel state to active (which is incorrect).
+                // readReady() defers normal reads until finishConnect(). If a read still fails during connect,
+                // fail the promise here. On macOS, read() can consume the error and leave SO_ERROR at zero, making
+                // finishConnect() incorrectly report success. See https://github.com/netty/netty/pull/7738.
                 ChannelPromise connectPromise = AbstractKQueueChannel.this.connectPromise;
                 AbstractKQueueChannel.this.connectPromise = null;
                 if (connectPromise.tryFailure((cause instanceof ConnectException) ? cause
