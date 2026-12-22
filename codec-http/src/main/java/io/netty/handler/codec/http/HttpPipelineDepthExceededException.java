@@ -24,7 +24,7 @@ package io.netty.handler.codec.http;
  * {@link io.netty.handler.codec.DecoderException}.
  * {@link io.netty.handler.codec.http.websocketx.extensions.WebSocketServerExtensionHandler} throws it directly.
  */
-public final class PipelineDepthExceededException extends IllegalStateException {
+public final class HttpPipelineDepthExceededException extends IllegalStateException {
     private static final long serialVersionUID = 4129870365218840973L;
 
     /**
@@ -32,7 +32,7 @@ public final class PipelineDepthExceededException extends IllegalStateException 
      *
      * @param maxPipelineDepth the maximum number of pipelined requests that was exceeded
      */
-    public PipelineDepthExceededException(int maxPipelineDepth) {
+    public HttpPipelineDepthExceededException(int maxPipelineDepth) {
         super("maxPipelineDepth exceeded: " + maxPipelineDepth);
     }
 }

@@ -31,7 +31,7 @@ import java.util.List;
 
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
-import io.netty.handler.codec.http.PipelineDepthExceededException;
+import io.netty.handler.codec.http.HttpPipelineDepthExceededException;
 import org.junit.jupiter.api.Test;
 
 import static io.netty.handler.codec.http.websocketx.extensions.WebSocketExtensionTestUtil.*;
@@ -373,7 +373,7 @@ public class WebSocketServerExtensionHandlerTest {
         assertTrue(ch.writeInbound(req));
         assertTrue(ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT));
 
-        assertThrows(PipelineDepthExceededException.class, () -> ch.writeInbound(req2));
+        assertThrows(HttpPipelineDepthExceededException.class, () -> ch.writeInbound(req2));
 
         // Should also close the channel.
         assertFalse(ch.isActive());

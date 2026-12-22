@@ -88,7 +88,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     @Override
     protected void decode(ChannelHandlerContext ctx, HttpRequest msg, List<Object> out) throws Exception {
         if (maxPipelineDepth <= acceptEncodingQueue.size()) {
-            throw new PipelineDepthExceededException(maxPipelineDepth);
+            throw new HttpPipelineDepthExceededException(maxPipelineDepth);
         }
         CharSequence acceptEncoding;
         List<String> acceptEncodingHeaders = msg.headers().getAll(ACCEPT_ENCODING);

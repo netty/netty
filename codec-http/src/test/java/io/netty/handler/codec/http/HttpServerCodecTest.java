@@ -597,7 +597,7 @@ public class HttpServerCodecTest {
             assertThatThrownBy(() -> ch.writeInbound(request.retainedDuplicate()))
                     .isInstanceOf(DecoderException.class)
                     .cause()
-                    .isInstanceOf(PipelineDepthExceededException.class)
+                    .isInstanceOf(HttpPipelineDepthExceededException.class)
                     // the type thrown before the dedicated exception was added
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("maxPipelineDepth exceeded: 2");
