@@ -27,16 +27,28 @@ import io.netty.channel.DefaultFileRegion;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.util.NetUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.net.URI;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Collections;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 
 public class IoUringFileRegionTest {
@@ -99,6 +111,32 @@ public class IoUringFileRegionTest {
         serverChannel.close().syncUninterruptibly();
         clientChannel.close().syncUninterruptibly();
         group.shutdownGracefully();
+    }
+
+    @Test
+    public void testGetFdRejectsNonFileChannelImpl(@TempDir File dir) throws Exception {
+        assumeTrue(IoUring.isAvailable());
+
+        File file = new File(dir, "file");
+        Files.write(file.toPath(), new byte[] { 1, 2, 3 });
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            DefaultFileRegion region = new DefaultFileRegion(raf.getChannel(), 0, 3);
+            assertThat(Native.getFd(region)).isGreaterThanOrEqualTo(0);
+        }
+
+        // The zip file system provides a FileChannel which is not a sun.nio.ch.FileChannelImpl, and so must be
+        // rejected by the native code.
+        URI uri = URI.create("jar:" + new File(dir, "file.zip").toURI());
+        try (FileSystem zip = FileSystems.newFileSystem(uri, Collections.singletonMap("create", "true"))) {
+            Path path = zip.getPath("/file");
+            Files.write(path, new byte[] { 1, 2, 3 });
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.READ)) {
+                DefaultFileRegion region = new DefaultFileRegion(channel, 0, 3);
+                assertThatThrownBy(() -> Native.getFd(region))
+                        .isInstanceOf(RuntimeException.class)
+                        .hasMessageContaining("FileChannelImpl");
+            }
+        }
     }
 }
 

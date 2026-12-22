@@ -80,6 +80,7 @@
 static const char* staticPackagePrefix = NULL;
 static int register_unix_called = 0;
 
+static jclass fileChannelImplClass = NULL;
 static jfieldID fileChannelFieldId = NULL;
 static jfieldID fdFieldId = NULL;
 static jfieldID fileDescriptorFieldId = NULL;
@@ -250,6 +251,12 @@ static jint netty_io_uring_getFd0(JNIEnv* env, jclass clazz, jobject fileRegion)
     jobject fileChannel = (*env)->GetObjectField(env, fileRegion, fileChannelFieldId);
     if (fileChannel == NULL) {
         netty_unix_errors_throwRuntimeException(env, "failed to get DefaultFileRegion.file");
+        return -1;
+    }
+    // The field id of FileChannelImpl.fd is only valid for instances of this class. Using it with any other
+    // FileChannel implementation is undefined behaviour.
+    if ((*env)->IsInstanceOf(env, fileChannel, fileChannelImplClass) == JNI_FALSE) {
+        netty_unix_errors_throwRuntimeException(env, "DefaultFileRegion.file is not a sun.nio.ch.FileChannelImpl");
         return -1;
     }
     jobject fileDescriptor = (*env)->GetObjectField(env, fileChannel, fileDescriptorFieldId);
@@ -952,7 +959,6 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
     int linuxsocketOnLoadCalled = 0;
     char* nettyClassName = NULL;
     jclass fileRegionCls = NULL;
-    jclass fileChannelCls = NULL;
     jclass fileDescriptorCls = NULL;
     // We must register the statically referenced methods first!
     if (netty_jni_util_register_natives(env,
@@ -982,8 +988,8 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
 
     NETTY_JNI_UTIL_GET_FIELD(env, fileRegionCls, fileChannelFieldId, "file", "Ljava/nio/channels/FileChannel;", done);
 
-    NETTY_JNI_UTIL_FIND_CLASS(env, fileChannelCls, "sun/nio/ch/FileChannelImpl", done);
-    NETTY_JNI_UTIL_GET_FIELD(env, fileChannelCls, fileDescriptorFieldId, "fd", "Ljava/io/FileDescriptor;", done);
+    NETTY_JNI_UTIL_LOAD_CLASS(env, fileChannelImplClass, "sun/nio/ch/FileChannelImpl", done);
+    NETTY_JNI_UTIL_GET_FIELD(env, fileChannelImplClass, fileDescriptorFieldId, "fd", "Ljava/io/FileDescriptor;", done);
 
     NETTY_JNI_UTIL_FIND_CLASS(env, fileDescriptorCls, "java/io/FileDescriptor", done);
     NETTY_JNI_UTIL_TRY_GET_FIELD(env, fileDescriptorCls, fdFieldId, "fd", "I");
@@ -1005,6 +1011,7 @@ done:
         if (linuxsocketOnLoadCalled == 1) {
             netty_io_uring_linuxsocket_JNI_OnUnLoad(env, packagePrefix);
         }
+        NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
         // We own packagePrefix but will never be unloaded, so free it now.
         free((void *) packagePrefix);
     }
@@ -1017,6 +1024,7 @@ static void netty_iouring_native_JNI_OnUnload(JNIEnv* env) {
     netty_jni_util_unregister_natives(env, staticPackagePrefix, STATICALLY_CLASSNAME);
     netty_io_uring_linuxsocket_JNI_OnUnLoad(env, staticPackagePrefix);
     netty_io_uring_native_JNI_OnUnLoad(env, staticPackagePrefix);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
 
     if (register_unix_called == 1) {
         register_unix_called = 0;
