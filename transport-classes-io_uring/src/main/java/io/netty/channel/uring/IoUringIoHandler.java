@@ -389,6 +389,23 @@ public final class IoUringIoHandler implements IoHandler {
 
     private int submitAndWaitWithTimeout(SubmissionQueue submissionQueue,
                                          boolean linkTimeout, long timeoutNanoSeconds) {
+        int submitted;
+        if (!linkTimeout && timeoutNanoSeconds != -1 && IoUring.isEnterExtArgEnabled()) {
+            // Pass the timeout directly to io_uring_enter(...). This saves us an extra IORING_OP_TIMEOUT submission
+            // and its completion for every wait.
+            submitted = timeoutNanoSeconds == 0 ?
+                    submissionQueue.submitAndGetNow() : submissionQueue.submitAndGet(timeoutNanoSeconds);
+        } else {
+            submitted = submitAndWaitWithTimeoutOp(submissionQueue, linkTimeout, timeoutNanoSeconds);
+        }
+        // Clear the iovArray as we can re-use it now as things are considered stable after submission:
+        // See https://man7.org/linux/man-pages/man3/io_uring_prep_sendmsg.3.html
+        iovArray.clear();
+        return submitted;
+    }
+
+    private int submitAndWaitWithTimeoutOp(SubmissionQueue submissionQueue,
+                                           boolean linkTimeout, long timeoutNanoSeconds) {
         if (timeoutNanoSeconds != -1) {
             // We use the same timespec pointer for all add*Timeout operations. This only works because we call
             // submit directly after it. This ensures the submitted timeout is considered "stable" and so can be reused.
@@ -411,11 +428,7 @@ public final class IoUringIoHandler implements IoHandler {
                 submissionQueue.addTimeout(timeoutMemoryAddress, RINGFD_TOKEN);
             }
         }
-        int submitted = submissionQueue.submitAndGet();
-        // Clear the iovArray as we can re-use it now as things are considered stable after submission:
-        // See https://man7.org/linux/man-pages/man3/io_uring_prep_sendmsg.3.html
-        iovArray.clear();
-        return submitted;
+        return submissionQueue.submitAndGet();
     }
 
     @Override

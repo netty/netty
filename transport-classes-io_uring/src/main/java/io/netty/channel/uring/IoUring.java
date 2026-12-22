@@ -50,11 +50,13 @@ public final class IoUring {
     private static final boolean IORING_REGISTER_BUFFER_RING_SUPPORTED;
     private static final boolean IORING_REGISTER_BUFFER_RING_INC_SUPPORTED;
     private static final boolean IORING_ENTER_NO_IOWAIT_SUPPORTED;
+    private static final boolean IORING_ENTER_EXT_ARG_SUPPORTED;
     private static final boolean IORING_ACCEPT_MULTISHOT_ENABLED;
     private static final boolean IORING_RECV_MULTISHOT_ENABLED;
     private static final boolean IORING_RECVSEND_BUNDLE_ENABLED;
     private static final boolean IORING_POLL_ADD_MULTISHOT_ENABLED;
     private static final boolean IORING_ENTER_NO_IOWAIT_ENABLED;
+    private static final boolean IORING_ENTER_EXT_ARG_ENABLED;
     static final int NUM_ELEMENTS_IOVEC;
     static final int DEFAULT_RING_SIZE;
     static final int DEFAULT_CQ_SIZE;
@@ -86,6 +88,7 @@ public final class IoUring {
         boolean registerBufferRingSupported = false;
         boolean registerBufferRingIncSupported = false;
         boolean enterNoIoWaitSupported = false;
+        boolean enterExtArgSupported = false;
         int numElementsIoVec = 10;
         int pendingOpsInitialCapacity;
 
@@ -116,6 +119,7 @@ public final class IoUring {
                         spliceSupported = Native.isSpliceSupported(ioUringProbe);
                         recvsendBundleSupported = (ringBuffer.features() & Native.IORING_FEAT_RECVSEND_BUNDLE) != 0;
                         enterNoIoWaitSupported = (ringBuffer.features() & Native.IORING_FEAT_NO_IOWAIT) != 0;
+                        enterExtArgSupported = (ringBuffer.features() & Native.IORING_FEAT_EXT_ARG) != 0;
                         sendZcSupported = Native.isSendZcSupported(ioUringProbe);
                         sendmsgZcSupported =  Native.isSendmsgZcSupported(ioUringProbe);
                         // IORING_FEAT_RECVSEND_BUNDLE was added in the same release.
@@ -175,6 +179,7 @@ public final class IoUring {
         IORING_REGISTER_BUFFER_RING_SUPPORTED = registerBufferRingSupported;
         IORING_REGISTER_BUFFER_RING_INC_SUPPORTED = registerBufferRingIncSupported;
         IORING_ENTER_NO_IOWAIT_SUPPORTED = enterNoIoWaitSupported;
+        IORING_ENTER_EXT_ARG_SUPPORTED = enterExtArgSupported;
 
         IORING_ACCEPT_MULTISHOT_ENABLED = IORING_ACCEPT_MULTISHOT_SUPPORTED && SystemPropertyUtil.getBoolean(
                 "io.netty.iouring.acceptMultiShotEnabled", true);
@@ -189,6 +194,9 @@ public final class IoUring {
                "io.netty.iouring.pollAddMultishotEnabled", true);
         IORING_ENTER_NO_IOWAIT_ENABLED = IORING_ENTER_NO_IOWAIT_SUPPORTED && SystemPropertyUtil.getBoolean(
                 "io.netty.iouring.enterNoIoWaitEnabled", false);
+        // Pass the timeout directly to io_uring_enter(...) instead of submitting an extra IORING_OP_TIMEOUT.
+        IORING_ENTER_EXT_ARG_ENABLED = IORING_ENTER_EXT_ARG_SUPPORTED && SystemPropertyUtil.getBoolean(
+                "io.netty.iouring.enterExtArgEnabled", true);
         NUM_ELEMENTS_IOVEC = numElementsIoVec;
 
         DEFAULT_RING_SIZE =  Math.max(16, SystemPropertyUtil.getInt("io.netty.iouring.ringSize", 128));
@@ -355,6 +363,16 @@ public final class IoUring {
     }
 
     /**
+     * Returns if {@code IORING_ENTER_EXT_ARG} is used to pass the timeout of a blocking wait directly to
+     * io_uring_enter(2), instead of submitting an extra {@code IORING_OP_TIMEOUT} for each wait.
+     *
+     * @return {@code true} if enabled, {@code false} otherwise.
+     */
+    static boolean isEnterExtArgEnabled() {
+        return IORING_ENTER_EXT_ARG_ENABLED;
+    }
+
+    /**
      * Returns if {@code IORING_ENTER_NO_IOWAIT} is used or not. When enabled (and supported by the kernel),
      * idle io_uring_enter(2) waits are not accounted as iowait, which makes server-side CPU metrics more
      * accurate but also suppresses the cpufreq governor's iowait boost.
@@ -446,7 +464,8 @@ public final class IoUring {
                 + ", REGISTER_BUFFER_RING_INC_SUPPORTED=" + IORING_REGISTER_BUFFER_RING_INC_SUPPORTED
                 + ", SEND_ZC_SUPPORTED=" + IORING_SEND_ZC_SUPPORTED
                 + ", SENDMSG_ZC_SUPPORTED=" + IORING_SENDMSG_ZC_SUPPORTED
-                + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED;
+                + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED
+                + ", ENTER_EXT_ARG_SUPPORTED=" + IORING_ENTER_EXT_ARG_SUPPORTED;
     }
 
     /**
