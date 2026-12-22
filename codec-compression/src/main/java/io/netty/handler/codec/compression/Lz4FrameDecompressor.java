@@ -289,6 +289,19 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
         }
 
         /**
+         * A checksum to use to validate each block. The given instance is shared by all decompressors this builder
+         * builds, so the builder must not be used for more than one decompressor at a time.
+         *
+         * @param checksum The checksum to use for validation, or {@code null} for no checksum validation
+         * @return This builder
+         * @deprecated Use {@link #checksum(Supplier)} instead, so that each decompressor gets its own checksum.
+         */
+        @Deprecated
+        public Builder checksum(Checksum checksum) {
+            return checksum(checksum == null ? (Supplier<Checksum>) null : () -> checksum);
+        }
+
+        /**
          * Enable checksum validation using the default checksum, xxhash.
          *
          * @return This builder

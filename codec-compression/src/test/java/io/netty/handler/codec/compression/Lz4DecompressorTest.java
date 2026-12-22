@@ -22,6 +22,7 @@ import io.netty.channel.ChannelHandler;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.zip.Adler32;
 import java.util.zip.Checksum;
 
 import static io.netty.handler.codec.compression.Decompressor.Status.NEED_INPUT;
@@ -31,6 +32,8 @@ import static io.netty.handler.codec.compression.Lz4Constants.MAGIC_NUMBER;
 import static io.netty.handler.codec.compression.Lz4Constants.MAX_BLOCK_SIZE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class Lz4DecompressorTest extends AbstractDecompressorTest {
@@ -186,6 +189,20 @@ public class Lz4DecompressorTest extends AbstractDecompressorTest {
              Decompressor second = builder.build(ByteBufAllocator.DEFAULT)) {
             // decompressors on different event loops must not share the checksum state
             assertNotSame(checksumOf(first), checksumOf(second));
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Test
+    public void deprecatedChecksumInstanceIsUsed() throws Exception {
+        Checksum checksum = new Adler32();
+        try (Decompressor decompressor = Lz4FrameDecompressor.builder().checksum(checksum)
+                .build(ByteBufAllocator.DEFAULT)) {
+            assertSame(checksum, checksumOf(decompressor));
+        }
+        try (Decompressor decompressor = Lz4FrameDecompressor.builder().checksum((Checksum) null)
+                .build(ByteBufAllocator.DEFAULT)) {
+            assertNull(field(field(decompressor, "delegate"), "checksum"));
         }
     }
 

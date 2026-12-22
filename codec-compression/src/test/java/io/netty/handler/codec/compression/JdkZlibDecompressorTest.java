@@ -309,6 +309,82 @@ public class JdkZlibDecompressorTest extends AbstractDecompressorTest {
                         .build(ByteBufAllocator.DEFAULT), compressed));
     }
 
+    @Test
+    public void testConcatenatedGzipTrailingDataInSameBufferDeliversOutput() throws Exception {
+        assumeTrue(wrapper == ZlibWrapper.GZIP);
+        ByteBuf input = Unpooled.buffer().writeBytes(gzip(new byte[100])).writeZero(16);
+        assertOutputThenFailure(true, input, 100);
+    }
+
+    @Test
+    public void testGzipFooterCrcMismatchRejectedAfterOutput() throws Exception {
+        assumeTrue(wrapper == ZlibWrapper.GZIP);
+        byte[] compressed = gzip(new byte[100]);
+        compressed[compressed.length - 8] ^= 1;
+        assertOutputThenFailure(false, Unpooled.wrappedBuffer(compressed), 100);
+        assertOutputThenFailure(true, Unpooled.wrappedBuffer(compressed), 100);
+    }
+
+    @Test
+    public void testGzipFooterSizeMismatchRejectedAfterOutput() throws Exception {
+        assumeTrue(wrapper == ZlibWrapper.GZIP);
+        byte[] compressed = gzip(new byte[100]);
+        compressed[compressed.length - 4] ^= 1;
+        assertOutputThenFailure(false, Unpooled.wrappedBuffer(compressed), 100);
+        assertOutputThenFailure(true, Unpooled.wrappedBuffer(compressed), 100);
+    }
+
+    @Test
+    public void testConcatenatedGzipSplitAtEveryByte() throws Exception {
+        assumeTrue(wrapper == ZlibWrapper.GZIP);
+        byte[] first = gzip("first stream".getBytes(CharsetUtil.UTF_8));
+        byte[] second = gzip("second stream".getBytes(CharsetUtil.UTF_8));
+        byte[] compressed = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, compressed, first.length, second.length);
+
+        // includes every split inside the footer of either member and inside the header of the second one
+        for (int split = 1; split < compressed.length; split++) {
+            StringBuilder output = new StringBuilder();
+            try (Decompressor decompressor = JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP)
+                    .decompressConcatenated(true).build(ByteBufAllocator.DEFAULT)) {
+                assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+                decompressor.addInput(Unpooled.copiedBuffer(compressed, 0, split));
+                drain(decompressor, output);
+                assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status(), "split at " + split);
+                decompressor.addInput(Unpooled.copiedBuffer(compressed, split, compressed.length - split));
+                drain(decompressor, output);
+                assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status(), "split at " + split);
+                decompressor.endOfInput();
+                assertEquals(Decompressor.Status.COMPLETE, decompressor.status(), "split at " + split);
+            }
+            assertEquals("first streamsecond stream", output.toString(), "split at " + split);
+        }
+    }
+
+    private static void drain(Decompressor decompressor, StringBuilder output) {
+        while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+            ByteBuf buf = decompressor.takeOutput();
+            output.append(buf.toString(CharsetUtil.UTF_8));
+            buf.release();
+        }
+    }
+
+    private static void assertOutputThenFailure(boolean concatenated, ByteBuf input, int expectedOutput) {
+        try (Decompressor decompressor = JdkZlibDecompressor.builder().wrapper(ZlibWrapper.GZIP)
+                .decompressConcatenated(concatenated).build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(input);
+            int total = 0;
+            while (total < expectedOutput && decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                ByteBuf output = decompressor.takeOutput();
+                total += output.readableBytes();
+                output.release();
+            }
+            assertEquals(expectedOutput, total);
+            assertThrows(DecompressionException.class, decompressor::status);
+        }
+    }
+
     private static byte[] decompress(Decompressor decompressor, byte[] compressed) throws Exception {
         CompositeByteBuf output = ByteBufAllocator.DEFAULT.compositeBuffer();
         try (Decompressor ignored = decompressor) {

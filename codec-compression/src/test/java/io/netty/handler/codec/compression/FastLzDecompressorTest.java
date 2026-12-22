@@ -29,6 +29,8 @@ import java.util.zip.Checksum;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class FastLzDecompressorTest extends AbstractDecompressorTest {
@@ -92,6 +94,20 @@ public class FastLzDecompressorTest extends AbstractDecompressorTest {
              Decompressor second = builder.build(ByteBufAllocator.DEFAULT)) {
             assertEquals(2, created.get());
             assertNotSame(checksumOf(first), checksumOf(second));
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Test
+    public void deprecatedChecksumInstanceIsUsed() throws Exception {
+        Checksum checksum = new Adler32();
+        try (Decompressor decompressor = FastLzFrameDecompressor.builder().checksum(checksum)
+                .build(ByteBufAllocator.DEFAULT)) {
+            assertSame(checksum, checksumOf(decompressor));
+        }
+        try (Decompressor decompressor = FastLzFrameDecompressor.builder().checksum((Checksum) null)
+                .build(ByteBufAllocator.DEFAULT)) {
+            assertNull(field(field(decompressor, "delegate"), "checksum"));
         }
     }
 

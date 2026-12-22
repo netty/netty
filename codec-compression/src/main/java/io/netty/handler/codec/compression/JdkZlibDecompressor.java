@@ -252,8 +252,8 @@ public final class JdkZlibDecompressor extends InputBufferingDecompressor {
                     finished = true; // Do not decode anymore.
                 } else {
                     gzipState = GzipState.FOOTER_START;
-                    // potentially consume footer
-                    processInput(buf);
+                    // The caller, takeOutput(), processes the footer if it is buffered already. If that fails, it still
+                    // returns the output of this call first.
                 }
             }
             // If we filled the whole buffer the inflater may still have decoded data left that it could not write.
