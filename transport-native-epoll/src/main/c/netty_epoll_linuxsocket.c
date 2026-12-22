@@ -932,6 +932,7 @@ done:
     free(nettyClassName);
 
     if (ret == JNI_ERR) {
+        NETTY_JNI_UTIL_UNLOAD_CLASS_WEAK(env, peerCredentialsClassWeak);
         NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
     }
     NETTY_JNI_UTIL_DELETE_LOCAL(env, peerCredentialsClass);

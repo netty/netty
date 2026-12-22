@@ -976,6 +976,8 @@ done:
         if (linuxsocketOnLoadCalled == 1) {
             netty_epoll_linuxsocket_JNI_OnUnLoad(env, packagePrefix);
         }
+        // We own packagePrefix but will never be unloaded, so free it now.
+        free((void *) packagePrefix);
         packetSenderAddrFieldId = NULL;
         packetSenderAddrLenFieldId = NULL;
         packetSenderScopeIdFieldId = NULL;

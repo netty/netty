@@ -279,6 +279,14 @@ error:
 
     NETTY_JNI_UTIL_DELETE_LOCAL(env, channelExceptionClass);
 
+    // Delete the global references we might have created already.
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, oomErrorClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, runtimeExceptionClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS_WEAK(env, channelExceptionClassWeak);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, ioExceptionClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, portUnreachableExceptionClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, closedChannelExceptionClass);
+
     return JNI_ERR;
 }
 
