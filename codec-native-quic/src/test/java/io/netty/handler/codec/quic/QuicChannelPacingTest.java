@@ -65,9 +65,13 @@ public class QuicChannelPacingTest extends AbstractQuicTest {
 
     private static final InetSocketAddress SERVER_ADDRESS = new InetSocketAddress(NetUtil.LOCALHOST4, 4433);
     private static final InetSocketAddress CLIENT_ADDRESS = new InetSocketAddress(NetUtil.LOCALHOST4, 5555);
-    // Simulated one-way delay, so the RTT is large enough for the max pacing rate to not limit the congestion
-    // window to less than a single packet.
-    private static final long ONE_WAY_DELAY_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
+    // Simulated one-way delay. With a max pacing rate quiche limits the congestion window to 1.25 times the max
+    // pacing rate multiplied by the smoothed RTT, which leaves a headroom of only 25% of the RTT while sending at the
+    // max pacing rate. Before the first ACK arrives, most of a millisecond of this is used up by sending packets
+    // slightly early, and, depending on the max pacing rate, a lot more by an unpaced burst of 10 packets.
+    // Datagrams are dropped once the congestion window is used up, so the RTT must be large enough for the
+    // remaining headroom to also cover the scheduling delays of a slow machine.
+    private static final long ONE_WAY_DELAY_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     private static final int DATAGRAMS = 2000;
     private static final int DATAGRAM_LENGTH = 1000;
 
