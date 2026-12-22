@@ -16,6 +16,8 @@
 package io.netty.handler.codec.http3;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerAdapter;
@@ -24,18 +26,23 @@ import io.netty.channel.DefaultChannelId;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.codec.quic.QuicStreamType;
+import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.test.Fragmentations;
+import io.netty.util.test.Fragmentations.Fragmentation;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongFunction;
 
 import static io.netty.handler.codec.http3.Http3CodecUtils.HTTP3_CONTROL_STREAM_TYPE;
 import static io.netty.handler.codec.http3.Http3CodecUtils.HTTP3_PUSH_STREAM_TYPE;
 import static io.netty.handler.codec.http3.Http3CodecUtils.HTTP3_QPACK_DECODER_STREAM_TYPE;
 import static io.netty.handler.codec.http3.Http3CodecUtils.HTTP3_QPACK_ENCODER_STREAM_TYPE;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -82,6 +89,46 @@ public class Http3UnidirectionalStreamInboundHandlerTest {
         assertFalse(channel.writeInbound(someBuffer));
         assertEquals(0, someBuffer.refCnt());
         assertFalse(channel.finish());
+    }
+
+    @ParameterizedTest(name = "{index}: server = {0}")
+    @ValueSource(booleans = {false, true})
+    public void testUnknownStreamTypeRegardlessOfHowInputIsFragmented(boolean server) throws Exception {
+        setup(server);
+        // A reserved stream type (0x1f * N + 0x21) whose variable-length integer encoding takes eight bytes,
+        // followed by stream data.
+        final long streamType = 0x1fL * (1L << 35) + 0x21;
+        byte[] data = "stream data".getBytes(CharsetUtil.US_ASCII);
+        ByteBuf encoded = Unpooled.buffer();
+        Http3CodecUtils.writeVariableLengthInteger(encoded, streamType);
+        encoded.writeBytes(data);
+        byte[] input = ByteBufUtil.getBytes(encoded);
+        encoded.release();
+        assertEquals(8 + data.length, input.length);
+
+        for (Fragmentation fragmentation : Fragmentations.of(input)) {
+            final AtomicLong receivedType = new AtomicLong(-1);
+            EmbeddedChannel channel = newChannel(server, v -> {
+                receivedType.set(v);
+                // Forward the stream data.
+                return new ChannelInboundHandlerAdapter();
+            });
+            for (byte[] chunk : fragmentation.chunks()) {
+                channel.writeInbound(Unpooled.wrappedBuffer(chunk));
+            }
+            assertEquals(streamType, receivedType.get(), fragmentation.toString());
+            CompositeByteBuf received = Unpooled.compositeBuffer();
+            try {
+                Object msg;
+                while ((msg = channel.readInbound()) != null) {
+                    received.addComponent(true, (ByteBuf) msg);
+                }
+                assertArrayEquals(data, ByteBufUtil.getBytes(received), fragmentation.toString());
+            } finally {
+                received.release();
+            }
+            assertFalse(channel.finish(), fragmentation.toString());
+        }
     }
 
     @ParameterizedTest(name = "{index}: server = {0}")

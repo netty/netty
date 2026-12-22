@@ -19,23 +19,30 @@ import io.netty.buffer.AbstractByteBufAllocator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.ByteBufInputStream;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.EmptyArrays;
+import io.netty.util.test.Fragmentations;
+import io.netty.util.test.Fragmentations.Fragmentation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.zip.CRC32;
+import java.util.zip.Deflater;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -346,6 +353,99 @@ public abstract class ZlibTest {
         testCompressSmall(ZlibWrapper.GZIP, ZlibWrapper.GZIP);
         testCompressLarge(ZlibWrapper.GZIP, ZlibWrapper.GZIP);
         testDecompressOnly(ZlibWrapper.GZIP, gzip(BYTES_LARGE2), BYTES_LARGE2);
+    }
+
+    @Test
+    public void testGzipWithOptionalHeaderFieldsRegardlessOfHowInputIsFragmented() throws Exception {
+        byte[] payload = gzipTestPayload();
+        byte[] gzip = gzipWithOptionalHeaderFields(payload);
+        for (Fragmentation fragmentation : Fragmentations.of(gzip)) {
+            EmbeddedChannel channel = new EmbeddedChannel(createDecoder(ZlibWrapper.GZIP));
+            try {
+                for (byte[] chunk : fragmentation.chunks()) {
+                    channel.writeInbound(Unpooled.wrappedBuffer(chunk));
+                }
+                CompositeByteBuf decompressed = Unpooled.compositeBuffer();
+                try {
+                    ByteBuf msg;
+                    while ((msg = channel.readInbound()) != null) {
+                        decompressed.addComponent(true, msg);
+                    }
+                    assertThat(ByteBufUtil.getBytes(decompressed)).as(fragmentation.toString()).isEqualTo(payload);
+                } finally {
+                    decompressed.release();
+                }
+            } finally {
+                channel.finishAndReleaseAll();
+            }
+        }
+    }
+
+    static byte[] gzipTestPayload() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 20; i++) {
+            sb.append("gzip payload line ").append(i).append('\n');
+        }
+        return sb.toString().getBytes(CharsetUtil.US_ASCII);
+    }
+
+    /**
+     * Returns a gzip member (RFC 1952) whose header uses every optional field: FEXTRA, FNAME, FCOMMENT and FHCRC.
+     * The JDK's {@link GZIPOutputStream} never writes these, but other encoders (such as the gzip command line
+     * tool, which writes FNAME) do.
+     */
+    static byte[] gzipWithOptionalHeaderFields(byte[] payload) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        // ID1, ID2, CM = deflate, FLG = FHCRC | FEXTRA | FNAME | FCOMMENT, MTIME, XFL, OS = Unix
+        out.write(new byte[] { 0x1f, (byte) 0x8b, 8, 0x1E, 1, 2, 3, 4, 0, 3 });
+        // XLEN = 6, then one subfield with ID "NT", LEN = 2 and two bytes of data
+        out.write(new byte[] { 6, 0, 'N', 'T', 2, 0, 'x', 'y' });
+        out.write("file.txt\0".getBytes(CharsetUtil.US_ASCII));
+        out.write("a comment\0".getBytes(CharsetUtil.US_ASCII));
+        CRC32 headerCrc = new CRC32();
+        headerCrc.update(out.toByteArray());
+        out.write((int) headerCrc.getValue());
+        out.write((int) headerCrc.getValue() >>> 8);
+
+        Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true);
+        try {
+            deflater.setInput(payload);
+            deflater.finish();
+            byte[] buffer = new byte[256];
+            while (!deflater.finished()) {
+                out.write(buffer, 0, deflater.deflate(buffer));
+            }
+        } finally {
+            deflater.end();
+        }
+
+        CRC32 dataCrc = new CRC32();
+        dataCrc.update(payload);
+        writeIntLE(out, (int) dataCrc.getValue());
+        writeIntLE(out, payload.length);
+        byte[] gzip = out.toByteArray();
+
+        // Make sure the member is valid before using it to test our decoders.
+        GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(gzip));
+        try {
+            ByteArrayOutputStream decoded = new ByteArrayOutputStream();
+            byte[] buffer = new byte[256];
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                decoded.write(buffer, 0, n);
+            }
+            assertThat(decoded.toByteArray()).isEqualTo(payload);
+        } finally {
+            in.close();
+        }
+        return gzip;
+    }
+
+    private static void writeIntLE(ByteArrayOutputStream out, int value) {
+        out.write(value);
+        out.write(value >>> 8);
+        out.write(value >>> 16);
+        out.write(value >>> 24);
     }
 
     @Test
