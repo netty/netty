@@ -55,6 +55,7 @@ import java.nio.channels.NetworkChannel;
 import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -116,7 +117,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             assertFalse(f3.isSuccess());
             assertInstanceOf(ClosedChannelException.class, f3.cause());
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -158,7 +159,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
 
             s.close();
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -259,7 +260,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             if (sc != null) {
                 sc.close();
             }
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -295,7 +296,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             } catch (IOException ignore) {
                 // ignore
             }
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
