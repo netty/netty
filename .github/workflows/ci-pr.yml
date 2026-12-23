@@ -105,8 +105,9 @@ jobs:
           restore-keys: |
             cache-maven-linux-
 
+      # No tests are run here, so the modules can be built in parallel.
       - name: Verify with Maven
-        run: ./mvnw -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true
+        run: ./mvnw -B -ntp -T 1C --file pom.xml verify -DskipTests=true -DskipH3Spec=true
 
       # Pinned to v5.1.0
       - name: Save local Maven repository
