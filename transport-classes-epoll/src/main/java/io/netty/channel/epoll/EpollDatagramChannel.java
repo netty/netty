@@ -716,6 +716,21 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
         }
     }
 
+    /**
+     * Called when received data had to be dropped as it was truncated, see
+     * {@link NativeDatagramPacketArray.NativeDatagramPacket#newDatagramPacket(ByteBuf, InetSocketAddress, boolean)}.
+     * <p>
+     * We return {@code false} as nothing was delivered to the user. This stops the read loop, so a stream of dropped
+     * datagrams can not monopolise the {@link io.netty.channel.EventLoop}, and also keeps {@code readPending} set.
+     * Otherwise the pending {@code read()} would be consumed by a datagram the user never saw, which stalls the
+     * channel when {@code AUTO_READ} is disabled and {@code read()} is only called from {@code channelRead(...)}.
+     * As the channel is level-triggered we will be notified again if there is more data to read.
+     */
+    private static boolean dropped(EpollRecvByteAllocatorHandle allocHandle, int bytesReceived) {
+        allocHandle.lastBytesRead(Math.max(1, bytesReceived));
+        return false;
+    }
+
     private boolean recvmsg(EpollRecvByteAllocatorHandle allocHandle,
                             NativeDatagramPacketArray array, ByteBuf byteBuf) throws IOException {
         RecyclableArrayList datagramPackets = null;
@@ -736,7 +751,10 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             }
             byteBuf.writerIndex(bytesReceived);
             InetSocketAddress local = localAddress();
-            DatagramPacket packet = msg.newDatagramPacket(byteBuf, local);
+            DatagramPacket packet = msg.newDatagramPacket(byteBuf, local, config().isUdpGro());
+            if (packet == null) {
+                return dropped(allocHandle, bytesReceived);
+            }
             if (!(packet instanceof io.netty.channel.unix.SegmentedDatagramPacket)) {
                 processPacket(pipeline(), allocHandle, bytesReceived, packet);
             } else {
@@ -779,6 +797,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             }
 
             InetSocketAddress local = localAddress();
+            boolean udpGro = config().isUdpGro();
 
             // Set the writerIndex too the maximum number of bytes we might have read.
             int bytesReceived = received * datagramSize;
@@ -786,7 +805,10 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
 
             if (received == 1) {
                 // Single packet fast-path
-                DatagramPacket packet = packets[0].newDatagramPacket(byteBuf, local);
+                DatagramPacket packet = packets[0].newDatagramPacket(byteBuf, local, udpGro);
+                if (packet == null) {
+                    return dropped(allocHandle, datagramSize);
+                }
                 if (!(packet instanceof io.netty.channel.unix.SegmentedDatagramPacket)) {
                     processPacket(pipeline(), allocHandle, datagramSize, packet);
                     return true;
@@ -799,12 +821,18 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             // in a channelRead(...) method and so may re-use the NativeDatagramPacketArray again.
             datagramPackets = RecyclableArrayList.newInstance();
             for (int i = 0; i < received; i++) {
-                DatagramPacket packet = packets[i].newDatagramPacket(byteBuf, local);
+                DatagramPacket packet = packets[i].newDatagramPacket(byteBuf, local, udpGro);
 
                 // We need to skip the maximum datagram size to ensure we have the readerIndex in the right position
                 // for the next one.
                 byteBuf.skipBytes(datagramSize);
-                addDatagramPacketToOut(packet, datagramPackets);
+                if (packet != null) {
+                    addDatagramPacketToOut(packet, datagramPackets);
+                }
+            }
+            if (datagramPackets.isEmpty()) {
+                // All received data had to be dropped, so there is nothing to deliver.
+                return dropped(allocHandle, bytesReceived);
             }
             // Ass we did use readRetainedSlice(...) before we should now release the byteBuf and null it out.
             byteBuf.release();
