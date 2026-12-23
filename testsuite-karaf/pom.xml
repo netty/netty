@@ -170,6 +170,11 @@
     </dependency>
     <dependency>
       <groupId>io.netty</groupId>
+      <artifactId>netty-resolver-dns-classes-windows</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.netty</groupId>
       <artifactId>netty-transport</artifactId>
       <scope>provided</scope>
     </dependency>
@@ -209,6 +214,7 @@
     <!-- TODO: these require figuring out platform build
         netty-codec-native-quic
         netty-resolver-dns-native-macos
+        netty-resolver-dns-native-windows
         netty-transport-native-epoll
         netty-transport-native-io_uring
         netty-transport-native-kqueue
