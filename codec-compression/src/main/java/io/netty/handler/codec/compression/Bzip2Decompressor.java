@@ -133,6 +133,9 @@ public final class Bzip2Decompressor extends InputBufferingDecompressor {
                     if (storedCombinedCRC != streamCRC) {
                         throw new DecompressionException("stream CRC error");
                     }
+                    if (reader.hasReadableBits(8)) {
+                        throw new DecompressionException("Unexpected data after end of stream");
+                    }
                     currentState = State.EOF;
                     break;
                 }
@@ -344,7 +347,7 @@ public final class Bzip2Decompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         switch (currentState) {
             case DECODED_HUFFMAN_DATA:
                 return Status.NEED_OUTPUT;

@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.compression;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
@@ -127,6 +128,58 @@ public class JdkZlibDecompressorTest extends AbstractDecompressorTest {
         decompressor.addInput(Unpooled.wrappedBuffer(new byte[] { 31 }));
         assertDoesNotThrow(decompressor::close);
         assertDoesNotThrow(decompressor::close);
+    }
+
+    @Test
+    public void testUnterminatedRawDeflateCompletesAtEndOfInput() throws Exception {
+        assumeTrue(wrapper == ZlibWrapper.NONE);
+        // Raw deflate is also used for data without a final block, e.g. by permessage-deflate (RFC 7692)
+        Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true);
+        byte[] compressed = new byte[2048];
+        int length;
+        try {
+            deflater.setInput(new byte[1024]);
+            length = deflater.deflate(compressed, 0, compressed.length, Deflater.SYNC_FLUSH);
+        } finally {
+            deflater.end();
+        }
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(Unpooled.wrappedBuffer(compressed, 0, length));
+            int total = 0;
+            while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                ByteBuf output = decompressor.takeOutput();
+                total += output.readableBytes();
+                output.release();
+            }
+            assertEquals(1024, total);
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.endOfInput();
+            assertEquals(Decompressor.Status.COMPLETE, decompressor.status());
+        }
+    }
+
+    @Test
+    public void testTrailingDataInSameBufferRejectedAfterOutput() throws Exception {
+        assumeTrue(wrapper != ZlibWrapper.NONE);
+        byte[] compressed = compress(new byte[1024]);
+        ByteBuf input = Unpooled.buffer().writeBytes(compressed).writeZero(16);
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(input);
+            int[] total = new int[1];
+            // the same bytes in a separate buffer are rejected too, so this must not depend on the buffer layout
+            assertThrows(DecompressionException.class, () -> {
+                while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                    ByteBuf output = decompressor.takeOutput();
+                    total[0] += output.readableBytes();
+                    output.release();
+                }
+            });
+            assertEquals(1024, total[0]);
+        }
     }
 
     @Test

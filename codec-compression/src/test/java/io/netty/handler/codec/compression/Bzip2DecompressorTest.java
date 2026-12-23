@@ -15,10 +15,14 @@
  */
 package io.netty.handler.codec.compression;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
+import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
+
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -42,6 +46,70 @@ public class Bzip2DecompressorTest extends AbstractDecompressorTest {
 
             assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
             assertThrows(DecompressionException.class, decompressor::endOfInput);
+        }
+    }
+
+    @Test
+    public void deliversLastBlockBeforeTrailingDataFailure() throws DecompressionException {
+        byte[] data = new byte[200_000];
+        new Random(1).nextBytes(data);
+        EmbeddedChannel encoder = new EmbeddedChannel(createCompressor());
+        ByteBuf compressed = Unpooled.buffer();
+        try {
+            encoder.writeOutbound(Unpooled.wrappedBuffer(data));
+            encoder.finish();
+            ByteBuf encoded;
+            while ((encoded = encoder.readOutbound()) != null) {
+                compressed.writeBytes(encoded);
+                encoded.release();
+            }
+        } finally {
+            encoder.finishAndReleaseAll();
+        }
+        // trailing data in the same buffer as the last block
+        compressed.writeByte(1);
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(compressed);
+            int[] total = new int[1];
+            assertThrows(DecompressionException.class, () -> {
+                while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                    ByteBuf output = decompressor.takeOutput();
+                    total[0] += output.readableBytes();
+                    output.release();
+                }
+            });
+            assertEquals(data.length, total[0]);
+        }
+    }
+
+    @Test
+    public void rejectsTrailingData() throws DecompressionException {
+        EmbeddedChannel encoder = new EmbeddedChannel(createCompressor());
+        ByteBuf compressed = Unpooled.buffer();
+        try {
+            encoder.writeOutbound(Unpooled.wrappedBuffer(new byte[] { 1 }));
+            encoder.finish();
+
+            ByteBuf encoded;
+            while ((encoded = encoder.readOutbound()) != null) {
+                compressed.writeBytes(encoded);
+                encoded.release();
+            }
+        } finally {
+            encoder.finishAndReleaseAll();
+        }
+        compressed.writeByte(0);
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(compressed);
+            assertThrows(DecompressionException.class, () -> {
+                while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                    decompressor.takeOutput().release();
+                }
+            });
         }
     }
 
