@@ -23,14 +23,19 @@ import io.netty.util.internal.PlatformDependent;
 import org.assertj.core.api.ThrowableAssert;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.nio.file.Files;
 import java.util.SplittableRandom;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -51,6 +56,22 @@ class HttpDataTest {
         return new HttpData[]{
                 new MemoryAttribute("test", 10),
                 new MemoryFileUpload("test", "", "text/plain", null, CharsetUtil.UTF_8, 10),
+                new MixedAttribute("test", 10, -1),
+                new MixedFileUpload("test", "", "text/plain", null, CharsetUtil.UTF_8, 10, -1),
+                new DiskAttribute("test", 10),
+                new DiskFileUpload("test", "", "text/plain", null, CharsetUtil.UTF_8, 10)
+        };
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.METHOD)
+    @ParameterizedTest(name = "{displayName}({0})")
+    @MethodSource("diskData")
+    @interface ParameterizedDiskHttpDataTest {
+    }
+
+    static HttpData[] diskData() {
+        return new HttpData[]{
                 new MixedAttribute("test", 10, -1),
                 new MixedFileUpload("test", "", "text/plain", null, CharsetUtil.UTF_8, 10, -1),
                 new DiskAttribute("test", 10),
@@ -120,6 +141,114 @@ class HttpDataTest {
     void testSetContentExceedsMaxSize(final HttpData httpData) {
         httpData.setMaxSize(10);
         doTestSetContentExceedsSize(httpData, "Size exceed allowed maximum capacity");
+    }
+
+    @ParameterizedDiskHttpDataTest
+    void testReleaseDeletesFileCreatedFromInputStream(HttpData httpData) throws IOException {
+        httpData.setContent(new ByteArrayInputStream(new byte[10]));
+        File file = httpData.getFile();
+        assertThat(file).hasSize(10);
+
+        assertThat(httpData.release()).isTrue();
+        assertThat(file).doesNotExist();
+    }
+
+    @ParameterizedDiskHttpDataTest
+    void testSetContentInputStreamTwiceDeletesBothFiles(HttpData httpData) throws IOException {
+        httpData.setContent(new ByteArrayInputStream(new byte[10]));
+        File first = httpData.getFile();
+        httpData.setContent(new ByteArrayInputStream(new byte[5]));
+        File second = httpData.getFile();
+        assertThat(first).doesNotExist();
+        assertThat(second).hasSize(5);
+
+        httpData.release();
+        assertThat(second).doesNotExist();
+    }
+
+    @ParameterizedDiskHttpDataTest
+    void testSetContentInputStreamAfterFile(HttpData httpData, @TempDir File dir) throws IOException {
+        File userFile = createFile(dir);
+        httpData.setContent(userFile);
+        httpData.setContent(new ByteArrayInputStream(new byte[5]));
+        File file = httpData.getFile();
+        assertThat(file).isNotEqualTo(userFile).hasSize(5);
+
+        httpData.release();
+        assertThat(file).doesNotExist();
+        assertThat(userFile).hasSize(10);
+    }
+
+    @ParameterizedDiskHttpDataTest
+    void testSetContentFileAfterInputStream(HttpData httpData, @TempDir File dir) throws IOException {
+        File userFile = createFile(dir);
+        httpData.setContent(new ByteArrayInputStream(new byte[5]));
+        File file = httpData.getFile();
+        httpData.setContent(userFile);
+        assertThat(file).doesNotExist();
+
+        httpData.release();
+        assertThat(userFile).hasSize(10);
+    }
+
+    @ParameterizedDiskHttpDataTest
+    void testRenamedFileIsKeptWhenSettingInputStream(HttpData httpData, @TempDir File dir) throws IOException {
+        File dest = new File(dir, "dest");
+        httpData.setContent(new ByteArrayInputStream(new byte[10]));
+        assertThat(httpData.renameTo(dest)).isTrue();
+        httpData.setContent(new ByteArrayInputStream(new byte[5]));
+        File file = httpData.getFile();
+        assertThat(file).isNotEqualTo(dest).hasSize(5);
+
+        httpData.release();
+        assertThat(file).doesNotExist();
+        assertThat(dest).hasSize(10);
+    }
+
+    @ParameterizedDiskHttpDataTest
+    void testRenamedInputStreamFileIsKeptAfterRelease(HttpData httpData, @TempDir File dir) throws IOException {
+        File dest = new File(dir, "dest");
+        httpData.setContent(new ByteArrayInputStream(new byte[10]));
+        assertThat(httpData.renameTo(dest)).isTrue();
+
+        httpData.release();
+        assertThat(dest).hasSize(10);
+    }
+
+    @ParameterizedDiskHttpDataTest
+    void testFailingInputStreamAfterFile(HttpData httpData, @TempDir File dir) throws IOException {
+        File userFile = createFile(dir);
+        httpData.setContent(userFile);
+        final IOException failure = new IOException("expected");
+        InputStream failing = new InputStream() {
+            private int count;
+
+            @Override
+            public int read() throws IOException {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (count++ == 0) {
+                    return 5;
+                }
+                throw failure;
+            }
+        };
+        assertThatExceptionOfType(IOException.class)
+                .isThrownBy(() -> httpData.setContent(failing))
+                .isSameAs(failure);
+        File file = httpData.getFile();
+        assertThat(file).isNotEqualTo(userFile).exists();
+
+        httpData.release();
+        assertThat(file).doesNotExist();
+        assertThat(userFile).hasSize(10);
+    }
+
+    private static File createFile(File dir) throws IOException {
+        return Files.write(new File(dir, "user").toPath(), new byte[10]).toFile();
     }
 
     private static void doTestAddContentExceedsSize(final HttpData httpData, String expectedMessage) {
