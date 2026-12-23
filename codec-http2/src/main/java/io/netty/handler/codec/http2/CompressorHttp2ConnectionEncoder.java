@@ -237,6 +237,9 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         try {
             // Determine if compression is required and sanitize the headers.
             compressor = newCompressor(ctx, headers, endStream);
+            if (endStream) {
+                finishCompressor(ctx, streamId);
+            }
 
             // Write the headers and create the stream object.
             ChannelFuture future = super.writeHeaders(ctx, streamId, headers, padding, endStream, promise);
@@ -265,6 +268,9 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         try {
             // Determine if compression is required and sanitize the headers.
             compressor = newCompressor(ctx, headers, endOfStream);
+            if (endOfStream) {
+                finishCompressor(ctx, streamId);
+            }
 
             // Write the headers and create the stream object.
             ChannelFuture future = super.writeHeaders(ctx, streamId, headers, streamDependency, weight, exclusive,
@@ -450,6 +456,27 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
             }
         }
         return false;
+    }
+
+    /**
+     * Finish the compressor of a stream that is ended by trailers instead of a {@code DATA} frame, and write the
+     * remaining compressed data. Without it the peer receives a truncated body.
+     */
+    private void finishCompressor(ChannelHandlerContext ctx, int streamId) {
+        Http2Stream stream = connection().stream(streamId);
+        EmbeddedChannel compressor = stream == null ? null : (EmbeddedChannel) stream.getProperty(propertyKey);
+        if (compressor == null) {
+            return;
+        }
+        try {
+            if (compressor.finish()) {
+                for (ByteBuf buf = nextReadableBuf(compressor); buf != null; buf = nextReadableBuf(compressor)) {
+                    super.writeData(ctx, streamId, buf, 0, false, ctx.newPromise());
+                }
+            }
+        } finally {
+            cleanup(stream, compressor);
+        }
     }
 
     /**

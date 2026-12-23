@@ -13,15 +13,25 @@
  */
 package io.netty.handler.codec.http2;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.DefaultChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.CharsetUtil;
 import io.netty.util.concurrent.ImmediateEventExecutor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.GZIPInputStream;
 
 import static io.netty.handler.codec.http.HttpHeaderNames.CONTENT_ENCODING;
 import static io.netty.handler.codec.http.HttpHeaderValues.GZIP;
@@ -31,6 +41,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyShort;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
@@ -132,6 +145,59 @@ public class CompressorHttp2ConnectionEncoderTest {
 
         assertSame(cause, promise.cause());
         assertClosed(encoder.compressor);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    public void compressedDataIsCompleteWhenTrailersEndStream(boolean hasPriority) throws Exception {
+        Http2Connection connection = new DefaultHttp2Connection(false);
+        connection.local().createStream(STREAM_ID, false);
+        final ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        final AtomicInteger trailersCount = new AtomicInteger();
+        Http2ConnectionEncoder delegate = mock(Http2ConnectionEncoder.class);
+        when(delegate.connection()).thenReturn(connection);
+        when(delegate.writeData(any(), eq(STREAM_ID), any(), anyInt(), anyBoolean(), any())).then(invocation -> {
+            ByteBuf data = invocation.getArgument(2);
+            assertEquals(0, trailersCount.get(), "data after trailers");
+            assertFalse(invocation.<Boolean>getArgument(4), "END_STREAM is on the trailers");
+            data.readBytes(compressed, data.readableBytes());
+            data.release();
+            return invocation.<ChannelPromise>getArgument(5).setSuccess();
+        });
+        when(delegate.writeHeaders(any(), eq(STREAM_ID), any(), anyInt(), eq(true), any()))
+                .then(invocation -> {
+                    trailersCount.incrementAndGet();
+                    return null;
+                });
+        when(delegate.writeHeaders(any(), eq(STREAM_ID), any(), anyInt(), anyShort(), anyBoolean(), anyInt(),
+                eq(true), any())).then(invocation -> {
+                    trailersCount.incrementAndGet();
+                    return null;
+                });
+        ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
+        EmbeddedChannel channel = new EmbeddedChannel();
+        when(ctx.channel()).thenReturn(channel);
+        when(ctx.executor()).thenReturn(ImmediateEventExecutor.INSTANCE);
+        when(ctx.newPromise()).then(invocation -> newPromise());
+        CompressorHttp2ConnectionEncoder encoder = new CompressorHttp2ConnectionEncoder(delegate);
+
+        writeHeaders(encoder, ctx, STREAM_ID, newPromise(), hasPriority);
+        encoder.writeData(ctx, STREAM_ID, Unpooled.copiedBuffer("hello, world", CharsetUtil.US_ASCII), 0, false,
+                newPromise());
+        Http2Headers trailers = new DefaultHttp2Headers().set("x-checksum", "1");
+        if (hasPriority) {
+            encoder.writeHeaders(ctx, STREAM_ID, trailers, 0, (short) 16, false, 0, true, newPromise());
+        } else {
+            encoder.writeHeaders(ctx, STREAM_ID, trailers, 0, true, newPromise());
+        }
+
+        assertEquals(1, trailersCount.get());
+        // GZIPInputStream fails if the stream ends before the footer
+        BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new GZIPInputStream(new ByteArrayInputStream(compressed.toByteArray())), CharsetUtil.US_ASCII));
+        assertEquals("hello, world", reader.readLine());
+        assertNull(reader.readLine());
+        channel.finishAndReleaseAll();
     }
 
     private static void writeHeaders(Http2ConnectionEncoder encoder, ChannelHandlerContext ctx, int streamId,
