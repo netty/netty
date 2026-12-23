@@ -53,6 +53,7 @@ import static io.netty.handler.codec.http2.Http2Stream.State.RESERVED_REMOTE;
 import static io.netty.util.CharsetUtil.UTF_8;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -486,6 +487,34 @@ public class DefaultHttp2ConnectionDecoderTest {
             verify(localFlow).receiveFlowControlledFrame(eq(stream), eq(data), eq(10), eq(true));
             verify(lifecycleManager).closeStreamRemote(eq(stream), eq(future));
             verify(listener).onDataRead(eq(ctx), eq(STREAM_ID), eq(data), eq(10), eq(true));
+        } finally {
+            data.release();
+        }
+    }
+
+    @Test
+    public void errorAfterReturningBytesOfEarlierFramesShouldNotReturnNegativeBytes() throws Exception {
+        final ByteBuf data = dummyData();
+        final int padding = 10;
+        // The application still holds 100 bytes of earlier frames.
+        final AtomicInteger unconsumed = new AtomicInteger(100 + data.readableBytes() + padding);
+        when(localFlow.unconsumedBytes(eq(stream))).thenAnswer(in -> unconsumed.get());
+        when(localFlow.consumeBytes(eq(stream), anyInt())).thenAnswer(in -> {
+            int numBytes = in.getArgument(1);
+            assertThat(numBytes).isNotNegative();
+            unconsumed.addAndGet(-numBytes);
+            return false;
+        });
+        final Http2Exception error = Http2Exception.streamError(STREAM_ID, Http2Error.INTERNAL_ERROR, "corrupt");
+        when(listener.onDataRead(eq(ctx), eq(STREAM_ID), any(ByteBuf.class), eq(padding), eq(false)))
+                .thenAnswer(in -> {
+                    // Return everything, including the bytes of the earlier frames, and then fail.
+                    localFlow.consumeBytes(stream, unconsumed.get());
+                    throw error;
+                });
+        try {
+            assertThatThrownBy(() -> decode().onDataRead(ctx, STREAM_ID, data, padding, false)).isSameAs(error);
+            assertThat(unconsumed).hasValue(0);
         } finally {
             data.release();
         }
