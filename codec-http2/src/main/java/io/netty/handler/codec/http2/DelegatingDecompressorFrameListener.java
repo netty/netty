@@ -152,6 +152,9 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
     public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers, int padding,
                     boolean endStream) throws Http2Exception {
         initDecompressor(ctx, streamId, headers, endStream);
+        if (endStream) {
+            finishDecompressor(ctx, streamId);
+        }
         listener.onHeadersRead(ctx, streamId, headers, padding, endStream);
     }
 
@@ -159,6 +162,9 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
     public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers, int streamDependency,
                     short weight, boolean exclusive, int padding, boolean endStream) throws Http2Exception {
         initDecompressor(ctx, streamId, headers, endStream);
+        if (endStream) {
+            finishDecompressor(ctx, streamId);
+        }
         listener.onHeadersRead(ctx, streamId, headers, streamDependency, weight, exclusive, padding, endStream);
     }
 
@@ -284,6 +290,20 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
                 flowControllerInitialized = true;
                 connection.local().flowController(new ConsumedBytesConverter(connection.local().flowController()));
             }
+        }
+    }
+
+    /**
+     * Finish the decompressor of a stream that is ended by trailers instead of a {@code DATA} frame.
+     *
+     * @throws Http2Exception If the compressed data is truncated. The trailers must not be reported in that case, as
+     * they would make the data look complete.
+     */
+    private void finishDecompressor(ChannelHandlerContext ctx, int streamId) throws Http2Exception {
+        Http2Stream stream = connection.stream(streamId);
+        Http2Decompressor decompressor = decompressor(stream);
+        if (decompressor != null) {
+            decompressor.finish(ctx, stream);
         }
     }
 
@@ -485,6 +505,29 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
                         "Decompressor error detected while delegating data read on streamId %d", stream.id());
             }
         }
+
+        /**
+         * End the compressed data without a {@code DATA} frame. The end of the stream is not reported to the listener,
+         * this is up to the caller.
+         */
+        void finish(ChannelHandlerContext ctx, Http2Stream stream) throws Http2Exception {
+            if (!decompressor.isOpen()) {
+                return;
+            }
+            this.stream = stream;
+            this.padding = 0;
+            this.targetCtx = ctx;
+            try {
+                decompressor.finish();
+            } catch (Throwable t) {
+                if (t instanceof Http2Exception) {
+                    throw (Http2Exception) t;
+                }
+                throw streamError(stream.id(), INTERNAL_ERROR, t,
+                        "Decompressor error detected while ending the data of streamId %d", stream.id());
+            }
+        }
+
         /**
          * Increment the number of bytes received prior to doing any decompression.
          */

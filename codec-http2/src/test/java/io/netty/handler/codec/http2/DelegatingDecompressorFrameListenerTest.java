@@ -24,6 +24,8 @@ import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
@@ -82,6 +84,21 @@ public class DelegatingDecompressorFrameListenerTest {
                 // No flow control window was reserved for these bytes in this test, so don't return any.
                 return 0;
             }
+
+            @Override
+            public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers, int padding,
+                                      boolean endStream) {
+                if (endStream) {
+                    endOfStreamCount++;
+                }
+            }
+
+            @Override
+            public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers,
+                                      int streamDependency, short weight, boolean exclusive, int padding,
+                                      boolean endStream) {
+                onHeadersRead(ctx, streamId, headers, padding, endStream);
+            }
         });
         connection.remote().createStream(STREAM_ID, false);
         Http2Headers headers = new DefaultHttp2Headers().set("content-encoding", "gzip");
@@ -129,6 +146,47 @@ public class DelegatingDecompressorFrameListenerTest {
         assertThat(connection.stream(STREAM_ID)).isNull();
         assertThat(removalFailure).isNull();
         assertThat(endOfStreamCount).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void completeGzipStreamEndedByTrailersIsReportedAsEndOfStream(boolean priority) throws Exception {
+        listener.onDataRead(ctx, STREAM_ID, Unpooled.wrappedBuffer(gzip("hello, world")), 0, false);
+        readTrailers(priority);
+
+        assertThat(received.toString()).isEqualTo("hello, world");
+        assertThat(endOfStreamCount).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void truncatedGzipStreamEndedByTrailersIsNotReportedAsEndOfStream(final boolean priority) throws Exception {
+        byte[] gz = gzip("hello, world");
+        // drop the CRC32 and ISIZE footer
+        byte[] truncated = Arrays.copyOf(gz, gz.length - 8);
+
+        listener.onDataRead(ctx, STREAM_ID, Unpooled.wrappedBuffer(truncated), 0, false);
+        assertThatThrownBy(() -> readTrailers(priority)).isInstanceOf(Http2Exception.StreamException.class);
+
+        assertThat(received.toString()).isEqualTo("hello, world");
+        assertThat(endOfStreamCount).isZero();
+    }
+
+    @Test
+    public void trailersWithoutDataAreReportedAsEndOfStream() throws Exception {
+        readTrailers(false);
+
+        assertThat(received.toString()).isEmpty();
+        assertThat(endOfStreamCount).isEqualTo(1);
+    }
+
+    private void readTrailers(boolean priority) throws Http2Exception {
+        Http2Headers trailers = new DefaultHttp2Headers().set("x-checksum", "1");
+        if (priority) {
+            listener.onHeadersRead(ctx, STREAM_ID, trailers, 0, Http2CodecUtil.DEFAULT_PRIORITY_WEIGHT, false, 0, true);
+        } else {
+            listener.onHeadersRead(ctx, STREAM_ID, trailers, 0, true);
+        }
     }
 
     private static byte[] gzip(String text) throws Exception {
