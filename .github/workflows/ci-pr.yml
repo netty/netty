@@ -385,6 +385,7 @@ jobs:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
+          persist-credentials: false
           path: netty
 
       # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
@@ -399,6 +400,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         if: ${{ endsWith(matrix.setup, '-awslc') }}
         with:
+          persist-credentials: false
           repository: netty/netty-tcnative
           ref: main
           path: netty-tcnative
