@@ -89,6 +89,8 @@ jobs:
             !${{ github.workspace }}/.git/config
           include-hidden-files: true
 
+  # The stage-release-* jobs need the GPG key to sign the artifacts, and the SSH key for the rollback. They don't need the
+  # Maven Central credentials, as skipUpload doesn't send anything there. Only the upload in deploy-staged-release does.
   stage-release-linux:
     runs-on: ubuntu-22.04
     needs: prepare-release
