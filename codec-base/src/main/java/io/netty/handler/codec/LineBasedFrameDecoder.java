@@ -46,6 +46,7 @@ public class LineBasedFrameDecoder extends ByteToMessageDecoder {
     /** Whether or not to throw an exception as soon as we exceed maxLength. */
     private final boolean failFast;
     private final boolean stripDelimiter;
+    private final boolean throwOnFail;
 
     /** True if we're discarding input because we're already over maxLength.  */
     private boolean discarding;
@@ -66,23 +67,52 @@ public class LineBasedFrameDecoder extends ByteToMessageDecoder {
 
     /**
      * Creates a new decoder.
-     * @param maxLength  the maximum length of the decoded frame.
-     *                   A {@link TooLongFrameException} is thrown if
-     *                   the length of the frame exceeds this value.
-     * @param stripDelimiter  whether the decoded frame should strip out the
-     *                        delimiter or not
-     * @param failFast  If <tt>true</tt>, a {@link TooLongFrameException} is
-     *                  thrown as soon as the decoder notices the length of the
-     *                  frame will exceed <tt>maxFrameLength</tt> regardless of
-     *                  whether the entire frame has been read.
-     *                  If <tt>false</tt>, a {@link TooLongFrameException} is
-     *                  thrown after the entire frame that exceeds
-     *                  <tt>maxFrameLength</tt> has been read.
+     *
+     * @param maxLength      the maximum length of the decoded frame.
+     *                       A {@link TooLongFrameException} is thrown if
+     *                       the length of the frame exceeds this value.
+     * @param stripDelimiter whether the decoded frame should strip out the
+     *                       delimiter or not
+     * @param failFast       If <tt>true</tt>, a {@link TooLongFrameException} is
+     *                       thrown as soon as the decoder notices the length of the
+     *                       frame will exceed <tt>maxFrameLength</tt> regardless of
+     *                       whether the entire frame has been read.
+     *                       If <tt>false</tt>, a {@link TooLongFrameException} is
+     *                       thrown after the entire frame that exceeds
+     *                       <tt>maxFrameLength</tt> has been read.
      */
     public LineBasedFrameDecoder(final int maxLength, final boolean stripDelimiter, final boolean failFast) {
+        this(maxLength, stripDelimiter, failFast, false);
+    }
+
+    /**
+     * Creates a new decoder.
+     * @param maxLength      the maximum length of the decoded frame.
+     *                       A {@link TooLongFrameException} is thrown if
+     *                       the length of the frame exceeds this value.
+     * @param stripDelimiter whether the decoded frame should strip out the
+     *                       delimiter or not
+     * @param failFast       If <tt>true</tt>, a {@link TooLongFrameException} is
+     *                       thrown as soon as the decoder notices the length of the
+     *                       frame will exceed <tt>maxFrameLength</tt> regardless of
+     *                       whether the entire frame has been read.
+     *                       If <tt>false</tt>, a {@link TooLongFrameException} is
+     *                       thrown after the entire frame that exceeds
+     *                       <tt>maxFrameLength</tt> has been read.
+     * @param throwOnFail    If <tt>true</tt>, a {@link TooLongFrameException} is
+     *                       thrown from {@link #decode(ChannelHandlerContext, ByteBuf)}
+     *                       when a frame exceeds <tt>maxLength</tt>.
+     *                       If <tt>false</tt>, the exception is
+     *                       instead passed to the next handler via
+     *                       {@link ChannelHandlerContext#fireExceptionCaught(Throwable)}
+     *                       and <tt>decode</tt> returns {@code null}.
+     */
+    public LineBasedFrameDecoder(final int maxLength, final boolean stripDelimiter, final boolean failFast,
+                                 final boolean throwOnFail) {
         this.maxLength = maxLength;
         this.failFast = failFast;
         this.stripDelimiter = stripDelimiter;
+        this.throwOnFail = throwOnFail;
     }
 
     @Override
@@ -161,9 +191,12 @@ public class LineBasedFrameDecoder extends ByteToMessageDecoder {
     }
 
     private void fail(final ChannelHandlerContext ctx, String length) {
-        ctx.fireExceptionCaught(
-                new TooLongFrameException(
-                        "frame length (" + length + ") exceeds the allowed maximum (" + maxLength + ')'));
+        TooLongFrameException ex = new TooLongFrameException(
+            "frame length (" + length + ") exceeds the allowed maximum (" + maxLength + ')');
+        if (throwOnFail) {
+            throw ex;
+        }
+        ctx.fireExceptionCaught(ex);
     }
 
     /**
