@@ -162,9 +162,10 @@ jobs:
       - name: Create local staging directory
         run: mkdir -p ~/local-staging
 
+      # The artifacts that we publish are always built in a fresh image, only CI builds use the build cache.
       - name: Build docker image
         working-directory: ./prepare-release-workspace/
-        run: docker compose ${{ matrix.docker-compose-build }}
+        run: docker compose ${{ matrix.docker-compose-build }} --no-cache
 
       - name: Stage release to local staging directory
         working-directory: ./prepare-release-workspace/
