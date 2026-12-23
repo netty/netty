@@ -77,7 +77,6 @@ services:
   stage-release:
     <<: *common
     volumes:
-      - ~/.ssh:/root/.ssh
       - ~/.m2:/root/.m2
       - ~/local-staging:/root/local-staging
       - ..:/code
