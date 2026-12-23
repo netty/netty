@@ -72,7 +72,6 @@ public class SubmissionQueueTest {
     }
 
     @Test
-    @DisabledIf("enterExtArgDisabled")
     public void testSubmitAndGetWithTimeoutExpires() {
         RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
@@ -92,7 +91,6 @@ public class SubmissionQueueTest {
     }
 
     @Test
-    @DisabledIf("enterExtArgDisabled")
     public void testSubmitAndGetWithTimeoutReturnsOnCompletion() {
         RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
@@ -110,10 +108,6 @@ public class SubmissionQueueTest {
         } finally {
             ringBuffer.close();
         }
-    }
-
-    private static boolean enterExtArgDisabled() {
-        return !IoUring.isEnterExtArgEnabled();
     }
 
     @Test

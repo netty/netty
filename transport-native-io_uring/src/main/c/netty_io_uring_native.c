@@ -222,6 +222,12 @@ static jint netty_io_uring_enter_with_timeout(JNIEnv *env, jclass class1, jint r
         timeout_nanos = 0;
     }
     ts.tv_sec = timeout_nanos / 1000000000LL;
+    // The kernel adds the relative timeout to the current time without checking for overflow. A huge timeout (it is
+    // saturated to KTIME_MAX) would overflow and so expire immediately, which would make the event loop spin. Cap the
+    // seconds to about 68 years, which can't overflow.
+    if (ts.tv_sec > INT32_MAX) {
+        ts.tv_sec = INT32_MAX;
+    }
     ts.tv_nsec = timeout_nanos % 1000000000LL;
 
     memset(&arg, 0, sizeof(arg));

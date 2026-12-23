@@ -208,20 +208,6 @@ final class SubmissionQueue {
                 (short) 0, (short) 0, 0, 0);
     }
 
-    long addTimeout(long timeoutMemoryAddress, long udata) {
-        // Mimic what liburing does. We want to use a count of 1:
-        // https://github.com/axboe/liburing/blob/liburing-2.8/src/include/liburing.h#L599
-        return enqueueSqe(Native.IORING_OP_TIMEOUT, (byte) 0, (short) 0, -1, 1, timeoutMemoryAddress, 1,
-                0, udata, (short) 0, (short) 0, 0, 0);
-    }
-
-    long addLinkTimeout(long timeoutMemoryAddress, long extraData) {
-        // Mimic what liburing does:
-        // https://github.com/axboe/liburing/blob/liburing-2.8/src/include/liburing.h#L687
-        return enqueueSqe(Native.IORING_OP_LINK_TIMEOUT, (byte) 0, (short) 0, -1, 1, timeoutMemoryAddress, 1,
-                0, extraData, (short) 0, (short) 0, 0, 0);
-    }
-
     long addEventFdRead(int fd, long bufferAddress, int pos, int limit, long udata) {
         return enqueueSqe(Native.IORING_OP_READ, (byte) 0, (short) 0, fd, 0, bufferAddress + pos, limit - pos,
                 0, udata, (short) 0, (short) 0, 0, 0);
@@ -268,15 +254,11 @@ final class SubmissionQueue {
      * Submit entries and fetch completions. This method will block until there is at least one completion ready to be
      * processed or the given timeout expired. The timeout is passed to {@code io_uring_enter(...)} via
      * {@code IORING_ENTER_EXT_ARG}, so no extra {@code IORING_OP_TIMEOUT} needs to be submitted.
-     * <p>
-     * This must only be used if {@link IoUring#isEnterExtArgEnabled()} returns {@code true}.
      *
      * @param timeoutNanos  the maximum time to wait for a completion, in nanoseconds.
      * @return  the number of submitted entries.
      */
     int submitAndGet(long timeoutNanos) {
-        checkClosed();
-        assert IoUring.isEnterExtArgEnabled();
         return submitAndGet0(1, timeoutNanos);
     }
 
