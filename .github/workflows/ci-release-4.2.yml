@@ -122,35 +122,6 @@ jobs:
       - name: Adjust mvnw permissions
         run: chmod 755 ./prepare-release-workspace/mvnw
 
-      # Pinned to v7.0.0
-      - name: Download release-workspace
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          distribution: 'zulu'
-          java-version: '11'
-
-      - name: Setup git configuration
-        run: |
-          git config --global user.email "netty-project-bot@users.noreply.github.com"
-          git config --global user.name "Netty Project Bot"
-
-      # Pinned to v2.8.1
-      - name: Install SSH key
-        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3
-        with:
-          key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
-          known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "central",
-              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
-              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
-            }]
-
       # Cache .m2/repository
       # Pinned to v5.1.0
       - name: Cache local Maven repository
@@ -190,10 +161,6 @@ jobs:
 
       - name: Stage release to local staging directory
         working-directory: ./prepare-release-workspace/
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_KEYNAME: ${{ secrets.GPG_KEYNAME }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: docker compose ${{ matrix.docker-compose-run }}
 
       # Pinned to v6.0.0
@@ -204,12 +171,6 @@ jobs:
           path: ./prepare-release-workspace/target/central-staging
           if-no-files-found: error
           include-hidden-files: true
-
-      - name: Rollback release on failure
-        working-directory: ./prepare-release-workspace/
-        if: ${{ failure() }}
-        # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 4.2
 
   stage-release-macos:
     needs: prepare-release
@@ -241,36 +202,6 @@ jobs:
           distribution: 'zulu'
           java-version: '11'
 
-      # Pinned to v7.0.0
-      - name: Import GPG key
-        id: import_gpg
-        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd
-        with:
-          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
-
-      - name: Setup git configuration
-        run: |
-          git config --global user.email "netty-project-bot@users.noreply.github.com"
-          git config --global user.name "Netty Project Bot"
-
-      # Pinned to v2.8.1
-      - name: Install SSH key
-        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3
-        with:
-          key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
-          known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "central",
-              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
-              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
-            }]
-
       # Cache .m2/repository
       # Pinned to v5.1.0
       - name: Cache local Maven repository
@@ -292,7 +223,7 @@ jobs:
 
       - name: Stage release to local staging directory
         working-directory: ./prepare-release-workspace/
-        run: ./mvnw -B -ntp clean javadoc:jar package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -DskipH3Spec=true
+        run: ./mvnw -B -ntp clean javadoc:jar package org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -DskipH3Spec=true
 
       # Pinned to v6.0.0
       - name: Upload local staging directory
@@ -302,12 +233,6 @@ jobs:
           path: ./prepare-release-workspace/target/central-staging
           if-no-files-found: error
           include-hidden-files: true
-
-      - name: Rollback release on failure
-        working-directory: ./prepare-release-workspace/
-        if: ${{ failure() }}
-        # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 4.2
 
   stage-release-windows:
     needs: prepare-release
@@ -324,26 +249,6 @@ jobs:
         with:
           name: prepare-release-workspace
           path: ${{ github.workspace }}/prepare-release-workspace
-
-      # Pinned to v7.0.0
-      - name: Import GPG key
-        id: import_gpg
-        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd
-        with:
-          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
-
-      - name: Setup git configuration
-        run: |
-          git config --global user.email "netty-project-bot@users.noreply.github.com"
-          git config --global user.name "Netty Project Bot"
-
-      # Pinned to v2.8.1
-      - name: Install SSH key
-        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3
-        with:
-          key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
-          known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
 
       # Pinned to v5.7.0
       - name: Set up JDK 11
@@ -390,19 +295,9 @@ jobs:
             cache-windows-maven-${{ hashFiles('**/pom.xml') }}
             cache-windows-maven-
 
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "central",
-              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
-              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
-            }]
-
       - name: Stage release to local staging directory
         working-directory: ${{ github.workspace }}/prepare-release-workspace
-        run: ./mvnw.cmd -B -ntp --file pom.xml clean javadoc:jar package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -D'checkstyle.skip=true' -DskipH3Spec=true
+        run: ./mvnw.cmd -B -ntp --file pom.xml clean javadoc:jar package org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -D'checkstyle.skip=true' -DskipH3Spec=true
 
       # Pinned to v6.0.0
       - name: Upload local staging directory
@@ -413,13 +308,9 @@ jobs:
           if-no-files-found: error
           include-hidden-files: true
 
-      - name: Rollback release on failure
-        working-directory: ${{ github.workspace }}/prepare-release-workspace
-        if: ${{ failure() }}
-        # Rollback the release in case of an failure
-        run: ./.github/scripts/release_rollback.ps1 release.properties netty/netty 4.2
-
-  deploy-staged-release:
+  # The stage-release-* and merge-staged-release jobs build the artifacts without any credentials. The artifacts are only
+  # signed and uploaded in deploy-staged-release, which doesn't build anything.
+  merge-staged-release:
     runs-on: ubuntu-22.04
     # Wait until we have staged everything
     needs: [ stage-release-linux, stage-release-macos, stage-release-windows]
@@ -440,36 +331,6 @@ jobs:
         with:
           distribution: 'zulu'
           java-version: '11'
-
-      # Pinned to v7.0.0
-      - name: Import GPG key
-        id: import_gpg
-        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd
-        with:
-          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
-
-      - name: Setup git configuration
-        run: |
-          git config --global user.email "netty-project-bot@users.noreply.github.com"
-          git config --global user.name "Netty Project Bot"
-
-      # Pinned to v2.8.1
-      - name: Install SSH key
-        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3
-        with:
-          key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
-          known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "central",
-              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
-              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
-            }]
 
       # Cache .m2/repository
       # Pinned to v5.1.0
@@ -528,14 +389,14 @@ jobs:
         working-directory: ./prepare-release-workspace/
         run: |
           mkdir -p ~/codec-http3-local-staging
-          ./mvnw -B --file pom.xml -Psonatype-oss-release,native-dependencies -pl codec-http3 clean package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -DskipH3Spec=true -Dgpg.passphrase=${{ secrets.GPG_PASSPHRASE }} -Dgpg.keyname=${{ secrets.GPG_KEYNAME }}
+          ./mvnw -B --file pom.xml -Psonatype-oss-release,native-dependencies -pl codec-http3 clean package org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -DskipH3Spec=true
           cp -r ./codec-http3/target/central-staging/* ~/codec-http3-local-staging
 
       - name: Generate netty-all and deploy to local staging.
         working-directory: ./prepare-release-workspace/
         run: |
           mkdir -p ~/all-local-staging
-          ./mvnw -B --file pom.xml -Psonatype-oss-release,native-dependencies -pl all clean package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -DskipH3Spec=true -Dgpg.passphrase=${{ secrets.GPG_PASSPHRASE }} -Dgpg.keyname=${{ secrets.GPG_KEYNAME }}
+          ./mvnw -B --file pom.xml -Psonatype-oss-release,native-dependencies -pl all clean package org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -DskipH3Spec=true
           cp -r ./all/target/central-staging/* ~/all-local-staging
 
       # This step takes care of merging all the previous staged repositories in a way that will allow us to deploy
@@ -543,6 +404,49 @@ jobs:
       - name: Merge staging repositories
         working-directory: ./prepare-release-workspace/
         run: bash ./.github/scripts/local_staging_merge_release.sh ~/local-staging ~/windows-x86_64-local-staging ~/macos-aarch64-java11-local-staging ~/linux-aarch64-local-staging ~/linux-riscv64-local-staging ~/linux-x86_64-java11-local-staging ~/codec-http3-local-staging ~/all-local-staging
+
+      # Pinned to v6.0.0
+      - name: Upload local staging directory
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: local-staging
+          path: ~/local-staging
+          if-no-files-found: error
+          include-hidden-files: true
+
+  # Don't run maven or restore its cache here.
+  deploy-staged-release:
+    runs-on: ubuntu-22.04
+    needs: merge-staged-release
+    steps:
+      # Pinned to v7.0.0
+      - name: Download release-workspace
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: prepare-release-workspace
+          path: ./prepare-release-workspace/
+
+      # Pinned to v7.0.0
+      - name: Download local staging directory
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: local-staging
+          path: ~/local-staging
+
+      # Pinned to v7.0.0
+      - name: Import GPG key
+        id: import_gpg
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      - name: Sign artifacts
+        working-directory: ./prepare-release-workspace/
+        env:
+          GPG_KEYNAME: ${{ secrets.GPG_KEYNAME }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: bash ./.github/scripts/local_staging_sign_release.sh ~/local-staging
 
       - name: Create bundle
         working-directory: ./prepare-release-workspace/
@@ -555,8 +459,40 @@ jobs:
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
         run: bash ./.github/scripts/bundle_upload.sh ~/central-bundle.zip
 
-      - name: Rollback release on failure
+  rollback-release:
+    runs-on: ubuntu-22.04
+    needs: [ prepare-release, stage-release-linux, stage-release-macos, stage-release-windows, merge-staged-release, deploy-staged-release ]
+    if: ${{ failure() && needs.prepare-release.result == 'success' }}
+    steps:
+      # Pinned to v7.0.0
+      - name: Download release-workspace
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: prepare-release-workspace
+          path: ./prepare-release-workspace/
+
+      - name: Adjust mvnw permissions
+        run: chmod 755 ./prepare-release-workspace/mvnw
+
+      # Pinned to v5.7.0
+      - name: Set up JDK 11
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: 'zulu'
+          java-version: '11'
+
+      - name: Setup git configuration
+        run: |
+          git config --global user.email "netty-project-bot@users.noreply.github.com"
+          git config --global user.name "Netty Project Bot"
+
+      # Pinned to v2.8.1
+      - name: Install SSH key
+        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3
+        with:
+          key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
+          known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+
+      - name: Rollback release
         working-directory: ./prepare-release-workspace/
-        if: ${{ failure() }}
-        # Rollback the release in case of an failure
         run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 4.2
