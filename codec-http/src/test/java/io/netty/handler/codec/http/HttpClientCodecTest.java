@@ -185,9 +185,9 @@ public class HttpClientCodecTest {
             clientChannel.writeAndFlush(new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/"));
             assertTrue(responseReceivedLatch.await(5, SECONDS));
         } finally {
-            sb.config().group().shutdownGracefully().syncUninterruptibly();
-            sb.config().childGroup().shutdownGracefully().syncUninterruptibly();
-            cb.config().group().shutdownGracefully().syncUninterruptibly();
+            sb.config().group().shutdownGracefully(0, 0, SECONDS).syncUninterruptibly();
+            sb.config().childGroup().shutdownGracefully(0, 0, SECONDS).syncUninterruptibly();
+            cb.config().group().shutdownGracefully(0, 0, SECONDS).syncUninterruptibly();
         }
     }
 
