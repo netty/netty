@@ -74,7 +74,6 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
     private int windowBits;
     private int memLevel;
     private final Http2Connection.PropertyKey propertyKey;
-    private final Http2Connection.PropertyKey stateKey;
 
     private final boolean supportsCompressionOptions;
 
@@ -118,11 +117,10 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         this.memLevel = ObjectUtil.checkInRange(memLevel, 1, 9, "memLevel");
 
         propertyKey = connection().newKey();
-        stateKey = connection().newKey();
         connection().addListener(new Http2ConnectionAdapter() {
             @Override
             public void onStreamRemoved(Http2Stream stream) {
-                final EmbeddedChannel compressor = stream.getProperty(propertyKey);
+                final StreamCompressor compressor = stream.getProperty(propertyKey);
                 if (compressor != null) {
                     cleanup(stream, compressor);
                 }
@@ -168,11 +166,10 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         supportsCompressionOptions = true;
 
         propertyKey = connection().newKey();
-        stateKey = connection().newKey();
         connection().addListener(new Http2ConnectionAdapter() {
             @Override
             public void onStreamRemoved(Http2Stream stream) {
-                final EmbeddedChannel compressor = stream.getProperty(propertyKey);
+                final StreamCompressor compressor = stream.getProperty(propertyKey);
                 if (compressor != null) {
                     cleanup(stream, compressor);
                 }
@@ -184,16 +181,15 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
     public ChannelFuture writeData(final ChannelHandlerContext ctx, final int streamId, ByteBuf data, int padding,
             final boolean endOfStream, ChannelPromise promise) {
         final Http2Stream stream = connection().stream(streamId);
-        final EmbeddedChannel channel = stream == null ? null : (EmbeddedChannel) stream.getProperty(propertyKey);
-        if (channel == null) {
+        final StreamCompressor compressor = stream == null ? null : (StreamCompressor) stream.getProperty(propertyKey);
+        if (compressor == null) {
             // The compressor may be null if no compatible encoding type was found in this stream's headers
             return super.writeData(ctx, streamId, data, padding, endOfStream, promise);
         }
+        final EmbeddedChannel channel = compressor.channel;
 
         try {
-            if (data.isReadable() && stream.getProperty(stateKey) == null) {
-                stream.setProperty(stateKey, CompressorState.DATA_WRITTEN);
-            }
+            compressor.dataWritten |= data.isReadable();
             // The channel will release the buffer after being written
             channel.writeOutbound(data);
             ByteBuf buf = nextReadableBuf(channel);
@@ -231,11 +227,11 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
             }
             combiner.finish(promise);
         } catch (Throwable cause) {
-            stream.setProperty(stateKey, CompressorState.FAILED);
+            compressor.failed = true;
             promise.tryFailure(cause);
         } finally {
             if (endOfStream) {
-                cleanup(stream, channel);
+                cleanup(stream, compressor);
             }
         }
         return promise;
@@ -482,7 +478,7 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         if (compressor != null) {
             Http2Stream stream = connection().stream(streamId);
             if (stream != null) {
-                stream.setProperty(propertyKey, compressor);
+                stream.setProperty(propertyKey, new StreamCompressor(compressor));
                 return true;
             }
         }
@@ -500,23 +496,20 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
      */
     private PromiseCombiner finishCompressor(ChannelHandlerContext ctx, int streamId) throws Http2Exception {
         Http2Stream stream = connection().stream(streamId);
-        EmbeddedChannel compressor = stream == null ? null : (EmbeddedChannel) stream.getProperty(propertyKey);
+        StreamCompressor compressor = stream == null ? null : (StreamCompressor) stream.getProperty(propertyKey);
         if (compressor == null) {
             return null;
         }
         try {
-            CompressorState state = stream.getProperty(stateKey);
-            if (state == null) {
-                return null;
-            }
-            if (state == CompressorState.FAILED) {
+            if (compressor.failed) {
                 throw streamError(streamId, INTERNAL_ERROR, "Compression failed for stream %d", streamId);
             }
-            if (!compressor.finish()) {
+            EmbeddedChannel channel = compressor.channel;
+            if (!compressor.dataWritten || !channel.finish()) {
                 return null;
             }
             PromiseCombiner combiner = null;
-            for (ByteBuf buf = nextReadableBuf(compressor); buf != null; buf = nextReadableBuf(compressor)) {
+            for (ByteBuf buf = nextReadableBuf(channel); buf != null; buf = nextReadableBuf(channel)) {
                 if (combiner == null) {
                     combiner = new PromiseCombiner(ctx.executor());
                 }
@@ -539,8 +532,8 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
      * @param stream The stream for which {@code compressor} is the compressor for
      * @param compressor The compressor for {@code stream}
      */
-    void cleanup(Http2Stream stream, EmbeddedChannel compressor) {
-        compressor.finishAndReleaseAll();
+    private void cleanup(Http2Stream stream, StreamCompressor compressor) {
+        compressor.channel.finishAndReleaseAll();
         stream.removeProperty(propertyKey);
     }
 
@@ -565,10 +558,15 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
     }
 
     /**
-     * What happened to the data of a stream that has a compressor. There is no state before any data was compressed.
+     * The compressor of a stream, and what happened to the data written to it.
      */
-    private enum CompressorState {
-        DATA_WRITTEN,
-        FAILED
+    private static final class StreamCompressor {
+        final EmbeddedChannel channel;
+        boolean dataWritten;
+        boolean failed;
+
+        StreamCompressor(EmbeddedChannel channel) {
+            this.channel = channel;
+        }
     }
 }
