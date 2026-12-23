@@ -66,6 +66,10 @@
 #
 # -Wno-unknown-warning-option is always added, as zig cc is clang, and our builds pass some warning options only gcc
 # knows. The MACOSX_DEPLOYMENT_TARGET environment variable is respected as the default macOS deployment target.
+#
+# -g0 is always added before the flags of the build: unlike gcc, zig cc emits debug info unless told otherwise, which
+# made the libraries about 4 times larger (most of them is DWARF). zig adds its own -g flags before the ones it is
+# given, so a -g of the build still wins.
 set -euo pipefail
 
 ZIG="${ZIG:-zig}"
@@ -282,8 +286,6 @@ if [ -n "$macos_version" ]; then
     fi
 fi
 
-# Our builds pass some warning options that only gcc knows (zig cc is clang), which would fail builds that use
-# -Werror.
 # Links aarch64 Linux shared libraries with the workaround for erratum 843419 of the Cortex-A53, which GNU toolchains
 # (and rustc) usually enable by default for this target: on affected cores, an adrp at the end of a 4KB page followed
 # by certain loads/stores can load from the wrong address. zig ignores -mfix-cortex-a53-843419 and doesn't accept
@@ -294,8 +296,7 @@ link_with_cortex_a53_843419_fix() {
     for ((i = 0; i < ${#args[@]}; i++)); do
         if [ "${args[$i]}" = "-o" ]; then output="${args[$((i + 1))]:-}"; fi
     done
-    if ! verbose="$(ZIG_VERBOSE_LINK=1 "$ZIG" "${zig_cmd[@]}" -target "$target" -Wno-unknown-warning-option \
-            "${args[@]}" 2>&1)"; then
+    if ! verbose="$(ZIG_VERBOSE_LINK=1 "$ZIG" "${zig_cmd[@]}" "${zig_flags[@]}" "${args[@]}" 2>&1)"; then
         echo "$verbose" >&2
         return 1
     fi
@@ -310,6 +311,10 @@ link_with_cortex_a53_843419_fix() {
     "$ZIG" $lld_cmd --fix-cortex-a53-843419
 }
 
+# Our builds pass some warning options that only gcc knows (zig cc is clang), which would fail builds that use
+# -Werror. No debug info unless the build asks for it, like gcc, see above.
+zig_flags=(-target "$target" -Wno-unknown-warning-option -g0)
+
 shared=false
 compile_only=false
 for arg in ${args[@]+"${args[@]}"}; do
@@ -323,5 +328,5 @@ done
 if [[ "$target" == aarch64-linux-gnu* ]] && [ "$shared" = true ] && [ "$compile_only" = false ]; then
     link_with_cortex_a53_843419_fix
 else
-    "$ZIG" "${zig_cmd[@]}" -target "$target" -Wno-unknown-warning-option ${args[@]+"${args[@]}"}
+    "$ZIG" "${zig_cmd[@]}" "${zig_flags[@]}" ${args[@]+"${args[@]}"}
 fi
