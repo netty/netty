@@ -112,6 +112,12 @@
             <skipRemoteStaging>true</skipRemoteStaging>
           </configuration>
         </plugin>
+        <!-- The BOM doesn't inherit from the root pom.xml, so keep the version in sync with it -->
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-gpg-plugin</artifactId>
+          <version>3.2.8</version>
+        </plugin>
       </plugins>
     </pluginManagement>
   </build>
