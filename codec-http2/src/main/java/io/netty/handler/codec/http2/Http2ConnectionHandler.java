@@ -770,7 +770,16 @@ public class Http2ConnectionHandler extends ByteToMessageDecoder implements Http
     protected void onStreamError(ChannelHandlerContext ctx, boolean outbound,
                                  @SuppressWarnings("unused") Throwable cause, StreamException http2Ex) {
         final int streamId = http2Ex.streamId();
-        Http2Stream stream = connection().stream(streamId);
+        Http2Connection connection = connection();
+        Http2Stream stream = connection.stream(streamId);
+
+        if (!outbound && stream == null && http2Ex.error() != Http2Error.REFUSED_STREAM &&
+                connection instanceof DefaultHttp2Connection &&
+                ((DefaultHttp2Connection) connection).remoteStreamAtOrBeforeLastRefused(streamId)) {
+            // the decoder has already handled connection state for in-flight frames (RFC 9113, section 5.4.2)
+            // section 5.1 also allows discarding frames on older closed streams
+            return;
+        }
 
         //if this is caused by reading headers that are too large, send a header with status 431
         if (http2Ex instanceof Http2Exception.HeaderListSizeException &&

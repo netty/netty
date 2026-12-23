@@ -118,8 +118,8 @@ public interface Http2Connection {
         boolean isValidStreamId(int streamId);
 
         /**
-         * Indicates whether or not this endpoint may have created the given stream. This is {@code true} if
-         * {@link #isValidStreamId(int)} and {@code streamId} <= {@link #lastStreamCreated()}.
+         * Indicates whether the given stream ID belongs to this endpoint and has already been used or skipped.
+         * This includes remote stream IDs refused at the stream limit.
          */
         boolean mayHaveCreatedStream(int streamId);
 
