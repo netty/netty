@@ -21,7 +21,9 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.FixedRecvByteBufAllocator;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.socket.DatagramPacket;
 import io.netty.channel.socket.SocketProtocolFamily;
@@ -30,12 +32,17 @@ import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.channels.UnsupportedAddressTypeException;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static io.netty.util.NetUtil.LOCALHOST;
 import static io.netty.util.NetUtil.LOCALHOST4;
@@ -45,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class EpollDatagramChannelTest {
 
@@ -67,6 +75,50 @@ public class EpollDatagramChannelTest {
                 SocketProtocolFamily.INET));
         checkNotActiveNoLocalRemoteAddress(new EpollDatagramChannel(EpollSocketTestPermutation.EPOLL_GROUP.next(),
                 SocketProtocolFamily.INET6));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    @Timeout(20)
+    public void testReadInChannelReadWhenConnected(boolean scatteringRead) throws Exception {
+        assumeTrue(!scatteringRead || Native.IS_SUPPORTING_RECVMMSG);
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, EpollIoHandler.newFactory());
+        BlockingQueue<Byte> received = new LinkedBlockingQueue<>();
+        Channel channel = null;
+        try (DatagramSocket sender = new DatagramSocket(new InetSocketAddress(LOCALHOST4, 0))) {
+            Bootstrap bootstrap = new Bootstrap().group(group)
+                    .channelFactory(eventLoop -> new EpollDatagramChannel(eventLoop, SocketProtocolFamily.INET))
+                    .option(ChannelOption.AUTO_READ, false)
+                    .option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(1024))
+                    .handler(new ChannelInboundHandler() {
+                        @Override
+                        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                            ByteBuf content = ((DatagramPacket) msg).content();
+                            byte value = content.readByte();
+                            content.release();
+                            ctx.read();
+                            received.add(value);
+                        }
+                    });
+            if (scatteringRead) {
+                bootstrap.option(EpollChannelOption.MAX_DATAGRAM_PAYLOAD_SIZE, 256);
+            }
+            channel = bootstrap.connect(sender.getLocalSocketAddress(), new InetSocketAddress(LOCALHOST4, 0)).get();
+            // The first two are received at once if scattering reads are used.
+            sender.send(new java.net.DatagramPacket(new byte[] { 0 }, 1, channel.localAddress()));
+            sender.send(new java.net.DatagramPacket(new byte[] { 1 }, 1, channel.localAddress()));
+            // Only the first read is requested here, all others are requested in channelRead(...).
+            channel.read();
+            assertEquals((byte) 0, received.poll(5, TimeUnit.SECONDS));
+            assertEquals((byte) 1, received.poll(5, TimeUnit.SECONDS));
+            sender.send(new java.net.DatagramPacket(new byte[] { 2 }, 1, channel.localAddress()));
+            assertEquals((byte) 2, received.poll(5, TimeUnit.SECONDS));
+        } finally {
+            if (channel != null) {
+                channel.close().sync();
+            }
+            group.shutdownGracefully();
+        }
     }
 
     @Test
