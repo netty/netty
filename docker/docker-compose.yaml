@@ -74,6 +74,8 @@ services:
       - ..:/code
     command: /bin/bash -cl "./mvnw -B -ntp clean package org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DskipRemoteStaging=true -DaltStagingDirectory=/root/local-staging -DskipTests=true -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
 
+  # Only gets the GPG key, to sign the artifacts. skipUpload sends nothing to Maven Central, so no credentials are needed
+  # in ~/.m2/settings.xml, and nothing in here uses SSH.
   stage-release:
     <<: *common
     volumes:
