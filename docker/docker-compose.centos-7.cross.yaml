@@ -52,7 +52,6 @@ services:
   cross-compile-aarch64-stage-release:
     <<: *cross-compile-aarch64-common
     volumes:
-      - ~/.ssh:/root/.ssh
       - ~/.m2:/root/.m2
       - ~/local-staging:/root/local-staging
       - ..:/code
