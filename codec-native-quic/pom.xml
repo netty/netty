@@ -825,6 +825,17 @@
                         </not>
                       </condition>
                     </fail>
+                    <!-- quiche passes TransportParams to C code but does not declare it as repr(C), so rustc reorders its
+                         fields and the values we read via quiche.h are mixed up. Remove this once quicheCommitSha
+                         contains https://github.com/cloudflare/quiche/pull/2932. A repeated repr(C) is harmless. -->
+                    <replace file="${quicheSourceDir}/quiche/src/ffi.rs" token="pub struct TransportParams {" value="#[repr(C)] pub struct TransportParams {" />
+                    <fail message="Failed to add repr(C) to TransportParams in ${quicheSourceDir}/quiche/src/ffi.rs, the declaration in quiche probably changed.">
+                      <condition>
+                        <not>
+                          <resourcecontains resource="${quicheSourceDir}/quiche/src/ffi.rs" substring="#[repr(C)] pub struct TransportParams {" />
+                        </not>
+                      </condition>
+                    </fail>
                     <echo message="Building Quiche" />
                     <if>
                       <equals arg1="${platform}" arg2="android" />
