@@ -220,7 +220,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ macos-15-intel, macos-15 ]
+        include:
+          - os: macos-15-intel
+            java: '8'
+          - os: macos-15
+            java: '21'
     runs-on: ${{ matrix.os }}
     steps:
       # Pinned to v7.0.1
@@ -242,13 +246,14 @@ jobs:
           restore-keys: |
             cache-maven-macos-${{ matrix.os }}-
 
+      # Same JDK as the matching job in ci-pr.yml (JDK 21 on aarch64, JDK 8 on x86_64).
       # Pinned to v6.0.1
-      - name: Set up JDK 8
+      - name: Set up JDK ${{ matrix.java }}
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: 'zulu'
-          java-version: '8'
+          java-version: ${{ matrix.java }}
 
       - name: Install tools via brew
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
