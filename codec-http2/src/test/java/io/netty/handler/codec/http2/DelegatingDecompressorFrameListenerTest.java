@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
+import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,6 +38,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 public class DelegatingDecompressorFrameListenerTest {
 
     private static final int STREAM_ID = 3;
+    private static final int OTHER_STREAM_ID = STREAM_ID + 2;
+    // Content encoding of a decompressor that only emits data when it is closed.
+    private static final String DATA_ON_CLOSE = "data-on-close";
 
     private EmbeddedChannel channel;
     private ChannelHandlerContext ctx;
@@ -44,6 +48,8 @@ public class DelegatingDecompressorFrameListenerTest {
     private DelegatingDecompressorFrameListener listener;
     private final StringBuilder received = new StringBuilder();
     private int endOfStreamCount;
+    private Http2Headers receivedTrailers;
+    private Runnable onData;
     private Throwable removalFailure;
 
     @BeforeEach
@@ -73,11 +79,14 @@ public class DelegatingDecompressorFrameListenerTest {
         connection.local().flowController(new DefaultHttp2LocalFlowController(connection));
         // The flow controller requires the context to be set before bytes can be returned to it.
         connection.local().flowController().channelHandlerContext(ctx);
-        listener = new DelegatingDecompressorFrameListener(connection, new Http2FrameAdapter() {
+        Http2FrameListener delegate = new Http2FrameAdapter() {
             @Override
             public int onDataRead(ChannelHandlerContext ctx, int streamId, ByteBuf data, int padding,
                                   boolean endOfStream) {
                 received.append(data.toString(CharsetUtil.US_ASCII));
+                if (onData != null) {
+                    onData.run();
+                }
                 if (endOfStream) {
                     endOfStreamCount++;
                 }
@@ -90,6 +99,7 @@ public class DelegatingDecompressorFrameListenerTest {
                                       boolean endStream) {
                 if (endStream) {
                     endOfStreamCount++;
+                    receivedTrailers = headers;
                 }
             }
 
@@ -99,7 +109,23 @@ public class DelegatingDecompressorFrameListenerTest {
                                       boolean endStream) {
                 onHeadersRead(ctx, streamId, headers, padding, endStream);
             }
-        });
+        };
+        listener = new DelegatingDecompressorFrameListener(connection, delegate) {
+            @Override
+            protected EmbeddedChannel newContentDecompressor(ChannelHandlerContext ctx, CharSequence contentEncoding)
+                    throws Http2Exception {
+                if (DATA_ON_CLOSE.contentEquals(contentEncoding)) {
+                    return new EmbeddedChannel(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelInactive(ChannelHandlerContext ctx) {
+                            ctx.fireChannelRead(Unpooled.copiedBuffer("late", CharsetUtil.US_ASCII));
+                            ctx.fireChannelInactive();
+                        }
+                    });
+                }
+                return super.newContentDecompressor(ctx, contentEncoding);
+            }
+        };
         connection.remote().createStream(STREAM_ID, false);
         Http2Headers headers = new DefaultHttp2Headers().set("content-encoding", "gzip");
         listener.onHeadersRead(ctx, STREAM_ID, headers, 0, false);
@@ -156,6 +182,7 @@ public class DelegatingDecompressorFrameListenerTest {
 
         assertThat(received.toString()).isEqualTo("hello, world");
         assertThat(endOfStreamCount).isEqualTo(1);
+        assertThat(receivedTrailers.get("x-checksum")).hasToString("1");
     }
 
     @ParameterizedTest
@@ -180,13 +207,117 @@ public class DelegatingDecompressorFrameListenerTest {
         assertThat(endOfStreamCount).isEqualTo(1);
     }
 
+    @Test
+    public void completeDeflateStreamEndedByTrailersIsReportedAsEndOfStream() throws Exception {
+        openStream(OTHER_STREAM_ID, "deflate");
+        listener.onDataRead(ctx, OTHER_STREAM_ID, Unpooled.wrappedBuffer(zlib("hello, world")), 0, false);
+        readTrailers(OTHER_STREAM_ID, false);
+
+        assertThat(received.toString()).isEqualTo("hello, world");
+        assertThat(endOfStreamCount).isEqualTo(1);
+        assertThat(receivedTrailers.get("x-checksum")).hasToString("1");
+    }
+
+    @Test
+    public void truncatedDeflateStreamEndedByTrailersIsNotReportedAsEndOfStream() throws Exception {
+        byte[] zlib = zlib("hello, world");
+        // drop the ADLER32 checksum
+        byte[] truncated = Arrays.copyOf(zlib, zlib.length - 4);
+
+        openStream(OTHER_STREAM_ID, "deflate");
+        listener.onDataRead(ctx, OTHER_STREAM_ID, Unpooled.wrappedBuffer(truncated), 0, false);
+        assertThatThrownBy(() -> readTrailers(OTHER_STREAM_ID, false))
+                .isInstanceOf(Http2Exception.StreamException.class);
+
+        assertThat(received.toString()).isEqualTo("hello, world");
+        assertThat(endOfStreamCount).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void trailersAfterChecksumErrorAreNotReportedAsEndOfStream(final boolean priority) throws Exception {
+        final byte[] corrupt = gzip("hello, world");
+        // first byte of the CRC32
+        corrupt[corrupt.length - 8] ^= 1;
+
+        assertThatThrownBy(() -> listener.onDataRead(ctx, STREAM_ID, Unpooled.wrappedBuffer(corrupt), 0, false))
+                .isInstanceOf(Http2Exception.StreamException.class);
+        assertThatThrownBy(() -> readTrailers(priority)).isInstanceOf(Http2Exception.StreamException.class);
+
+        assertThat(endOfStreamCount).isZero();
+    }
+
+    @Test
+    public void inputLeftAfterDecodingErrorIsNotDecodedWhenTrailersAreRead() throws Exception {
+        byte[] gz = gzip("hello, world");
+        final byte[] invalid = new byte[gz.length + 2];
+        System.arraycopy(gz, 0, invalid, 2, gz.length);
+
+        assertThatThrownBy(() -> listener.onDataRead(ctx, STREAM_ID, Unpooled.wrappedBuffer(invalid), 0, false))
+                .isInstanceOf(Http2Exception.StreamException.class);
+        assertThatThrownBy(() -> readTrailers(false)).isInstanceOf(Http2Exception.StreamException.class);
+
+        assertThat(received.toString()).isEmpty();
+        assertThat(endOfStreamCount).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void trailersAreDroppedWhenStreamIsClosedWhileFinishing(boolean priority) throws Exception {
+        openStream(OTHER_STREAM_ID, DATA_ON_CLOSE);
+        onData = () -> connection.stream(OTHER_STREAM_ID).close();
+        readTrailers(OTHER_STREAM_ID, priority);
+
+        assertThat(received.toString()).isEqualTo("late");
+        assertThat(connection.stream(OTHER_STREAM_ID)).isNull();
+        assertThat(endOfStreamCount).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void trailersAreDroppedWhenStreamIsResetWhileFinishing(boolean priority) throws Exception {
+        openStream(OTHER_STREAM_ID, DATA_ON_CLOSE);
+        onData = () -> connection.stream(OTHER_STREAM_ID).resetSent();
+        readTrailers(OTHER_STREAM_ID, priority);
+
+        assertThat(received.toString()).isEqualTo("late");
+        assertThat(endOfStreamCount).isZero();
+    }
+
+    @Test
+    public void dataDeliveredWhileFinishingIsFollowedByTrailers() throws Exception {
+        openStream(OTHER_STREAM_ID, DATA_ON_CLOSE);
+        readTrailers(OTHER_STREAM_ID, false);
+
+        assertThat(received.toString()).isEqualTo("late");
+        assertThat(endOfStreamCount).isEqualTo(1);
+    }
+
+    private void openStream(int streamId, String contentEncoding) throws Http2Exception {
+        connection.remote().createStream(streamId, false);
+        listener.onHeadersRead(ctx, streamId, new DefaultHttp2Headers().set("content-encoding", contentEncoding), 0,
+                false);
+    }
+
     private void readTrailers(boolean priority) throws Http2Exception {
+        readTrailers(STREAM_ID, priority);
+    }
+
+    private void readTrailers(int streamId, boolean priority) throws Http2Exception {
         Http2Headers trailers = new DefaultHttp2Headers().set("x-checksum", "1");
         if (priority) {
-            listener.onHeadersRead(ctx, STREAM_ID, trailers, 0, Http2CodecUtil.DEFAULT_PRIORITY_WEIGHT, false, 0, true);
+            listener.onHeadersRead(ctx, streamId, trailers, 0, Http2CodecUtil.DEFAULT_PRIORITY_WEIGHT, false, 0, true);
         } else {
-            listener.onHeadersRead(ctx, STREAM_ID, trailers, 0, true);
+            listener.onHeadersRead(ctx, streamId, trailers, 0, true);
         }
+    }
+
+    private static byte[] zlib(String text) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DeflaterOutputStream out = new DeflaterOutputStream(bytes);
+        out.write(text.getBytes(CharsetUtil.US_ASCII));
+        out.close();
+        return bytes.toByteArray();
     }
 
     private static byte[] gzip(String text) throws Exception {

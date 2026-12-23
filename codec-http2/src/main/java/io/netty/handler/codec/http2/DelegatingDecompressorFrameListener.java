@@ -152,8 +152,8 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
     public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers, int padding,
                     boolean endStream) throws Http2Exception {
         initDecompressor(ctx, streamId, headers, endStream);
-        if (endStream) {
-            finishDecompressor(ctx, streamId);
+        if (endStream && !finishDecompressor(ctx, streamId)) {
+            return;
         }
         listener.onHeadersRead(ctx, streamId, headers, padding, endStream);
     }
@@ -162,8 +162,8 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
     public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers, int streamDependency,
                     short weight, boolean exclusive, int padding, boolean endStream) throws Http2Exception {
         initDecompressor(ctx, streamId, headers, endStream);
-        if (endStream) {
-            finishDecompressor(ctx, streamId);
+        if (endStream && !finishDecompressor(ctx, streamId)) {
+            return;
         }
         listener.onHeadersRead(ctx, streamId, headers, streamDependency, weight, exclusive, padding, endStream);
     }
@@ -296,15 +296,20 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
     /**
      * Finish the decompressor of a stream that is ended by trailers instead of a {@code DATA} frame.
      *
-     * @throws Http2Exception If the compressed data is truncated. The trailers must not be reported in that case, as
-     * they would make the data look complete.
+     * @return {@code false} if the listener closed or reset the stream while the remaining data was delivered to it.
+     * The trailers must not be reported in that case.
+     * @throws Http2Exception If decompression failed, now or for earlier data of the stream, or if the decompressor
+     * detects that the data is truncated. Of the built-in decompressors, only the JDK based one for GZIP and ZLIB
+     * detects truncation. The trailers must not be reported in that case, as they would make the data look complete.
      */
-    private void finishDecompressor(ChannelHandlerContext ctx, int streamId) throws Http2Exception {
+    private boolean finishDecompressor(ChannelHandlerContext ctx, int streamId) throws Http2Exception {
         Http2Stream stream = connection.stream(streamId);
         Http2Decompressor decompressor = decompressor(stream);
-        if (decompressor != null) {
-            decompressor.finish(ctx, stream);
+        if (decompressor == null) {
+            return true;
         }
+        decompressor.finish(ctx, stream);
+        return connection.stream(streamId) == stream && !stream.isResetSent();
     }
 
     Http2Decompressor decompressor(Http2Stream stream) {
@@ -403,6 +408,8 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
         // after finish() returned successfully: if the compressed input was truncated, finish() throws after the
         // channel became inactive, and the stream must not be reported as complete.
         private boolean endOfStreamPending;
+        // Set once decompression failed. Trailers must not make the data look complete after that.
+        private boolean failed;
 
         Http2Decompressor(EmbeddedChannel decompressor,  Http2Connection connection, Http2FrameListener listener) {
             this.decompressor = decompressor;
@@ -497,6 +504,7 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
                 // flow control.
                 return 0;
             } catch (Throwable t) {
+                failed = true;
                 // Http2Exception might be thrown by writeInbound(...) or finish().
                 if (t instanceof Http2Exception) {
                     throw (Http2Exception) t;
@@ -511,6 +519,10 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
          * this is up to the caller.
          */
         void finish(ChannelHandlerContext ctx, Http2Stream stream) throws Http2Exception {
+            if (failed) {
+                throw streamError(stream.id(), INTERNAL_ERROR,
+                        "Data of streamId %d ended after a decompressor error", stream.id());
+            }
             if (!decompressor.isOpen()) {
                 return;
             }
@@ -520,6 +532,7 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
             try {
                 decompressor.finish();
             } catch (Throwable t) {
+                failed = true;
                 if (t instanceof Http2Exception) {
                     throw (Http2Exception) t;
                 }
