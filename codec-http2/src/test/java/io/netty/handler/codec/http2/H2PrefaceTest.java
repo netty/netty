@@ -126,7 +126,7 @@ class H2PrefaceTest {
         } finally {
             channel.close().sync();
             backend.close().sync();
-            eventLoopGroup.shutdownGracefully().sync();
+            eventLoopGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
