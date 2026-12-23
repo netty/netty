@@ -103,6 +103,15 @@ services:
     <<: *common
     command: /bin/bash -cl "./mvnw -B -ntp -Pboringssl,leak clean install -Dio.netty.testsuite.badHost=netty.io -Dxml.skip=true -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
 
+  # Same as "build-leak-boringssl-static" but only runs the tests of the modules given by the NETTY_AFFECTED_MODULES
+  # environment variable, see "build-affected-only".
+  build-leak-boringssl-static-affected-only:
+    <<: *common
+    environment:
+      - MAVEN_OPTS
+      - NETTY_AFFECTED_MODULES
+    command: /bin/bash -cl "./.github/scripts/mvn_affected.sh -B -ntp -Pboringssl,leak clean install -Dio.netty.testsuite.badHost=netty.io -Dxml.skip=true -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
+
   build-leak-pooled:
     <<: *common
     command: /bin/bash -cl "./mvnw -B -ntp -Pboringssl,leak clean install -Dio.netty.testsuite.badHost=netty.io -Dxml.skip=true -Dio.netty.allocator.type=pooled -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"

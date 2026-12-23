@@ -50,8 +50,16 @@ if ($affected -eq 'NONE') {
 $argsWithoutClean = @($mavenArgs | Where-Object { $_ -ne 'clean' })
 
 Write-Host "Building affected modules: $affected"
-Write-Host "Pass 1/2: build (and install) $affected and their dependencies without tests"
-$pass1Args = $mavenArgs + @('-pl', $affected, '-am', '-DskipTests=true')
+if ($affected.StartsWith('!')) {
+    # Maven expects every excluded module to be prefixed: !a,b -> !a,!b
+    $affected = $affected.Replace(',', ',!')
+    # The excluded modules are still needed as dependencies, so build them as well.
+    Write-Host 'Pass 1/2: build (and install) all modules without tests'
+    $pass1Args = $mavenArgs + @('-DskipTests=true')
+} else {
+    Write-Host "Pass 1/2: build (and install) $affected and their dependencies without tests"
+    $pass1Args = $mavenArgs + @('-pl', $affected, '-am', '-DskipTests=true')
+}
 Invoke-Maven @pass1Args
 Write-Host "Pass 2/2: run the tests of $affected"
 $pass2Args = $argsWithoutClean + @('-pl', $affected)

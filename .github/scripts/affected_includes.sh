@@ -29,5 +29,6 @@ fi
 case "${NETTY_AFFECTED_MODULES:-ALL}" in
     ALL) exit 0 ;;
     NONE) exit 1 ;;
+    !*) case ",${NETTY_AFFECTED_MODULES#!}," in *",$1,"*) exit 1 ;; *) exit 0 ;; esac ;;
     *) case ",$NETTY_AFFECTED_MODULES," in *",$1,"*) exit 0 ;; *) exit 1 ;; esac ;;
 esac

@@ -22,9 +22,11 @@
 #   NONE                  nothing to do
 #   a,b,c                 build a, b and c and the modules they depend on (-am) without running tests, then run
 #                         the full lifecycle (including the tests) for a, b and c only.
+#   !a,b                  build everything without running tests, then run the full lifecycle (including the tests)
+#                         for all modules except a and b.
 #
-# Modules that depend on the affected modules are intentionally not built. The one full build that is done
-# per PR covers them.
+# Modules that depend on the affected modules are intentionally not built. The leak detection legs of the PR build,
+# which together always test all modules, cover them.
 #
 # Usage: mvn_affected.sh <maven arguments>
 #
@@ -53,7 +55,18 @@ for arg in "$@"; do
 done
 
 echo "Building affected modules: $AFFECTED"
-echo "Pass 1/2: build (and install) $AFFECTED and their dependencies without tests"
-"$MVN" "$@" -pl "$AFFECTED" -am -DskipTests=true
+case "$AFFECTED" in
+    !*)
+        # Maven expects every excluded module to be prefixed: !a,b -> !a,!b
+        AFFECTED=${AFFECTED//,/,!}
+        # The excluded modules are still needed as dependencies, so build them as well.
+        echo "Pass 1/2: build (and install) all modules without tests"
+        "$MVN" "$@" -DskipTests=true
+        ;;
+    *)
+        echo "Pass 1/2: build (and install) $AFFECTED and their dependencies without tests"
+        "$MVN" "$@" -pl "$AFFECTED" -am -DskipTests=true
+        ;;
+esac
 echo "Pass 2/2: run the tests of $AFFECTED"
 "$MVN" "${ARGS_WITHOUT_CLEAN[@]}" -pl "$AFFECTED"

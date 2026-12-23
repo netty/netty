@@ -39,6 +39,9 @@ services:
   build-leak-boringssl-static:
     image: netty:centos-7-1.11
 
+  build-leak-boringssl-static-affected-only:
+    image: netty:centos-7-1.11
+
   build-leak-pooled:
     image: netty:centos-7-1.11
 

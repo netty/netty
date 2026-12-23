@@ -352,11 +352,17 @@ jobs:
           - setup: linux-x86_64-java26
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.26.yaml build"
             docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.26.yaml run build-affected-only"
-          # The one leg that always builds and tests everything (with leak detection), so leaks in modules
+          # The two legs that together always test everything (with leak detection), so leaks in modules
           # depending on a changed one are still found. All the other legs only build the affected modules.
-          - setup: linux-x86_64-java11-boringssl
+          # The second leg tests LEAK_PART2_MODULES (see below), the first one all other modules.
+          - setup: linux-x86_64-java11-boringssl-part1
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
-            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-leak-boringssl-static"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-leak-boringssl-static-affected-only"
+            leak-part: 1
+          - setup: linux-x86_64-java11-boringssl-part2
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-leak-boringssl-static-affected-only"
+            leak-part: 2
           - setup: linux-x86_64-java11-pooled
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
             docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-leak-pooled-affected-only"
@@ -378,6 +384,8 @@ jobs:
       # Route `docker compose build` through `docker buildx bake` so the cache_from/cache_to
       # entries in docker/docker-compose.centos-7.*.yaml are actually honored.
       COMPOSE_BAKE: "true"
+      # The modules with the slowest tests, which are split off into the second leak detection leg.
+      LEAK_PART2_MODULES: handler,transport-native-io_uring,codec-compression
     defaults:
       run:
         working-directory: netty
@@ -463,9 +471,12 @@ jobs:
 
       - name: Build project with leak detection
         env:
-          # ALL, NONE or the comma separated list of modules, only used by the build-affected-only service
-          # (see .github/scripts/mvn_affected.sh), all other services always build everything.
-          NETTY_AFFECTED_MODULES: ${{ needs.detect-affected.outputs.modules }}
+          # The modules to build, used by all the *-affected-only services (see .github/scripts/mvn_affected.sh).
+          # The two leak detection legs don't depend on what was changed.
+          NETTY_AFFECTED_MODULES: >-
+            ${{ matrix.leak-part == 1 && format('!{0}', env.LEAK_PART2_MODULES)
+            || matrix.leak-part == 2 && env.LEAK_PART2_MODULES
+            || needs.detect-affected.outputs.modules }}
         run: docker compose ${{ matrix.docker-compose-run }} | tee build-leak.output
 
       - name: Checking for test failures
@@ -496,6 +507,23 @@ jobs:
             netty/**/target/autobahntestsuite-reports/
             netty/**/hs_err*.log
             netty/**/core.*
+
+  # The required status check for the two linux-x86_64-java11-boringssl legs of build-pr, so the legs can be changed
+  # without touching the branch protection. It can only depend on build-pr as a whole, not on single legs.
+  build-pr-leak-result:
+    name: linux-x86_64-java11-boringssl build
+    runs-on: ubuntu-24.04
+    needs: build-pr
+    # Must always run, as a skipped job counts as passed for a required status check.
+    if: ${{ always() }}
+    permissions: {}
+    steps:
+      - name: Check that all legs passed
+        env:
+          RESULT: ${{ needs.build-pr.result }}
+        run: |
+          echo "build-pr: $RESULT"
+          test "$RESULT" = "success"
 
   build-pr-macos:
     strategy:
