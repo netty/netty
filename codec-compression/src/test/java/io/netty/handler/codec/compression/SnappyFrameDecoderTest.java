@@ -24,7 +24,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -177,6 +179,55 @@ public class SnappyFrameDecoderTest {
 
         expected.release();
         actual.release();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void consecutiveCompressedChunksPreserveInputBoundsAndMarks(boolean validateChecksums) {
+        EmbeddedChannel decoder = new EmbeddedChannel(new SnappyFrameDecoder(validateChecksums));
+        ByteBuf in = Unpooled.buffer();
+        ByteBuf expected = Unpooled.buffer();
+        try {
+            in.writeByte(0xff).writeMediumLE(6).writeBytes(new byte[] { 's', 'N', 'a', 'P', 'p', 'Y' });
+            for (int value = 1; value <= 2; value++) {
+                expected.clear();
+                for (int i = 0; i < 33; i++) {
+                    expected.writeByte(value);
+                }
+                expected.writeByte(42);
+                // One literal, four copies of eight bytes each, then a trailing literal.
+                in.writeByte(0).writeMediumLE(4 + 17).writeIntLE(Snappy.calculateChecksum(expected));
+                in.writeByte(34).writeByte(0).writeByte(value);
+                for (int i = 0; i < 4; i++) {
+                    in.writeByte(2 | 7 << 2).writeShortLE(1);
+                }
+                in.writeByte(0).writeByte(42);
+            }
+            int end = in.writerIndex();
+            in.markReaderIndex().markWriterIndex();
+            assertThat(decoder.writeInbound(in.retain())).isTrue();
+            assertThat(in.readerIndex()).isEqualTo(end);
+            assertThat(in.writerIndex()).isEqualTo(end);
+            assertThat(in.resetReaderIndex().readerIndex()).isZero();
+            assertThat(in.resetWriterIndex().writerIndex()).isEqualTo(end);
+            for (int value = 1; value <= 2; value++) {
+                ByteBuf decoded = decoder.readInbound();
+                try {
+                    assertThat(decoded.readableBytes()).isEqualTo(34);
+                    for (int i = 0; i < 33; i++) {
+                        assertThat(decoded.readUnsignedByte()).isEqualTo((short) value);
+                    }
+                    assertThat(decoded.readByte()).isEqualTo((byte) 42);
+                } finally {
+                    decoded.release();
+                }
+            }
+            assertThat(decoder.inboundMessages()).isEmpty();
+        } finally {
+            decoder.finishAndReleaseAll();
+            expected.release();
+            in.release();
+        }
     }
 
     @Test
