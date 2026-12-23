@@ -175,7 +175,13 @@ jobs:
       # The artifacts that we publish are always built in a fresh image, only CI builds use the build cache.
       - name: Build docker image
         working-directory: ./prepare-release-workspace/
-        run: docker compose ${{ matrix.docker-compose-build }} --no-cache
+        shell: bash
+        # --no-cache alone still takes the base image from the cache, so the cache config is removed as well.
+        run: |
+          args="${{ matrix.docker-compose-build }}"
+          docker compose ${args%% build*} config --format json |
+            jq 'del(.services[].build.cache_from, .services[].build.cache_to)' > "$RUNNER_TEMP/docker-compose.json"
+          docker compose -f "$RUNNER_TEMP/docker-compose.json" build --no-cache ${args#* build}
 
       - name: Stage release to local staging directory
         working-directory: ./prepare-release-workspace/
