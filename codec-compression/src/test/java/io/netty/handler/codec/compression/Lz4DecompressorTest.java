@@ -21,12 +21,19 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+import java.util.zip.Adler32;
+import java.util.zip.Checksum;
+
 import static io.netty.handler.codec.compression.Decompressor.Status.NEED_INPUT;
 import static io.netty.handler.codec.compression.Decompressor.Status.NEED_OUTPUT;
 import static io.netty.handler.codec.compression.Lz4Constants.BLOCK_TYPE_COMPRESSED;
 import static io.netty.handler.codec.compression.Lz4Constants.MAGIC_NUMBER;
 import static io.netty.handler.codec.compression.Lz4Constants.MAX_BLOCK_SIZE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class Lz4DecompressorTest extends AbstractDecompressorTest {
@@ -173,5 +180,52 @@ public class Lz4DecompressorTest extends AbstractDecompressorTest {
         input.writeIntLE(decompressedLength);
         input.writeIntLE(0);
         return input;
+    }
+
+    @Test
+    public void defaultChecksumIsNotSharedBetweenDecompressors() throws Exception {
+        Decompressor.AbstractDecompressorBuilder builder = Lz4FrameDecompressor.builder().defaultChecksum();
+        try (Decompressor first = builder.build(ByteBufAllocator.DEFAULT);
+             Decompressor second = builder.build(ByteBufAllocator.DEFAULT)) {
+            // decompressors on different event loops must not share the checksum state
+            assertNotSame(checksumOf(first), checksumOf(second));
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Test
+    public void deprecatedChecksumInstanceIsUsed() throws Exception {
+        Checksum checksum = new Adler32();
+        try (Decompressor decompressor = Lz4FrameDecompressor.builder().checksum(checksum)
+                .build(ByteBufAllocator.DEFAULT)) {
+            assertSame(checksum, checksumOf(decompressor));
+        }
+        try (Decompressor decompressor = Lz4FrameDecompressor.builder().checksum((Checksum) null)
+                .build(ByteBufAllocator.DEFAULT)) {
+            assertNull(field(field(decompressor, "delegate"), "checksum"));
+        }
+    }
+
+    /**
+     * The {@link Checksum} a decompressor uses, unwrapped from its {@code ByteBufChecksum} wrapper.
+     */
+    private static Object checksumOf(Decompressor decompressor) throws Exception {
+        Object inner = field(decompressor, "delegate");
+        Object checksum = field(inner, "checksum");
+        for (Class<?> c = checksum.getClass(); c != ByteBufChecksum.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (f.getName().equals("checksum")) {
+                    f.setAccessible(true);
+                    return f.get(checksum);
+                }
+            }
+        }
+        return checksum;
+    }
+
+    private static Object field(Object o, String name) throws Exception {
+        Field field = o.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(o);
     }
 }
