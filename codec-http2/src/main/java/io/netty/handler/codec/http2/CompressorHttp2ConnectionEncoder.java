@@ -39,6 +39,8 @@ import io.netty.handler.codec.compression.ZstdEncoder;
 import io.netty.handler.codec.compression.ZstdOptions;
 import io.netty.handler.codec.compression.SnappyFrameEncoder;
 import io.netty.handler.codec.compression.SnappyOptions;
+import io.netty.handler.codec.http.HttpStatusClass;
+import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.PromiseCombiner;
 import io.netty.util.internal.ObjectUtil;
 
@@ -55,6 +57,8 @@ import static io.netty.handler.codec.http.HttpHeaderValues.X_DEFLATE;
 import static io.netty.handler.codec.http.HttpHeaderValues.X_GZIP;
 import static io.netty.handler.codec.http.HttpHeaderValues.ZSTD;
 import static io.netty.handler.codec.http.HttpHeaderValues.SNAPPY;
+import static io.netty.handler.codec.http2.Http2Error.INTERNAL_ERROR;
+import static io.netty.handler.codec.http2.Http2Exception.streamError;
 
 /**
  * A decorating HTTP2 encoder that will compress data frames according to the {@code content-encoding} header for each
@@ -70,6 +74,7 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
     private int windowBits;
     private int memLevel;
     private final Http2Connection.PropertyKey propertyKey;
+    private final Http2Connection.PropertyKey stateKey;
 
     private final boolean supportsCompressionOptions;
 
@@ -113,6 +118,7 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         this.memLevel = ObjectUtil.checkInRange(memLevel, 1, 9, "memLevel");
 
         propertyKey = connection().newKey();
+        stateKey = connection().newKey();
         connection().addListener(new Http2ConnectionAdapter() {
             @Override
             public void onStreamRemoved(Http2Stream stream) {
@@ -162,6 +168,7 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         supportsCompressionOptions = true;
 
         propertyKey = connection().newKey();
+        stateKey = connection().newKey();
         connection().addListener(new Http2ConnectionAdapter() {
             @Override
             public void onStreamRemoved(Http2Stream stream) {
@@ -184,6 +191,9 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         }
 
         try {
+            if (data.isReadable() && stream.getProperty(stateKey) == null) {
+                stream.setProperty(stateKey, CompressorState.DATA_WRITTEN);
+            }
             // The channel will release the buffer after being written
             channel.writeOutbound(data);
             ByteBuf buf = nextReadableBuf(channel);
@@ -221,6 +231,7 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
             }
             combiner.finish(promise);
         } catch (Throwable cause) {
+            stream.setProperty(stateKey, CompressorState.FAILED);
             promise.tryFailure(cause);
         } finally {
             if (endOfStream) {
@@ -237,18 +248,26 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         try {
             // Determine if compression is required and sanitize the headers.
             compressor = newCompressor(ctx, headers, endStream);
-            if (endStream) {
-                finishCompressor(ctx, streamId);
+            PromiseCombiner combiner = endStream ? finishCompressor(ctx, streamId) : null;
+            ChannelPromise headersPromise = promise;
+            if (combiner != null) {
+                promise = promise.unvoid();
+                headersPromise = ctx.newPromise();
+                combiner.add((Future<?>) headersPromise);
             }
 
             // Write the headers and create the stream object.
-            ChannelFuture future = super.writeHeaders(ctx, streamId, headers, padding, endStream, promise);
+            ChannelFuture future = super.writeHeaders(ctx, streamId, headers, padding, endStream, headersPromise);
 
             // After the stream object has been created, then attach the compressor as a property for data compression.
             if (bindCompressorToStream(compressor, streamId)) {
                 compressor = null;
             }
 
+            if (combiner != null) {
+                combiner.finish(promise);
+                return promise;
+            }
             return future;
         } catch (Throwable e) {
             promise.tryFailure(e);
@@ -263,24 +282,32 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
     @Override
     public ChannelFuture writeHeaders(final ChannelHandlerContext ctx, final int streamId, final Http2Headers headers,
             final int streamDependency, final short weight, final boolean exclusive, final int padding,
-            final boolean endOfStream, final ChannelPromise promise) {
+            final boolean endOfStream, ChannelPromise promise) {
         EmbeddedChannel compressor = null;
         try {
             // Determine if compression is required and sanitize the headers.
             compressor = newCompressor(ctx, headers, endOfStream);
-            if (endOfStream) {
-                finishCompressor(ctx, streamId);
+            PromiseCombiner combiner = endOfStream ? finishCompressor(ctx, streamId) : null;
+            ChannelPromise headersPromise = promise;
+            if (combiner != null) {
+                promise = promise.unvoid();
+                headersPromise = ctx.newPromise();
+                combiner.add((Future<?>) headersPromise);
             }
 
             // Write the headers and create the stream object.
             ChannelFuture future = super.writeHeaders(ctx, streamId, headers, streamDependency, weight, exclusive,
-                                                      padding, endOfStream, promise);
+                                                      padding, endOfStream, headersPromise);
 
             // After the stream object has been created, then attach the compressor as a property for data compression.
             if (bindCompressorToStream(compressor, streamId)) {
                 compressor = null;
             }
 
+            if (combiner != null) {
+                combiner.finish(promise);
+                return promise;
+            }
             return future;
         } catch (Throwable e) {
             promise.tryFailure(e);
@@ -410,6 +437,10 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
         if (endOfStream) {
             return null;
         }
+        if (connection().isServer() && HttpStatusClass.valueOf(headers.status()) == HttpStatusClass.INFORMATIONAL) {
+            // The data belongs to the final response, which has its own content-encoding.
+            return null;
+        }
 
         CharSequence encoding = headers.get(CONTENT_ENCODING);
         if (encoding == null) {
@@ -461,19 +492,42 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
     /**
      * Finish the compressor of a stream that is ended by trailers instead of a {@code DATA} frame, and write the
      * remaining compressed data. Without it the peer receives a truncated body.
+     *
+     * @return a combiner with the promises of the written data, or {@code null} if no data was written. That is also
+     * the case if there was no data to compress, as the stream may not be allowed to have a body then.
+     * @throws Http2Exception if compression failed. The stream is reset in that case, as trailers would make the data
+     * look complete.
      */
-    private void finishCompressor(ChannelHandlerContext ctx, int streamId) {
+    private PromiseCombiner finishCompressor(ChannelHandlerContext ctx, int streamId) throws Http2Exception {
         Http2Stream stream = connection().stream(streamId);
         EmbeddedChannel compressor = stream == null ? null : (EmbeddedChannel) stream.getProperty(propertyKey);
         if (compressor == null) {
-            return;
+            return null;
         }
         try {
-            if (compressor.finish()) {
-                for (ByteBuf buf = nextReadableBuf(compressor); buf != null; buf = nextReadableBuf(compressor)) {
-                    super.writeData(ctx, streamId, buf, 0, false, ctx.newPromise());
-                }
+            CompressorState state = stream.getProperty(stateKey);
+            if (state == null) {
+                return null;
             }
+            if (state == CompressorState.FAILED) {
+                throw streamError(streamId, INTERNAL_ERROR, "Compression failed for stream %d", streamId);
+            }
+            if (!compressor.finish()) {
+                return null;
+            }
+            PromiseCombiner combiner = null;
+            for (ByteBuf buf = nextReadableBuf(compressor); buf != null; buf = nextReadableBuf(compressor)) {
+                if (combiner == null) {
+                    combiner = new PromiseCombiner(ctx.executor());
+                }
+                ChannelPromise dataPromise = ctx.newPromise();
+                combiner.add((Future<?>) dataPromise);
+                super.writeData(ctx, streamId, buf, 0, false, dataPromise);
+            }
+            return combiner;
+        } catch (Throwable cause) {
+            super.writeRstStream(ctx, streamId, INTERNAL_ERROR.code(), ctx.newPromise());
+            throw cause;
         } finally {
             cleanup(stream, compressor);
         }
@@ -508,5 +562,13 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
             }
             return buf;
         }
+    }
+
+    /**
+     * What happened to the data of a stream that has a compressor. There is no state before any data was compressed.
+     */
+    private enum CompressorState {
+        DATA_WRITTEN,
+        FAILED
     }
 }
