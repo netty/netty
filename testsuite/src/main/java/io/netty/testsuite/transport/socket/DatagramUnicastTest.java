@@ -336,6 +336,51 @@ public abstract class DatagramUnicastTest extends AbstractDatagramTest {
     }
 
     @Test
+    public void testReadInChannelRead(TestInfo testInfo) throws Throwable {
+        run(testInfo, new Runner<Bootstrap, Bootstrap>() {
+            @Override
+            public void run(Bootstrap bootstrap, Bootstrap bootstrap2) throws Throwable {
+                testReadInChannelRead(bootstrap, bootstrap2);
+            }
+        });
+    }
+
+    public void testReadInChannelRead(Bootstrap sb, Bootstrap cb) throws Throwable {
+        final Semaphore received = new Semaphore(0);
+        Channel sc = null;
+        Channel cc = null;
+        try {
+            sb.option(ChannelOption.AUTO_READ, false);
+            sc = sb.handler(new SimpleChannelInboundHandler<ByteBufHolder>() {
+                @Override
+                protected void channelRead0(ChannelHandlerContext ctx, ByteBufHolder msg) {
+                    received.release();
+                    ctx.read();
+                }
+            }).bind(newSocketAddress()).sync().channel();
+            cc = cb.handler(new ChannelInboundHandlerAdapter()).bind(newSocketAddress()).sync().channel();
+
+            SocketAddress localAddr = sc.localAddress();
+            SocketAddress addr = localAddr instanceof InetSocketAddress ?
+                    convertAnyAddress((InetSocketAddress) localAddr) : localAddr;
+
+            // Only the first read is requested here, all others are requested in channelRead(...).
+            sc.read();
+            for (int i = 0; i < 3; i++) {
+                ByteBuf buf = Unpooled.copiedBuffer("A", CharsetUtil.US_ASCII);
+                ChannelFuture future = write(cc, buf, addr, WrapType.NONE);
+                buf.release();
+                cc.flush();
+                future.sync();
+                assertTrue(received.tryAcquire(10, TimeUnit.SECONDS), "datagram " + i + " was not received");
+            }
+        } finally {
+            closeChannel(cc);
+            closeChannel(sc);
+        }
+    }
+
+    @Test
     public void testEmptyDatagramStartsReadLoop(TestInfo testInfo) throws Throwable {
         run(testInfo, new Runner<Bootstrap, Bootstrap>() {
             @Override
