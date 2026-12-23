@@ -358,11 +358,14 @@ public class IoUringIoHandlerTest {
                     // Noop, so the poll stays in flight.
                 }
             });
-            // Nobody ever writes to the eventfd, so this poll and so the drain will never complete.
-            registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
             // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
             runOnceWithoutBlocking(handler);
             handler.prepareToDestroy();
+            // Nobody ever writes to the eventfd, so this poll and so the drain submitted by destroy() will never
+            // complete. We must only submit it after prepareToDestroy(): otherwise it would also block the drain
+            // submitted by prepareToDestroy(), and so the eventfd read that was resubmitted behind it. destroy() then
+            // waits for this read in drainEventFd() without a timeout, before it reaches the timed wait for the drain.
+            registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
             handler.destroy();
 
             // destroy() gave up waiting for the drain.
