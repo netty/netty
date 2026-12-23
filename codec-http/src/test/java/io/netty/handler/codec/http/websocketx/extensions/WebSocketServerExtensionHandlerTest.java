@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.http.websocketx.extensions;
 
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -23,6 +24,7 @@ import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
+import io.netty.handler.codec.http.HttpRequestDecoder;
 import io.netty.handler.codec.http.HttpResponse;
 
 import java.io.IOException;
@@ -31,6 +33,7 @@ import java.util.List;
 
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.Test;
 
 import static io.netty.handler.codec.http.websocketx.extensions.WebSocketExtensionTestUtil.*;
@@ -38,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -376,6 +380,24 @@ public class WebSocketServerExtensionHandlerTest {
 
         // Should also close the channel.
         assertFalse(ch.isActive());
+
+        ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void testPipelineDepthExceededDiscardsBodyFromSameRead() {
+        EmbeddedChannel ch = new EmbeddedChannel(
+                new HttpRequestDecoder(), new WebSocketServerExtensionHandler(1, mainHandshakerMock));
+        assertThrows(IllegalStateException.class, () -> ch.writeInbound(Unpooled.copiedBuffer(
+                "GET /1 HTTP/1.1\r\n\r\n" +
+                "POST /rejected HTTP/1.1\r\nContent-Length: 4\r\n\r\nbody", CharsetUtil.US_ASCII)));
+        assertFalse(ch.isActive());
+
+        HttpRequest request = ch.readInbound();
+        assertEquals("/1", request.uri());
+        assertSame(LastHttpContent.EMPTY_LAST_CONTENT, ch.readInbound());
+        // The body of the rejected request must not reach the application without its head.
+        assertNull(ch.readInbound());
 
         ch.finishAndReleaseAll();
     }

@@ -54,6 +54,11 @@ import java.util.Queue;
 public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
     private static final int DEFAULT_MAX_PIPELINE_DEPTH = 128;
     private final int maxPipelineDepth;
+
+    /**
+     * When set, a request was rejected because of the pipelining limit, and everything that follows it is discarded.
+     */
+    private boolean pipelineDepthExceeded;
     private final List<WebSocketServerExtensionHandshaker> extensionHandshakers;
 
     private final Queue<List<WebSocketServerExtension>> validExtensions = new ArrayDeque<>(4);
@@ -86,6 +91,10 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(msg);
+            return;
+        }
         // JDK type checks vs non-implemented interfaces costs O(N), where
         // N is the number of interfaces already implemented by the concrete type that's being tested.
         // The only requirement for this call is to make HttpRequest(s) implementors to call onHttpRequestChannelRead
@@ -135,6 +144,7 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
      */
     protected void onHttpRequestChannelRead(ChannelHandlerContext ctx, HttpRequest request) throws Exception {
         if (maxPipelineDepth <= validExtensions.size()) {
+            pipelineDepthExceeded = true;
             ReferenceCountUtil.release(request);
             ctx.close();
             throw new IllegalStateException("maxPipelineDepth exceeded: " + maxPipelineDepth);
