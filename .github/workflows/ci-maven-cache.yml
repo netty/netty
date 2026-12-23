@@ -277,12 +277,12 @@ jobs:
             cache-maven-macos-${{ matrix.os }}-
 
       # Pinned to v5.7.0
-      - name: Set up JDK 11
+      - name: Set up JDK 21
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: 'zulu'
-          java-version: '11'
+          java-version: '21'
 
       - name: Install tools via brew
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
