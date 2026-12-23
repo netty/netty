@@ -366,6 +366,12 @@ public final class EpollDomainDatagramChannel extends AbstractEpollChannel imple
 
                         byteBuf = null;
 
+                        if (shouldBreakEpollInReady(config)) {
+                            // The user may have closed the channel in fireChannelRead(...). The OS may then have
+                            // re-used the file descriptor already, so we must not read from it again.
+                            break;
+                        }
+
                         // We use the TRUE_SUPPLIER as it is also ok to read less then what we did try to read (as long
                         // as we read anything).
                     } while (allocHandle.continueReading(UncheckedBooleanSupplier.TRUE_SUPPLIER));
