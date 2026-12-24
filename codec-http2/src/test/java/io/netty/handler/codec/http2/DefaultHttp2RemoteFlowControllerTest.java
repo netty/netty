@@ -125,6 +125,56 @@ public abstract class DefaultHttp2RemoteFlowControllerTest {
     }
 
     @Test
+    public void frameAddedDuringWriteShouldBeChargedToFlowControl() throws Http2Exception {
+        FakeFlowControlled second = new FakeFlowControlled(20, true);
+        FakeFlowControlled first = frameAddingDuringWrite(10, second);
+
+        sendData(STREAM_A, first);
+        controller.writePendingBytes();
+
+        first.assertFullyWritten();
+        second.assertFullyWritten();
+        assertFalse(controller.hasFlowControlled(stream(STREAM_A)));
+        assertEquals(DEFAULT_WINDOW_SIZE - 30, window(STREAM_A));
+        assertEquals(DEFAULT_WINDOW_SIZE - 30, window(CONNECTION_STREAM_ID));
+    }
+
+    @Test
+    public void frameAddedDuringWriteShouldNotExceedFlowControlWindow() throws Http2Exception {
+        int size = DEFAULT_WINDOW_SIZE - 10;
+        FakeFlowControlled second = new FakeFlowControlled(size, true);
+        FakeFlowControlled first = frameAddingDuringWrite(size, second);
+
+        sendData(STREAM_A, first);
+        controller.writePendingBytes();
+
+        first.assertFullyWritten();
+        second.assertPartiallyWritten(10);
+        assertTrue(controller.hasFlowControlled(stream(STREAM_A)));
+        assertEquals(0, window(STREAM_A));
+        assertEquals(0, window(CONNECTION_STREAM_ID));
+    }
+
+    /**
+     * Creates a frame that adds {@code next} to the same stream while it is written, like an application that writes
+     * more data once the promise of the previous write completes.
+     */
+    private FakeFlowControlled frameAddingDuringWrite(int size, final FakeFlowControlled next) {
+        return new FakeFlowControlled(size, true) {
+            private boolean added;
+
+            @Override
+            public void write(ChannelHandlerContext ctx, int allowedBytes) {
+                super.write(ctx, allowedBytes);
+                if (!added) {
+                    added = true;
+                    controller.addFlowControlled(stream(STREAM_A), next);
+                }
+            }
+        };
+    }
+
+    @Test
     public void initialWindowSizeShouldOnlyChangeStreams() throws Http2Exception {
         controller.initialWindowSize(0);
         assertEquals(DEFAULT_WINDOW_SIZE, window(CONNECTION_STREAM_ID));
@@ -1214,7 +1264,7 @@ public abstract class DefaultHttp2RemoteFlowControllerTest {
         }
     }
 
-    private static final class FakeFlowControlled implements Http2RemoteFlowController.FlowControlled {
+    private static class FakeFlowControlled implements Http2RemoteFlowController.FlowControlled {
         private int currentPadding;
         private int currentPayloadSize;
         private int originalPayloadSize;
@@ -1229,7 +1279,7 @@ public abstract class DefaultHttp2RemoteFlowControllerTest {
             this(size, false);
         }
 
-        private FakeFlowControlled(int size, boolean mergeable) {
+        FakeFlowControlled(int size, boolean mergeable) {
             this(size, 0, mergeable);
         }
 
