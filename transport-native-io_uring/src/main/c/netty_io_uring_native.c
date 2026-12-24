@@ -197,6 +197,58 @@ static jint netty_io_uring_enter(JNIEnv *env, jclass class1, jint ring_fd, jint 
     return -err;
 }
 
+// Same layout as struct __kernel_timespec and struct io_uring_getevents_arg in linux/io_uring.h. We define our own
+// copies so we don't depend on the io_uring.h version we compile against. Both use fixed size fields, so the layout
+// is the same on all architectures.
+struct netty_io_uring_kernel_timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+};
+
+struct netty_io_uring_getevents_arg {
+    uint64_t sigmask;
+    uint32_t sigmask_sz;
+    uint32_t min_wait_usec;
+    uint64_t ts;
+};
+
+static jint netty_io_uring_enter_with_timeout(JNIEnv *env, jclass class1, jint ring_fd, jint to_submit,
+                                              jint min_complete, jint flags, jlong timeout_nanos) {
+    struct netty_io_uring_kernel_timespec ts;
+    struct netty_io_uring_getevents_arg arg;
+    int result;
+    int err;
+
+    if (timeout_nanos < 0) {
+        timeout_nanos = 0;
+    }
+    ts.tv_sec = timeout_nanos / 1000000000LL;
+    // The kernel adds the relative timeout to the current time without checking for overflow. A huge timeout (it is
+    // saturated to KTIME_MAX) would overflow and so expire immediately, which would make the event loop spin. Cap the
+    // seconds to about 68 years, which can't overflow.
+    if (ts.tv_sec > INT32_MAX) {
+        ts.tv_sec = INT32_MAX;
+    }
+    ts.tv_nsec = timeout_nanos % 1000000000LL;
+
+    memset(&arg, 0, sizeof(arg));
+    arg.ts = (uint64_t) (uintptr_t) &ts;
+
+    // The kernel copies the timespec when we enter, so it can live on the stack.
+    result = sys_io_uring_enter2(ring_fd, to_submit, min_complete, flags, &arg, sizeof(arg));
+    if (result >= 0) {
+        return result;
+    }
+    err = errno;
+    // ETIME: the timeout expired before anything was submitted or completed.
+    // EINTR: we were interrupted before anything was submitted. We don't retry, as that would restart the relative
+    //        timeout and so could delay scheduled tasks. The caller treats this like a spurious wakeup.
+    if (err == ETIME || err == EINTR) {
+        return 0;
+    }
+    return -err;
+}
+
 static jstring netty_io_uring_kernel_version(JNIEnv* env, jclass clazz) {
     struct utsname u;
     uname(&u);
@@ -931,6 +983,7 @@ static const JNINativeMethod method_table[] = {
     {"ioUringExit", "(JIJIJIII)V", (void *) netty_io_uring_ring_buffer_exit},
     {"createFile", "(Ljava/lang/String;)I", (void *) netty_create_file},
     {"ioUringEnter", "(IIII)I", (void *) netty_io_uring_enter},
+    {"ioUringEnterWithTimeout", "(IIIIJ)I", (void *) netty_io_uring_enter_with_timeout},
     {"blockingEventFd", "()I", (void *) netty_epoll_native_blocking_event_fd},
     {"eventFdWrite", "(IJ)V", (void *) netty_io_uring_eventFdWrite },
     {"close", "(I)I", (void *) netty_io_uring_close },
