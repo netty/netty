@@ -19,6 +19,7 @@ import io.netty.buffer.ByteBufAllocator;
 import io.netty.util.Attribute;
 import io.netty.util.AttributeKey;
 import io.netty.util.Recycler;
+import io.netty.util.Recycler.EnhancedHandle;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.ResourceLeakHint;
 import io.netty.util.concurrent.AbstractEventExecutor;
@@ -1092,14 +1093,14 @@ abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, R
         private static final int WRITE_TASK_OVERHEAD =
                 SystemPropertyUtil.getInt("io.netty.transport.writeTaskSizeOverhead", 32);
 
-        private final Handle<WriteTask> handle;
+        private final EnhancedHandle<WriteTask> handle;
         private AbstractChannelHandlerContext ctx;
         private Object msg;
         private ChannelPromise promise;
         private int size; // sign bit controls flush
 
         private WriteTask(Handle<WriteTask> handle) {
-            this.handle = handle;
+            this.handle = (EnhancedHandle<WriteTask>) handle;
         }
 
         static void init(WriteTask task, AbstractChannelHandlerContext ctx,
@@ -1148,7 +1149,7 @@ abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, R
             ctx = null;
             msg = null;
             promise = null;
-            handle.recycle(this);
+            handle.unguardedRecycle(this);
         }
     }
 
