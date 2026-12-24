@@ -27,7 +27,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.concurrent.Executor;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 public class QuicTransportParametersTest extends AbstractQuicTest {
@@ -48,21 +47,30 @@ public class QuicTransportParametersTest extends AbstractQuicTest {
         };
         QuicChannelValidationHandler clientHandler = new QuicChannelValidationHandler();
         try {
-            server = QuicTestUtils.newServer(executor, serverHandler, new ChannelInboundHandlerAdapter() {
+            // Use different values on both sides, so that parameters that are mixed up are detected.
+            server = QuicTestUtils.newServer(QuicTestUtils.newQuicServerBuilder(executor)
+                            .activeConnectionIdLimit(257)
+                            .activeMigration(true)
+                            .datagram(10, 10),
+                    InsecureQuicTokenHandler.INSTANCE, serverHandler, new ChannelInboundHandlerAdapter() {
                 @Override
                 public boolean isSharable() {
                     return true;
                 }
             });
-            channel = QuicTestUtils.newClient(executor);
+            channel = QuicTestUtils.newClient(QuicTestUtils.newQuicClientBuilder(executor)
+                    .activeConnectionIdLimit(7)
+                    .activeMigration(false));
 
             QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
                     .handler(clientHandler)
                     .streamHandler(new ChannelInboundHandlerAdapter())
                     .remoteAddress(server.localAddress())
                     .connect().get();
-            assertTransportParameters(quicChannel.peerTransportParameters());
-            assertTransportParameters(serverParams.sync().getNow());
+            // quiche announces a maximum datagram frame size of 65536 if datagrams are enabled.
+            assertTransportParameters(quicChannel.peerTransportParameters(), false, 257, 65536);
+            // -1 means that the peer did not send the parameter.
+            assertTransportParameters(serverParams.sync().getNow(), true, 7, -1);
 
             quicChannel.close().sync();
             serverHandler.assertState();
@@ -75,7 +83,9 @@ public class QuicTransportParametersTest extends AbstractQuicTest {
         }
     }
 
-    private static void assertTransportParameters(@Nullable QuicTransportParameters parameters) {
+    private static void assertTransportParameters(@Nullable QuicTransportParameters parameters,
+                                                  boolean disableActiveMigration, long activeConnIdLimit,
+                                                  long maxDatagramFrameSize) {
         assertNotNull(parameters);
         assertThat(parameters.maxIdleTimeout()).isGreaterThanOrEqualTo(1L);
         assertThat(parameters.maxUdpPayloadSize()).isGreaterThanOrEqualTo(1L);
@@ -87,9 +97,8 @@ public class QuicTransportParametersTest extends AbstractQuicTest {
         assertThat(parameters.initialMaxStreamsUni()).isGreaterThanOrEqualTo(1L);
         assertThat(parameters.ackDelayExponent()).isGreaterThanOrEqualTo(1L);
         assertThat(parameters.maxAckDelay()).isGreaterThanOrEqualTo(1L);
-        assertFalse(parameters.disableActiveMigration());
-        // -1 is the max value for an uint64_t that is converted to int64_t.
-        assertThat(parameters.activeConnIdLimit()).isEqualTo(-1L);
-        assertThat(parameters.maxDatagramFrameSize()).isGreaterThanOrEqualTo(0L);
+        assertThat(parameters.disableActiveMigration()).isEqualTo(disableActiveMigration);
+        assertThat(parameters.activeConnIdLimit()).isEqualTo(activeConnIdLimit);
+        assertThat(parameters.maxDatagramFrameSize()).isEqualTo(maxDatagramFrameSize);
     }
 }
