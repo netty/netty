@@ -23,6 +23,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -71,6 +72,45 @@ public class SubmissionQueueTest {
     }
 
     @Test
+    public void testSubmitAndGetWithTimeoutExpires() {
+        RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            // Nothing was submitted and nothing will complete, so we must return once the timeout expired
+            // without an error (the kernel reports this as -ETIME).
+            assertEquals(0, submissionQueue.submitAndGet(TimeUnit.MILLISECONDS.toNanos(10)));
+            assertEquals(0, submissionQueue.count());
+            // No IORING_OP_TIMEOUT was used, so there must not be any completion for it.
+            assertEquals(0, completionQueue.count());
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    @Test
+    public void testSubmitAndGetWithTimeoutReturnsOnCompletion() {
+        RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            assertThat(submissionQueue.addNop((byte) 0, 1)).isNotZero();
+            assertThat(submissionQueue.addNop((byte) 0, 2)).isNotZero();
+            // The timeout is very long, we must return as soon as the NOPs completed.
+            assertEquals(2, submissionQueue.submitAndGet(TimeUnit.DAYS.toNanos(1)));
+            assertEquals(0, submissionQueue.count());
+            // Only the two NOPs, no extra completion for a timeout.
+            assertEquals(2, completionQueue.count());
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    @Test
     public void useAfterClose() {
         RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
@@ -87,6 +127,7 @@ public class SubmissionQueueTest {
         assertThrows(IllegalStateException.class, submissionQueue::tryRegisterRingFd);
         assertThrows(IllegalStateException.class, submissionQueue::submit);
         assertThrows(IllegalStateException.class, submissionQueue::submitAndGet);
+        assertThrows(IllegalStateException.class, () -> submissionQueue.submitAndGet(1));
 
         assertEquals(0, completionQueue.count());
         assertFalse(completionQueue.hasCompletions());
