@@ -89,6 +89,8 @@ jobs:
             !${{ github.workspace }}/.git/config
           include-hidden-files: true
 
+  # The stage-release-* jobs need the GPG key to sign the artifacts, and the SSH key for the rollback. They don't need the
+  # Maven Central credentials, as skipUpload doesn't send anything there. Only the upload in deploy-staged-release does.
   stage-release-linux:
     runs-on: ubuntu-22.04
     needs: prepare-release
@@ -140,16 +142,6 @@ jobs:
         with:
           key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
           known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "central",
-              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
-              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
-            }]
 
       # Cache .m2/repository
       # Pinned to v5.1.0
@@ -260,16 +252,6 @@ jobs:
         with:
           key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
           known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "central",
-              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
-              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
-            }]
 
       # Cache .m2/repository
       # Pinned to v5.1.0
@@ -390,16 +372,6 @@ jobs:
             cache-windows-maven-${{ hashFiles('**/pom.xml') }}
             cache-windows-maven-
 
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "central",
-              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
-              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
-            }]
-
       - name: Stage release to local staging directory
         working-directory: ${{ github.workspace }}/prepare-release-workspace
         run: ./mvnw.cmd -B -ntp --file pom.xml clean javadoc:jar package gpg:sign org.sonatype.central:central-publishing-maven-plugin:publish -DskipUpload=true -DskipTests=true -D'checkstyle.skip=true' -DskipH3Spec=true
@@ -460,16 +432,6 @@ jobs:
         with:
           key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
           known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-
-      # Pinned to v4.0.0
-      - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
-        with:
-          servers: |
-            [{
-              "id": "central",
-              "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
-              "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
-            }]
 
       # Cache .m2/repository
       # Pinned to v5.1.0
