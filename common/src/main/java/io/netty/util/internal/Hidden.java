@@ -55,6 +55,11 @@ class Hidden {
             );
 
             builder.allowBlockingCallsInside(
+                    "io.netty.channel.epoll.EpollIoHandler",
+                    "closeWakeupGate"
+            );
+
+            builder.allowBlockingCallsInside(
                     "io.netty.channel.uring.IoUringIoHandler",
                     "handleLoopException"
             );
