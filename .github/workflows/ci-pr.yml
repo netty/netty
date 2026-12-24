@@ -111,6 +111,8 @@ jobs:
       - name: Checking bom dependency versions
         run: ./.github/scripts/check_bom_dependencies.sh
 
+      # Use the key computed by the restore step: the build writes pom.xml files below target/ (shading, native jars),
+      # so hashFiles('**/pom.xml') evaluated here would differ from the key that is restored and looked up.
       # Pinned to v6.1.0
       - name: Save local Maven repository
         if: ${{ steps.m2-cache.outputs.cache-hit != 'true' }}
@@ -118,7 +120,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.m2/repository
-          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
 
       - name: print JVM thread dumps when cancelled
         uses: ./.github/actions/thread-dump-jvms
