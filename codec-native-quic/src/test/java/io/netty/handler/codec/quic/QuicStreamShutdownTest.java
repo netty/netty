@@ -24,6 +24,7 @@ import io.netty.channel.ChannelOutputShutdownException;
 import io.netty.channel.ChannelShutdownDirection;
 import io.netty.channel.ChannelShutdownType;
 import io.netty.handler.codec.ByteToMessageDecoder;
+import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.FutureListener;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -32,9 +33,12 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -213,6 +217,163 @@ public class QuicStreamShutdownTest extends AbstractQuicTest {
                 fail("Failure during execution", error);
             }
             assertEquals(100, applicationErrorCode.get());
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
+            shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testNotWritableAfterShutdownOutput(Executor executor) throws Throwable {
+        testNotWritableAfterOutputShutdown(executor, stream -> stream.shutdown(ChannelShutdownType.newOutbound()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testNotWritableAfterShutdownOutputWithError(Executor executor) throws Throwable {
+        testNotWritableAfterOutputShutdown(executor, stream -> stream.shutdown(ChannelShutdownType.newOutbound(100)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testNotWritableAfterClose(Executor executor) throws Throwable {
+        testNotWritableAfterOutputShutdown(executor, QuicStreamChannel::close);
+    }
+
+    private static void testNotWritableAfterOutputShutdown(
+            Executor executor, Function<QuicStreamChannel, Future<Void>> shutdownOutput) throws Throwable {
+        Channel server = null;
+        Channel channel = null;
+        try {
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER, new ChannelInboundHandler() { });
+            channel = QuicTestUtils.newClient(executor);
+            QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandler() { })
+                    .streamHandler(new ChannelInboundHandler() { })
+                    .remoteAddress(server.localAddress())
+                    .connect()
+                    .get(5, TimeUnit.SECONDS);
+
+            AtomicInteger writabilityChanges = new AtomicInteger();
+            QuicStreamChannel stream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
+                    new ChannelInboundHandler() {
+                        @Override
+                        public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+                            writabilityChanges.incrementAndGet();
+                            ctx.fireChannelWritabilityChanged();
+                        }
+                    }).get(5, TimeUnit.SECONDS);
+            assertThat(stream.isWritable()).isTrue();
+
+            shutdownOutput.apply(stream).sync();
+
+            // Like a channel whose output was shut down: not writable, without a writability change.
+            assertThat(stream.isWritable()).isFalse();
+            assertThat(stream.bytesBeforeUnwritable()).isZero();
+            assertThat(writabilityChanges.get()).isZero();
+
+            quicChannel.close().sync();
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
+            shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testShutdownInputThenShutdownOutputClosesStream(Executor executor) throws Throwable {
+        testClosedAfterLocalShutdowns(executor, stream -> stream.shutdown(ChannelShutdownType.newInbound(100)),
+                stream -> stream.shutdown(ChannelShutdownType.newOutbound()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testShutdownOutputThenShutdownInputClosesStream(Executor executor) throws Throwable {
+        testClosedAfterLocalShutdowns(executor, stream -> stream.shutdown(ChannelShutdownType.newOutbound()),
+                stream -> stream.shutdown(ChannelShutdownType.newInbound(100)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testShutdownInputThenShutdownOutputWithErrorClosesStream(Executor executor) throws Throwable {
+        testClosedAfterLocalShutdowns(executor, stream -> stream.shutdown(ChannelShutdownType.newInbound(100)),
+                stream -> stream.shutdown(ChannelShutdownType.newOutbound(100)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testShutdownOutputWithErrorThenShutdownInputClosesStream(Executor executor) throws Throwable {
+        testClosedAfterLocalShutdowns(executor, stream -> stream.shutdown(ChannelShutdownType.newOutbound(100)),
+                stream -> stream.shutdown(ChannelShutdownType.newInbound(100)));
+    }
+
+    @SafeVarargs
+    private static void testClosedAfterLocalShutdowns(
+            Executor executor, Function<QuicStreamChannel, Future<Void>>... shutdowns) throws Throwable {
+        Channel server = null;
+        Channel channel = null;
+        try {
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER, new ChannelInboundHandler() { });
+            channel = QuicTestUtils.newClient(executor);
+            QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandler() { })
+                    .streamHandler(new ChannelInboundHandler() { })
+                    .remoteAddress(server.localAddress())
+                    .connect()
+                    .get(5, TimeUnit.SECONDS);
+            QuicStreamChannel stream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
+                    new ChannelInboundHandler() { }).get(5, TimeUnit.SECONDS);
+
+            for (Function<QuicStreamChannel, Future<Void>> shutdown : shutdowns) {
+                shutdown.apply(stream).sync();
+            }
+
+            // Both directions are terminated locally, so the stream is closed, while the connection is still open.
+            assertThat(stream.closeFuture().await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(quicChannel.isActive()).isTrue();
+
+            quicChannel.close().sync();
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
+            shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testStateUpdatedWhenShutdownOutputWithErrorCompletes(Executor executor) throws Throwable {
+        Channel server = null;
+        Channel channel = null;
+        try {
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER, new ChannelInboundHandler() { });
+            channel = QuicTestUtils.newClient(executor);
+            QuicChannel quicChannel = QuicTestUtils.newQuicChannelBootstrap(channel)
+                    .handler(new ChannelInboundHandler() { })
+                    .streamHandler(new ChannelInboundHandler() { })
+                    .remoteAddress(server.localAddress())
+                    .connect()
+                    .get(5, TimeUnit.SECONDS);
+            QuicStreamChannel stream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
+                    new ChannelInboundHandler() { }).get(5, TimeUnit.SECONDS);
+
+            AtomicReference<String> state = new AtomicReference<>();
+            CountDownLatch notified = new CountDownLatch(1);
+            stream.shutdown(ChannelShutdownType.newOutbound(100)).addListener(f -> {
+                state.set("writable=" + stream.isWritable() + " outputShutdown=" +
+                        stream.isShutdown(ChannelShutdownDirection.Outbound));
+                notified.countDown();
+            }).sync();
+            assertThat(notified.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(state.get()).isEqualTo("writable=false outputShutdown=true");
+
+            quicChannel.close().sync();
         } finally {
             QuicTestUtils.closeIfNotNull(channel);
             QuicTestUtils.closeIfNotNull(server);

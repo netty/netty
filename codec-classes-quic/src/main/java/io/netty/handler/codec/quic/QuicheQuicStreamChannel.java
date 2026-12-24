@@ -67,6 +67,8 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
     private boolean finReceived;
     private boolean finSent;
     private boolean inputReset;
+    private boolean outputStopped;
+    private long stopSendingErrorCode;
 
     private volatile boolean registered;
     private volatile boolean writable = true;
@@ -88,6 +90,7 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
         this.address = new QuicStreamAddress(streamId);
         this.closePromise = newPromise();
         queue = new PendingWriteQueue(parent().executor(), config.getMessageSizeEstimator().newHandle());
+        stopSendingErrorCode = -1;
         // Local created unidirectional streams have the input shutdown by spec. There will never be any data for
         // these to be read.
         if (parent.streamType(streamId) == QuicStreamType.UNIDIRECTIONAL && parent.isStreamLocalCreated(streamId)) {
@@ -179,11 +182,37 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
     }
 
     private boolean isInputTerminated() {
-        return finReceived || inputReset;
+        return inputShutdown;
+    }
+
+    private boolean isOutputTerminated() {
+        return outputShutdown;
+    }
+
+    private void setUnwritable() {
+        writable = false;
+        capacity = 0;
+    }
+
+    void stopSendingErrorCode(long errorCode) {
+        stopSendingErrorCode = errorCode;
+    }
+
+    private void outputStopped() {
+        if (!outputStopped) {
+            outputStopped = true;
+            outputShutdown = true;
+            setUnwritable();
+            if (registered) {
+                pipeline.fireUserEventTriggered(new QuicStreamStoppedEvent(stopSendingErrorCode));
+                executor().execute(this::closeIfDone);
+            }
+        }
     }
 
     private void closeIfDone() {
-        if (finSent && (isInputTerminated() || type() == QuicStreamType.UNIDIRECTIONAL && isLocalCreated())) {
+        if (isOutputTerminated() &&
+                (isInputTerminated() || type() == QuicStreamType.UNIDIRECTIONAL && isLocalCreated())) {
             ioTransport().close(CompletionHandler.ignore());
         }
     }
@@ -300,6 +329,9 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
         if (capacity < 0) {
             // If the value is negative its a quiche error.
             if (capacity != Quiche.QUICHE_ERR_DONE) {
+                if (capacity == Quiche.QUICHE_ERR_STREAM_STOPPED) {
+                    outputStopped();
+                }
                 if (!queue.isEmpty()) {
                     if (capacity == Quiche.QUICHE_ERR_STREAM_STOPPED) {
                         queue.removeAndFailAll(new ChannelOutputShutdownException("STOP_SENDING frame received"));
@@ -430,6 +462,7 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
                     // Update fields before notify promise
                     if (write) {
                         outputShutdown = true;
+                        setUnwritable();
                     }
                     if (read) {
                         inputShutdown = true;
@@ -452,6 +485,9 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
             handler.success(null);
             pipeline.fireChannelRegistered();
             pipeline.fireChannelActive();
+            if (outputStopped) {
+                pipeline.fireUserEventTriggered(new QuicStreamStoppedEvent(stopSendingErrorCode));
+            }
         }
 
         @Override
@@ -478,6 +514,7 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
                 return;
             }
             active = false;
+            setUnwritable();
             try {
                 // Close the channel and fail the queued messages in all cases.
                 sendFinIfNeeded();
@@ -633,6 +670,7 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
                         } else if (res == 0 || res == Quiche.QUICHE_ERR_DONE) {
                             break;
                         } else if (res == Quiche.QUICHE_ERR_STREAM_STOPPED) {
+                            outputStopped();
                             // Once its signaled that the stream is stopped we can just fail everything.
                             // That said we should not close the channel yet as there might be some data that is
                             // not read yet by the user.
@@ -666,6 +704,8 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
                 queueAndFailAll(msg, handler, new ClosedChannelException());
             } else if (finSent) {
                 queueAndFailAll(msg, handler, new ChannelOutputShutdownException("Fin was sent already"));
+            } else if (outputStopped) {
+                queueAndFailAll(msg, handler, new ChannelOutputShutdownException("STOP_SENDING frame received"));
             } else if (!queue.isEmpty()) {
                 // If the queue is not empty we should just add the message to the queue as we will drain
                 // it later once the stream becomes writable again.
@@ -752,6 +792,7 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
                     queue.add(msg, handler);
                     mayNeedWritabilityUpdate = true;
                 } else if (res == Quiche.QUICHE_ERR_STREAM_STOPPED) {
+                    outputStopped();
                     throw new ChannelOutputShutdownException("STOP_SENDING frame received");
                 } else {
                     throw Quiche.convertToException(res);
@@ -816,6 +857,7 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
                 if (fin) {
                     finSent = true;
                     outputShutdown = true;
+                    setUnwritable();
                 }
                 return 1;
             } finally {
@@ -836,14 +878,14 @@ final class QuicheQuicStreamChannel extends DefaultAttributeMap implements QuicS
         }
 
         private void closeOnRead(ChannelPipeline pipeline, boolean readFrames) {
-            if (readFrames && finReceived && finSent) {
+            if (readFrames && finReceived && isOutputTerminated()) {
                 close(CompletionHandler.ignore());
             } else if (config.isAllowHalfClosure()) {
                 if (finReceived) {
                     // If we receive a fin there will be no more data to read so we need to fire both events
                     // to be consistent with other transports.
                     pipeline.fireChannelShutdown(ChannelShutdownType.newInbound());
-                    if (finSent) {
+                    if (isOutputTerminated()) {
                         // This was an unidirectional stream which means as soon as we received FIN and sent a FIN
                         // we need close the connection.
                         close(CompletionHandler.ignore());

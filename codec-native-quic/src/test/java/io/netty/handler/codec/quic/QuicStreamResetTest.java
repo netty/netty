@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.quic;
 
+import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -23,6 +24,7 @@ import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelShutdownDirection;
 import io.netty.channel.ChannelShutdownType;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.Promise;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -168,6 +170,137 @@ public class QuicStreamResetTest extends AbstractQuicTest {
             assertThat(clientStream.closeFuture().await(CLOSE_TIMEOUT_MILLIS)).isTrue();
             assertThat(hasStream(clientStream)).isFalse();
             assertThat(collector.events).isEmpty();
+
+            quicChannel.close().sync();
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
+            shutdown(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testResetReceivedThenShutdownOutputWithErrorClosesStream(Executor executor) throws Throwable {
+        testEndOfInputAndShutdownOutputWithErrorClosesStream(executor, true, false, false);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testFinReceivedThenShutdownOutputWithErrorClosesStream(Executor executor) throws Throwable {
+        testEndOfInputAndShutdownOutputWithErrorClosesStream(executor, false, false, false);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testResetReceivedAfterShutdownOutputWithErrorClosesStream(Executor executor) throws Throwable {
+        testEndOfInputAndShutdownOutputWithErrorClosesStream(executor, true, true, false);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testFinReceivedAfterShutdownOutputWithErrorClosesStream(Executor executor) throws Throwable {
+        testEndOfInputAndShutdownOutputWithErrorClosesStream(executor, false, true, false);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testResetReceivedThenShutdownWithErrorClosesStream(Executor executor) throws Throwable {
+        testEndOfInputAndShutdownOutputWithErrorClosesStream(executor, true, false, true);
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testFinReceivedThenShutdownWithErrorClosesStream(Executor executor) throws Throwable {
+        testEndOfInputAndShutdownOutputWithErrorClosesStream(executor, false, false, true);
+    }
+
+    private static void testEndOfInputAndShutdownOutputWithErrorClosesStream(Executor executor, boolean reset,
+                                                                             boolean shutdownOutputFirst,
+                                                                             boolean shutdownInputToo)
+            throws Throwable {
+        Channel server = null;
+        Channel channel = null;
+        try {
+            ServerStreams serverStreams = new ServerStreams();
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER, serverStreams);
+            channel = QuicTestUtils.newClient(executor);
+            QuicChannel quicChannel = connect(channel, server);
+
+            EventCollector collector = new EventCollector();
+            QuicStreamChannel clientStream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL, collector)
+                    .get(5, TimeUnit.SECONDS);
+            QuicStreamChannel serverStream = serverStreams.open(clientStream);
+
+            if (shutdownOutputFirst) {
+                shutdownOutputWithError(clientStream, shutdownInputToo);
+                endInput(serverStream, collector, reset);
+            } else {
+                endInput(serverStream, collector, reset);
+                shutdownOutputWithError(clientStream, shutdownInputToo);
+            }
+
+            // The output was reset and the input ended, so both directions are terminated.
+            assertThat(clientStream.closeFuture().await(CLOSE_TIMEOUT_MILLIS)).isTrue();
+            assertThat(hasStream(clientStream)).isFalse();
+            assertThat(collector.events).isEmpty();
+
+            quicChannel.close().sync();
+        } finally {
+            QuicTestUtils.closeIfNotNull(channel);
+            QuicTestUtils.closeIfNotNull(server);
+
+            shutdown(executor);
+        }
+    }
+
+    private static void shutdownOutputWithError(QuicStreamChannel stream, boolean shutdownInputToo)
+            throws InterruptedException {
+        stream.shutdown(ChannelShutdownType.newOutbound((int) ERROR_CODE)).sync();
+        if (shutdownInputToo) {
+            stream.shutdown(ChannelShutdownType.newInbound((int) ERROR_CODE)).sync();
+        }
+    }
+
+    private static void endInput(QuicStreamChannel serverStream, EventCollector collector, boolean reset)
+            throws Exception {
+        if (reset) {
+            reset(serverStream);
+            assertReset(collector);
+        } else {
+            serverStream.shutdown(ChannelShutdownType.newOutbound()).sync();
+            assertThat(collector.next()).isSameAs(INPUT_SHUTDOWN);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testWriteOfSeveralComponentsAfterShutdownOutputFails(Executor executor) throws Throwable {
+        Channel server = null;
+        Channel channel = null;
+        try {
+            ServerStreams serverStreams = new ServerStreams();
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER, serverStreams);
+            channel = QuicTestUtils.newClient(executor);
+            QuicChannel quicChannel = connect(channel, server);
+
+            QuicStreamChannel clientStream = quicChannel.createStream(QuicStreamType.BIDIRECTIONAL,
+                    new ChannelInboundHandler() { }).get();
+            QuicStreamChannel serverStream = serverStreams.open(clientStream);
+
+            // Only reset the output on the quiche side, so the write reaches quiche.
+            reset(serverStream);
+
+            // A write of a buffer with several components fails like a write of a single buffer, instead of being
+            // queued.
+            ByteBuf composite = Unpooled.wrappedBuffer(
+                    Unpooled.directBuffer(8).writeZero(8), Unpooled.directBuffer(8).writeZero(8));
+            Future<Void> write = serverStream.executor()
+                    .submit(() -> serverStream.writeAndFlush(composite)).get(5, TimeUnit.SECONDS);
+            assertThat(write.isDone()).isTrue();
+            assertThat(write.cause()).isInstanceOf(QuicException.class);
+            assertThat(composite.refCnt()).isZero();
 
             quicChannel.close().sync();
         } finally {
