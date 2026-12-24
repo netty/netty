@@ -18,6 +18,7 @@ package io.netty.channel.uring;
 import io.netty.util.internal.ObjectUtil;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -247,7 +248,7 @@ public final class IoUringIoHandlerConfig {
      * @return the copy of buffer ring configurations.
      */
     public List<IoUringBufferRingConfig> getBufferRingConfigs() {
-        return bufferRingConfigs == null ? new ArrayList<>() : new ArrayList<>(bufferRingConfigs);
+        return bufferRingConfigs == null ? Collections.emptyList() : new ArrayList<>(bufferRingConfigs);
     }
 
     boolean needRegisterIowqMaxWorker() {
