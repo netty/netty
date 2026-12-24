@@ -93,6 +93,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -1035,6 +1036,121 @@ public class DnsNameResolverTest {
                 resolver.close();
             }
             dnsServer2.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "non-existent.netty.io., 1", "non-existent.netty.io, 0" })
+    public void testCachedNxDomainFailsFastIfSearchDomainsAreNotUsed(String hostname, int ndots) {
+        final Queue<String> queriedNames = new ConcurrentLinkedQueue<>();
+        final DnsNameResolver resolver = newResolver(DnsNameResolverChannelStrategy.ChannelPerResolver)
+                .resolvedAddressTypes(ResolvedAddressTypes.IPV4_ONLY)
+                .searchDomains(Collections.singletonList("example.com"))
+                .ndots(ndots)
+                .negativeTtl(1000)
+                .dnsQueryLifecycleObserverFactory(question -> {
+                    queriedNames.add(question.name());
+                    return NoopDnsQueryLifecycleObserver.INSTANCE;
+                })
+                .build();
+        try {
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolver.resolve(hostname));
+            assertThat(queriedNames).isNotEmpty().containsOnly("non-existent.netty.io.");
+            queriedNames.clear();
+
+            // The cached failure is final, so both must be failed before the methods return.
+            Future<InetAddress> resolveFuture = resolver.resolve(hostname);
+            assertTrue(resolveFuture.isDone());
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolveFuture);
+            Future<List<InetAddress>> resolveAllFuture = resolver.resolveAll(hostname);
+            assertTrue(resolveAllFuture.isDone());
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolveAllFuture);
+            assertThat(queriedNames).isEmpty();
+        } finally {
+            resolver.close();
+        }
+    }
+
+    @Test
+    public void testCancelledResolveDoesNotCacheNxDomain() throws Exception {
+        final String hostname = "some.netty.io";
+        final Promise<InetAddress> promise = group.next().newPromise();
+        final TestDnsServer dnsServer1 = new TestDnsServer((RecordStore) question -> {
+            promise.cancel(false);
+            throw new DnsException(ResponseCode.NAME_ERROR);
+        });
+        final TestDnsServer dnsServer2 = new TestDnsServer(Collections.singleton(hostname));
+        dnsServer1.start();
+        try {
+            dnsServer2.start();
+            try {
+                // The first server is not authoritative, so without the cancellation the second one is asked as well.
+                testCancelledResolveIsNotCached(hostname, promise, Collections.<String>emptyList(),
+                        dnsServer1.localAddress(), dnsServer2.localAddress());
+            } finally {
+                dnsServer2.stop();
+            }
+        } finally {
+            dnsServer1.stop();
+        }
+    }
+
+    @Test
+    public void testCancelledResolveDoesNotCacheSearchDomainThatWasNotQueried() throws Exception {
+        // The hostname has enough dots to be queried before the search domain.
+        final String hostname = "service.namespace";
+        final Promise<InetAddress> promise = group.next().newPromise();
+        final TestDnsServer server = new TestDnsServer((RecordStore) question -> {
+            if (question.getDomainName().equals(hostname)) {
+                promise.cancel(false);
+                throw new DnsException(ResponseCode.NAME_ERROR);
+            }
+            return Collections.singleton(TestDnsServer.newARecord(question.getDomainName(), "10.0.0.1"));
+        });
+        server.start();
+        try {
+            testCancelledResolveIsNotCached(hostname, promise, Collections.singletonList("netty.io"),
+                    server.localAddress());
+        } finally {
+            server.stop();
+        }
+    }
+
+    /**
+     * Resolves the hostname with a promise that is cancelled by the DNS server before it responds, and verifies that
+     * the next lookup is successful.
+     */
+    private static void testCancelledResolveIsNotCached(String hostname, Promise<InetAddress> promise,
+                                                        List<String> searchDomains, InetSocketAddress... servers)
+            throws Exception {
+        final EventLoop eventLoop = group.next();
+        // The second observer is created while the response of the first query is processed.
+        final CountDownLatch responseLatch = new CountDownLatch(2);
+        final DnsNameResolver resolver = new DnsNameResolverBuilder(eventLoop)
+                // With ChannelPerResolution the response is never processed, as the cancellation closes the channel.
+                .datagramChannelStrategy(DnsNameResolverChannelStrategy.ChannelPerResolver)
+                .datagramChannelType(NioDatagramChannel.class)
+                .optResourceEnabled(false)
+                .nameServerProvider(new SequentialDnsServerAddressStreamProvider(servers))
+                .resolvedAddressTypes(ResolvedAddressTypes.IPV4_ONLY)
+                .maxQueriesPerResolve(16)
+                .searchDomains(searchDomains)
+                .ndots(1)
+                .negativeTtl(1000)
+                .dnsQueryLifecycleObserverFactory(question -> {
+                    responseLatch.countDown();
+                    return NoopDnsQueryLifecycleObserver.INSTANCE;
+                })
+                .build();
+        try {
+            assertThrows(CancellationException.class, () -> resolver.resolve(hostname, promise).sync());
+            assertTrue(responseLatch.await(10, TimeUnit.SECONDS));
+            // Wait until the EventLoop is done with the response.
+            eventLoop.submit(() -> { }).sync();
+
+            assertNotNull(resolver.resolve(hostname).sync().getNow());
+        } finally {
+            resolver.close();
         }
     }
 
@@ -3403,7 +3519,9 @@ public class DnsNameResolverTest {
 
     @Test
     public void testNegativelyCachedBareHostnameStillShortCircuits() throws Exception {
-        // A negative entry for the hostname that is actually being resolved must keep failing fast.
+        // Each step of the search domain walkthrough looks up its own name, so a negative entry for exactly this name
+        // must keep failing fast. Only the lookup before the walkthrough has to ignore it, as a search domain may
+        // still resolve.
         String[] searchDomains = { "ns1.svc.cluster.local" };
         String hostname = "missing-service";
 
@@ -3417,6 +3535,11 @@ public class DnsNameResolverTest {
         assertTrue(isCached);
         assertFalse(promise.isSuccess());
         assertThat(promise.cause()).isInstanceOf(UnknownHostException.class);
+
+        Promise<List<InetAddress>> promise2 = ImmediateEventExecutor.INSTANCE.newPromise();
+        assertFalse(DnsNameResolver.doResolveAllCached(hostname, null, promise2, cache, searchDomains, 5,
+                new SocketProtocolFamily[] { SocketProtocolFamily.INET }, true));
+        assertFalse(promise2.isDone());
     }
 
     @ParameterizedTest

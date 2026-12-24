@@ -234,10 +234,10 @@ abstract class DnsResolveContext<T> {
                         UnknownHostException cause);
 
     void resolve(final Promise<List<T>> promise) {
-        final String[] searchDomains = parent.searchDomains();
-        if (searchDomains.length == 0 || parent.ndots() == 0 || StringUtil.endsWith(hostname, '.')) {
+        if (!parent.usesSearchDomains(hostname)) {
             internalResolve(hostname, promise);
         } else {
+            final String[] searchDomains = parent.searchDomains();
             final boolean startWithoutSearchDomain = hasNDots();
             final String initialHostname = startWithoutSearchDomain ? hostname : hostname + '.' + searchDomains[0];
             final int initialSearchDomainIdx = startWithoutSearchDomain ? 0 : 1;
@@ -1180,9 +1180,11 @@ abstract class DnsResolveContext<T> {
         if (cause != null) {
             unknownHostException.initCause(cause);
         }
-        if (cause == null || cause == NXDOMAIN_CAUSE_QUERY_FAILED_EXCEPTION) {
+        if (!originalPromise.isCancelled() && (cause == null || cause == NXDOMAIN_CAUSE_QUERY_FAILED_EXCEPTION)) {
             // Do not cache if the failure was caused by an IO error / timeout of the query itself or by a SERVFAIL, as
             // these may be temporary. NXDOMAIN on the other hand is a valid answer.
+            // Also do not cache if the resolution was cancelled, as query(...) then skips the remaining name servers,
+            // and one of these may still know the hostname.
             cache(hostname, additionals, unknownHostException);
         }
         promise.tryFailure(unknownHostException);
