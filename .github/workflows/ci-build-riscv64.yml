@@ -40,7 +40,9 @@ jobs:
     name: linux-riscv64-verify-native
     permissions:
       contents: read  # for actions/checkout to fetch code
-      packages: write  # for uraimo/run-on-arch-action to cache docker images
+      packages: read  # for uraimo/run-on-arch-action to pull the cached docker image, it must not be able to push
+    # This job only restores the Maven cache.
+    cache-mode: read
     steps:
       # Pinned to v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -61,15 +63,16 @@ jobs:
           restore-keys: |
             cache-maven-linux-
 
-      - uses: uraimo/run-on-arch-action@v3
+      # Pinned to v3.2.1
+      - uses: uraimo/run-on-arch-action@fa1f3e7de95534497266c7265950b5188355fbfb
         name: Run commands
         id: runcmd
         with:
           arch: riscv64
           distro: ubuntu20.04
 
-          # Not required, but speeds up builds by storing container images in
-          # a GitHub package registry.
+          # Not required, but speeds up builds by using the container image cached in
+          # a GitHub package registry. The token is read-only, so the image is not updated.
           githubToken: ${{ github.token }}
 
           # Mount the .m2/repository
