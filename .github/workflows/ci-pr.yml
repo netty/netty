@@ -270,8 +270,8 @@ jobs:
 
   build-pr-aarch64:
     name: linux-aarch64-verify-native
-    # The host should always be Linux
-    runs-on: ubuntu-22.04
+    # The host should always be Linux. Use an arm64 host so the aarch64 container runs without emulation.
+    runs-on: ubuntu-22.04-arm
     permissions:
       contents: read  # for actions/checkout to fetch code
       packages: write  # for uraimo/run-on-arch-action to cache docker images
