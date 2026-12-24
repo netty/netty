@@ -48,6 +48,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
@@ -244,6 +245,38 @@ public class DataCompressionHttp2Test {
         } finally {
             data1.release();
             data2.release();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "gzip,hello", "deflate,hello", "br,hello", "zstd,hello", "snappy,hello",
+            "gzip,''", "deflate,''", "br,''", "zstd,''", "snappy,''" })
+    public void encodingMessageWithTrailers(String encoding, final String text) throws Exception {
+        final ByteBuf data = Unpooled.copiedBuffer(text, CharsetUtil.US_ASCII);
+        bootstrapEnv(data.readableBytes());
+        try {
+            final Http2Headers headers = new DefaultHttp2Headers().method(POST).path(PATH)
+                    .set(HttpHeaderNames.CONTENT_ENCODING, encoding);
+            final Http2Headers trailers = new DefaultHttp2Headers().set("x-checksum", "1");
+            final ChannelPromise trailersPromise = newPromiseClient();
+
+            runInChannel(clientChannel, new Http2Runnable() {
+                @Override
+                public void run() throws Http2Exception {
+                    clientEncoder.writeHeaders(ctxClient(), 3, headers, 0, false, newPromiseClient());
+                    clientEncoder.writeData(ctxClient(), 3, data.retain(), 0, false, newPromiseClient());
+                    clientEncoder.writeHeaders(ctxClient(), 3, trailers, 0, true, trailersPromise);
+                    clientHandler.flush(ctxClient());
+                }
+            });
+            awaitServer();
+            assertTrue(trailersPromise.await(5, SECONDS));
+            assertThat(trailersPromise.cause()).isNull();
+            assertThat(serverOut.toString("US-ASCII")).isEqualTo(text);
+            verify(serverListener).onHeadersRead(any(ChannelHandlerContext.class), eq(3), eq(trailers), eq(0),
+                    eq(DEFAULT_PRIORITY_WEIGHT), eq(false), eq(0), eq(true));
+        } finally {
+            data.release();
         }
     }
 
