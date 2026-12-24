@@ -76,8 +76,8 @@ public class BootstrapTest {
 
     @AfterAll
     public static void destroy() {
-        groupA.shutdownGracefully();
-        groupB.shutdownGracefully();
+        groupA.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+        groupB.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
         groupA.terminationFuture().syncUninterruptibly();
         groupB.terminationFuture().syncUninterruptibly();
     }
@@ -233,7 +233,7 @@ public class BootstrapTest {
 
             assertInstanceOf(ConnectException.class, cause.getCause());
         } finally {
-            group.shutdownGracefully();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
         }
     }
 

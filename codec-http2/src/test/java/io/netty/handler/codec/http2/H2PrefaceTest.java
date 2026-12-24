@@ -122,7 +122,7 @@ class H2PrefaceTest {
         } finally {
             cf.get().close().sync();
             backend.close().sync();
-            eventLoopGroup.shutdownGracefully().sync();
+            eventLoopGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
