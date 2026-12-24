@@ -18,6 +18,7 @@ package io.netty.util.concurrent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,11 +30,19 @@ public class DefaultEventExecutorTest {
     public void testKeepsRunningAfterTaskThrows() throws Exception {
         DefaultEventExecutor executor = new DefaultEventExecutor();
         try {
-            executor.execute(() -> {
-                throw new IllegalStateException("expected");
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    throw new IllegalStateException("expected");
+                }
             });
 
-            assertThat(executor.submit(() -> "ran").get()).isEqualTo("ran");
+            assertThat(executor.submit(new Callable<String>() {
+                @Override
+                public String call() {
+                    return "ran";
+                }
+            }).get()).isEqualTo("ran");
             assertThat(executor.isShuttingDown()).isFalse();
         } finally {
             executor.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
