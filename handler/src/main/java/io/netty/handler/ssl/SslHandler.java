@@ -727,11 +727,16 @@ public class SslHandler extends ByteToMessageDecoder implements ChannelOutboundH
      */
     public String applicationProtocol() {
         SSLEngine engine = engine();
-        if (!(engine instanceof ApplicationProtocolAccessor)) {
+        if (engine instanceof ApplicationProtocolAccessor) {
+            return ((ApplicationProtocolAccessor) engine).getNegotiatedApplicationProtocol();
+        }
+        try {
+            String protocol = engine.getApplicationProtocol();
+            return protocol == null || protocol.isEmpty() ? null : protocol;
+        } catch (UnsupportedOperationException ignore) {
+            // This engine does not support ALPN.
             return null;
         }
-
-        return ((ApplicationProtocolAccessor) engine).getNegotiatedApplicationProtocol();
     }
 
     /**
