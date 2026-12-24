@@ -204,6 +204,7 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
     private String endpointIdentificationAlgorithm;
     private List<SNIServerName> serverNames;
     private String[] groups;
+    private String[] signatureSchemes;
     private AlgorithmConstraints algorithmConstraints;
 
     // Mark as volatile as accessed by checkSniHostnameMatch(...).
@@ -2300,6 +2301,9 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
         if (groups != null) {
             OpenSslParametersUtil.setNamesGroups(sslParameters, groups.clone());
         }
+        if (signatureSchemes != null) {
+            OpenSslParametersUtil.setSignatureSchemes(sslParameters, signatureSchemes.clone());
+        }
         if (!destroyed) {
             sslParameters.setUseCipherSuitesOrder((SSL.getOptions(ssl) & SSL.SSL_OP_CIPHER_SERVER_PREFERENCE) != 0);
         }
@@ -2353,6 +2357,35 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
                     throw new UnsupportedOperationException();
                 }
                 this.groups = groups;
+            }
+            String[] signatureSchemes = OpenSslParametersUtil.getSignatureSchemes(sslParameters);
+            // Skip the signature schemes if they are unchanged, for example when the SSLParameters were obtained from
+            // getSSLParameters() to change something else.
+            if (signatureSchemes != null && !Arrays.equals(signatureSchemes, this.signatureSchemes)) {
+                if (signatureSchemes.length == 0) {
+                    throw new IllegalArgumentException("signatureSchemes must not be empty");
+                }
+                Set<Integer> schemes = new LinkedHashSet<Integer>(signatureSchemes.length);
+                for (String signatureScheme : signatureSchemes) {
+                    int scheme = signatureScheme == null ? -1 : SignatureSchemeConverter.toOpenSsl(signatureScheme);
+                    if (scheme < 0) {
+                        throw new IllegalArgumentException("Unsupported signature scheme: " + signatureScheme);
+                    }
+                    if (!schemes.add(scheme)) {
+                        throw new IllegalArgumentException("signatureSchemes contains a duplicate");
+                    }
+                }
+                int[] prefs = new int[schemes.size()];
+                int index = 0;
+                for (int scheme : schemes) {
+                    prefs[index++] = scheme;
+                }
+                if (!SSL.setVerifyAlgorithmPrefs(ssl, prefs)) {
+                    // Remove the error the native library left behind, it would make a later handshake fail.
+                    SSL.clearError();
+                    throw new UnsupportedOperationException();
+                }
+                this.signatureSchemes = signatureSchemes;
             }
             if (sslParameters.getUseCipherSuitesOrder()) {
                 SSL.setOptions(ssl, SSL.SSL_OP_CIPHER_SERVER_PREFERENCE);
