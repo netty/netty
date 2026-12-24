@@ -9,6 +9,8 @@ ENV SOURCE_DIR /root/source
 
 # Update to use the vault
 RUN sed -i -e 's/^mirrorlist/#mirrorlist/g' -e 's/^#baseurl=http:\/\/mirror.centos.org\/centos\/$releasever\//baseurl=https:\/\/linuxsoft.cern.ch\/centos-vault\/\/7.6.1810\//g' /etc/yum.repos.d/CentOS-Base.repo
+# Fall back to a second mirror, yum gives up after one failed download when there is only one.
+RUN sed -i -E 's#^baseurl=https://linuxsoft.cern.ch/centos-vault//7.6.1810/(.*)#&\n        https://vault.centos.org/7.6.1810/\1#' /etc/yum.repos.d/CentOS-Base.repo
 
 # Install requirements
 RUN yum install -y binutils wget tar git make redhat-lsb-core autoconf automake libtool glibc-devel libaio-devel openssl-devel apr-devel lksctp-tools unzip zip
