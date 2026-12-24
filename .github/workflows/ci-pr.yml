@@ -427,8 +427,10 @@ jobs:
         include:
           - setup: macos-x86_64-java8-boringssl
             os: macos-15-intel
-          - setup: macos-aarch64-java8-boringssl
+            java: '8'
+          - setup: macos-aarch64-java21-boringssl
             os: macos-15
+            java: '21'
 
     runs-on: ${{ matrix.os }}
     name:  ${{ matrix.setup }}  build
@@ -438,12 +440,15 @@ jobs:
       # Pinned to v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
+      # The aarch64 job uses JDK 21 and not 8: AES-GCM is ~25x slower on aarch64 with JDK 11 / 17 than with JDK 21+,
+      # which made the SSL echo tests of the kqueue transport ~5x slower. The x86_64 job stays on JDK 8 so the macOS
+      # build still covers it, and the Linux jobs cover the other JDKs.
       # Pinned to v6.0.1
-      - name: Set up JDK 8
+      - name: Set up JDK ${{ matrix.java }}
         uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
         with:
           distribution: 'zulu'
-          java-version: '8'
+          java-version: ${{ matrix.java }}
 
       # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
       - name: Use Google Maven Central mirror
