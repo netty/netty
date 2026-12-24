@@ -79,51 +79,61 @@ public class WebSocketClientExtensionHandler implements ChannelInboundHandler, C
     public void channelRead(ChannelHandlerContext ctx, Object msg)
             throws Exception {
         if (msg instanceof HttpResponse) {
-            HttpResponse response = (HttpResponse) msg;
-
-            if (WebSocketExtensionUtil.isWebsocketUpgrade(response.headers())) {
-                String extensionsHeader = response.headers().getAsString(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
-
-                if (extensionsHeader != null) {
-                    List<WebSocketExtensionData> extensions =
-                            WebSocketExtensionUtil.extractExtensions(extensionsHeader);
-                    List<WebSocketClientExtension> validExtensions =
-                            new ArrayList<WebSocketClientExtension>(extensions.size());
-                    int rsv = 0;
-
-                    for (WebSocketExtensionData extensionData : extensions) {
-                        Iterator<WebSocketClientExtensionHandshaker> extensionHandshakersIterator =
-                                extensionHandshakers.iterator();
-                        WebSocketClientExtension validExtension = null;
-
-                        while (validExtension == null && extensionHandshakersIterator.hasNext()) {
-                            WebSocketClientExtensionHandshaker extensionHandshaker =
-                                    extensionHandshakersIterator.next();
-                            validExtension = extensionHandshaker.handshakeExtension(extensionData);
-                        }
-
-                        if (validExtension != null && ((validExtension.rsv() & rsv) == 0)) {
-                            rsv = rsv | validExtension.rsv();
-                            validExtensions.add(validExtension);
-                        } else {
-                            ReferenceCountUtil.release(response);
-                            throw new CodecException(
-                                    "invalid WebSocket Extension handshake for \"" + extensionsHeader + '"');
-                        }
-                    }
-
-                    for (WebSocketClientExtension validExtension : validExtensions) {
-                        WebSocketExtensionDecoder decoder = validExtension.newExtensionDecoder();
-                        WebSocketExtensionEncoder encoder = validExtension.newExtensionEncoder();
-                        ctx.pipeline().addAfter(ctx.name(), decoder.getClass().getName(), decoder);
-                        ctx.pipeline().addAfter(ctx.name(), encoder.getClass().getName(), encoder);
-                    }
+            boolean release = true;
+            try {
+                negotiateExtensions(ctx, (HttpResponse) msg);
+                release = false;
+            } finally {
+                if (release) {
+                    // The response was not passed on, so nobody else will release it.
+                    ReferenceCountUtil.release(msg);
                 }
-
-                ctx.pipeline().remove(ctx.name());
             }
         }
         ctx.fireChannelRead(msg);
+    }
+
+    private void negotiateExtensions(ChannelHandlerContext ctx, HttpResponse response) {
+        if (WebSocketExtensionUtil.isWebsocketUpgrade(response.headers())) {
+            String extensionsHeader = response.headers().getAsString(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
+
+            if (extensionsHeader != null) {
+                List<WebSocketExtensionData> extensions =
+                        WebSocketExtensionUtil.extractExtensions(extensionsHeader);
+                List<WebSocketClientExtension> validExtensions =
+                        new ArrayList<WebSocketClientExtension>(extensions.size());
+                int rsv = 0;
+
+                for (WebSocketExtensionData extensionData : extensions) {
+                    Iterator<WebSocketClientExtensionHandshaker> extensionHandshakersIterator =
+                            extensionHandshakers.iterator();
+                    WebSocketClientExtension validExtension = null;
+
+                    while (validExtension == null && extensionHandshakersIterator.hasNext()) {
+                        WebSocketClientExtensionHandshaker extensionHandshaker =
+                                extensionHandshakersIterator.next();
+                        validExtension = extensionHandshaker.handshakeExtension(extensionData);
+                    }
+
+                    if (validExtension != null && ((validExtension.rsv() & rsv) == 0)) {
+                        rsv = rsv | validExtension.rsv();
+                        validExtensions.add(validExtension);
+                    } else {
+                        throw new CodecException(
+                                "invalid WebSocket Extension handshake for \"" + extensionsHeader + '"');
+                    }
+                }
+
+                for (WebSocketClientExtension validExtension : validExtensions) {
+                    WebSocketExtensionDecoder decoder = validExtension.newExtensionDecoder();
+                    WebSocketExtensionEncoder encoder = validExtension.newExtensionEncoder();
+                    ctx.pipeline().addAfter(ctx.name(), decoder.getClass().getName(), decoder);
+                    ctx.pipeline().addAfter(ctx.name(), encoder.getClass().getName(), encoder);
+                }
+            }
+
+            ctx.pipeline().remove(ctx.name());
+        }
     }
 }
 
