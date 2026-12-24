@@ -247,7 +247,7 @@ public final class IoUringIoHandlerConfig {
      * @return the copy of buffer ring configurations.
      */
     public List<IoUringBufferRingConfig> getBufferRingConfigs() {
-        return new ArrayList<>(bufferRingConfigs);
+        return bufferRingConfigs == null ? new ArrayList<>() : new ArrayList<>(bufferRingConfigs);
     }
 
     boolean needRegisterIowqMaxWorker() {
