@@ -109,6 +109,7 @@ public final class IoUringIoHandlerConfig {
     private int maxUnboundedWorker;
     private Set<IoUringBufferRingConfig> bufferRingConfigs;
     private boolean singleIssuer = true;
+    private boolean msgRingWakeup = IoUring.isMsgRingWakeupEnabled();
 
     public IoUringIoHandlerConfig() { }
 
@@ -119,6 +120,7 @@ public final class IoUringIoHandlerConfig {
         this.maxUnboundedWorker = config.maxUnboundedWorker;
         this.bufferRingConfigs = config.bufferRingConfigs == null ? null : new HashSet<>(config.bufferRingConfigs);
         this.singleIssuer = config.singleIssuer;
+        this.msgRingWakeup = config.msgRingWakeup;
     }
     /**
      * Return the ring size of the io_uring instance.
@@ -266,6 +268,16 @@ public final class IoUringIoHandlerConfig {
         return singleIssuer;
     }
 
+    // Visible for testing, so we can test both ways of waking up the event loop.
+    IoUringIoHandlerConfig setMsgRingWakeup(boolean msgRingWakeup) {
+        this.msgRingWakeup = msgRingWakeup;
+        return this;
+    }
+
+    boolean msgRingWakeup() {
+        return msgRingWakeup;
+    }
+
     IoUringIoHandlerConfig verifyAndClone() {
         // Ensure that we load all native bits as otherwise it may fail when try to use native methods in IovArray
         IoUring.ensureAvailability();
@@ -278,6 +290,10 @@ public final class IoUringIoHandlerConfig {
         }
 
         Set<IoUringBufferRingConfig> bufferRingConfigs = getInternBufferRingConfigs();
+        if (msgRingWakeup && !IoUring.isRegisterSendMsgRingSupported()) {
+            throw new UnsupportedOperationException("IORING_REGISTER_SEND_MSG_RING is not supported");
+        }
+
         if (bufferRingConfigs != null && !bufferRingConfigs.isEmpty() && !IoUring.isRegisterBufferRingSupported()) {
             throw new UnsupportedOperationException("IORING_REGISTER_PBUF_RING is not supported");
         }

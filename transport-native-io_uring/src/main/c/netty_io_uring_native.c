@@ -528,6 +528,32 @@ static jint netty_io_uring_register_ring_fds(JNIEnv *env, jclass clazz, jint rin
     return ret < 0 ? -errno : -EINVAL;
 }
 
+// Defined here so we don't depend on the io_uring.h version we compile against.
+#define NETTY_IORING_OP_MSG_RING 40
+#define NETTY_IORING_MSG_DATA 0
+#define NETTY_IORING_REGISTER_SEND_MSG_RING 31
+
+// Posts a CQE with the given user_data and res to the ring, without needing a ring of our own. This can be called from
+// any thread. Supported since Linux 6.13.
+static jint netty_io_uring_send_msg_ring(JNIEnv *env, jclass clazz, jint ringFd, jlong userData, jint res) {
+    // The kernel always copies a full 64 byte SQE and rejects the request if unused fields are not 0. Our io_uring.h
+    // may define an older and so smaller struct io_uring_sqe, so make sure all 64 bytes are zeroed.
+    union {
+        struct io_uring_sqe sqe;
+        uint8_t bytes[64];
+    } msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.sqe.opcode = NETTY_IORING_OP_MSG_RING;
+    msg.sqe.fd = ringFd;
+    msg.sqe.addr = NETTY_IORING_MSG_DATA;
+    msg.sqe.len = (__u32) res;
+    msg.sqe.off = (__u64) userData;
+
+    // -1 as we don't send from a ring.
+    int ret = sys_io_uring_register(-1, NETTY_IORING_REGISTER_SEND_MSG_RING, &msg.sqe, 1);
+    return ret < 0 ? -errno : ret;
+}
+
 static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
                                            jint ringFd, jint nentries,
                                            jshort bgid, jint flags) {
@@ -984,6 +1010,7 @@ static const JNINativeMethod method_table[] = {
     {"ioUringRegisterIoWqMaxWorkers","(III)I", (void*) netty_io_uring_register_iowq_max_workers },
     {"ioUringRegisterEnableRings","(I)I", (void*) netty_io_uring_register_enable_rings },
     {"ioUringRegisterRingFds","(I)I", (void*) netty_io_uring_register_ring_fds },
+    {"ioUringSendMsgRing","(IJI)I", (void*) netty_io_uring_send_msg_ring },
     {"ioUringProbe0", "(I)[I", (void *) netty_io_uring_probe0},
     {"ioUringExit", "(JIJIJIII)V", (void *) netty_io_uring_ring_buffer_exit},
     {"createFile", "(Ljava/lang/String;)I", (void *) netty_create_file},

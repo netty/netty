@@ -50,11 +50,13 @@ public final class IoUring {
     private static final boolean IORING_REGISTER_BUFFER_RING_SUPPORTED;
     private static final boolean IORING_REGISTER_BUFFER_RING_INC_SUPPORTED;
     private static final boolean IORING_ENTER_NO_IOWAIT_SUPPORTED;
+    private static final boolean IORING_REGISTER_SEND_MSG_RING_SUPPORTED;
     private static final boolean IORING_ACCEPT_MULTISHOT_ENABLED;
     private static final boolean IORING_RECV_MULTISHOT_ENABLED;
     private static final boolean IORING_RECVSEND_BUNDLE_ENABLED;
     private static final boolean IORING_POLL_ADD_MULTISHOT_ENABLED;
     private static final boolean IORING_ENTER_NO_IOWAIT_ENABLED;
+    private static final boolean IORING_MSG_RING_WAKEUP_ENABLED;
     static final int NUM_ELEMENTS_IOVEC;
     static final int DEFAULT_RING_SIZE;
     static final int DEFAULT_CQ_SIZE;
@@ -86,6 +88,7 @@ public final class IoUring {
         boolean registerBufferRingSupported = false;
         boolean registerBufferRingIncSupported = false;
         boolean enterNoIoWaitSupported = false;
+        boolean sendMsgRingSupported = false;
         int numElementsIoVec = 10;
         int pendingOpsInitialCapacity;
 
@@ -142,6 +145,7 @@ public final class IoUring {
                         registerBufferRingSupported = Native.isRegisterBufferRingSupported(ringBuffer.fd(), 0);
                         registerBufferRingIncSupported = Native.isRegisterBufferRingSupported(ringBuffer.fd(),
                                 Native.IOU_PBUF_RING_INC);
+                        sendMsgRingSupported = Native.isSendMsgRingSupported(ringBuffer.fd());
                     } finally {
                         if (ringBuffer != null) {
                             try {
@@ -180,6 +184,7 @@ public final class IoUring {
         IORING_REGISTER_BUFFER_RING_SUPPORTED = registerBufferRingSupported;
         IORING_REGISTER_BUFFER_RING_INC_SUPPORTED = registerBufferRingIncSupported;
         IORING_ENTER_NO_IOWAIT_SUPPORTED = enterNoIoWaitSupported;
+        IORING_REGISTER_SEND_MSG_RING_SUPPORTED = sendMsgRingSupported;
 
         IORING_ACCEPT_MULTISHOT_ENABLED = IORING_ACCEPT_MULTISHOT_SUPPORTED && SystemPropertyUtil.getBoolean(
                 "io.netty.iouring.acceptMultiShotEnabled", true);
@@ -194,6 +199,9 @@ public final class IoUring {
                "io.netty.iouring.pollAddMultishotEnabled", true);
         IORING_ENTER_NO_IOWAIT_ENABLED = IORING_ENTER_NO_IOWAIT_SUPPORTED && SystemPropertyUtil.getBoolean(
                 "io.netty.iouring.enterNoIoWaitEnabled", false);
+        // Wake up the event loop by posting a completion to its ring directly, instead of writing to an eventfd.
+        IORING_MSG_RING_WAKEUP_ENABLED = IORING_REGISTER_SEND_MSG_RING_SUPPORTED && SystemPropertyUtil.getBoolean(
+                "io.netty.iouring.msgRingWakeupEnabled", true);
         NUM_ELEMENTS_IOVEC = numElementsIoVec;
 
         DEFAULT_RING_SIZE =  Math.max(16, SystemPropertyUtil.getInt("io.netty.iouring.ringSize", 128));
@@ -355,6 +363,20 @@ public final class IoUring {
         return IORING_REGISTER_BUFFER_RING_INC_SUPPORTED;
     }
 
+    static boolean isRegisterSendMsgRingSupported() {
+        return IORING_REGISTER_SEND_MSG_RING_SUPPORTED;
+    }
+
+    /**
+     * Returns if {@code IORING_REGISTER_SEND_MSG_RING} is used to wake up the event loop by default, instead of
+     * writing to an eventfd.
+     *
+     * @return {@code true} if enabled, {@code false} otherwise.
+     */
+    static boolean isMsgRingWakeupEnabled() {
+        return IORING_MSG_RING_WAKEUP_ENABLED;
+    }
+
     static boolean isIoringEnterNoIoWaitSupported() {
         return IORING_ENTER_NO_IOWAIT_SUPPORTED;
     }
@@ -451,7 +473,8 @@ public final class IoUring {
                 + ", REGISTER_BUFFER_RING_INC_SUPPORTED=" + IORING_REGISTER_BUFFER_RING_INC_SUPPORTED
                 + ", SEND_ZC_SUPPORTED=" + IORING_SEND_ZC_SUPPORTED
                 + ", SENDMSG_ZC_SUPPORTED=" + IORING_SENDMSG_ZC_SUPPORTED
-                + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED;
+                + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED
+                + ", REGISTER_SEND_MSG_RING_SUPPORTED=" + IORING_REGISTER_SEND_MSG_RING_SUPPORTED;
     }
 
     /**
