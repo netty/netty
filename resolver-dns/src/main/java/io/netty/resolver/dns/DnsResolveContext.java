@@ -264,7 +264,7 @@ abstract class DnsResolveContext<T> {
                             newPromise.addListener(this);
                             doSearchDomainQuery(hostname + '.' + searchDomains[searchDomainIdx++], newPromise);
                         } else if (!startWithoutSearchDomain) {
-                            internalResolve(hostname, promise);
+                            doSearchDomainQuery(hostname, promise);
                         } else {
                             promise.tryFailure(new SearchDomainUnknownHostException(cause, hostname, expectedTypes,
                                     searchDomains));
@@ -575,7 +575,8 @@ abstract class DnsResolveContext<T> {
         });
         DnsCache resolveCache = resolveCache();
         if (!DnsNameResolver.doResolveAllCached(nameServerName, additionals, resolverPromise, resolveCache,
-                parent.searchDomains(), parent.ndots(), parent.resolvedInternetProtocolFamiliesUnsafe())) {
+                parent.searchDomains(), parent.ndots(), parent.resolvedInternetProtocolFamiliesUnsafe(),
+                parent.usesSearchDomains(nameServerName))) {
 
             new DnsAddressResolveContext(parent, channel,
                     originalPromise, nameServerName, additionals, parent.newNameServerAddressStream(nameServerName),
@@ -1176,12 +1177,13 @@ abstract class DnsResolveContext<T> {
             }
         }
         final UnknownHostException unknownHostException = new UnknownHostException(buf.toString());
-        if (cause == null) {
-            // Only cache if the failure was not because of an IO error / timeout that was caused by the query
-            // itself.
-            cache(hostname, additionals, unknownHostException);
-        } else {
+        if (cause != null) {
             unknownHostException.initCause(cause);
+        }
+        if (cause == null || cause == NXDOMAIN_CAUSE_QUERY_FAILED_EXCEPTION) {
+            // Do not cache if the failure was caused by an IO error / timeout of the query itself or by a SERVFAIL, as
+            // these may be temporary. NXDOMAIN on the other hand is a valid answer.
+            cache(hostname, additionals, unknownHostException);
         }
         promise.tryFailure(unknownHostException);
     }

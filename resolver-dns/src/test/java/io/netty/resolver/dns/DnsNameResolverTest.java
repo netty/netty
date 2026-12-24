@@ -817,6 +817,227 @@ public class DnsNameResolverTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(DnsNameResolverChannelStrategy.class)
+    public void testNxDomainIsCached(DnsNameResolverChannelStrategy strategy) {
+        final AtomicInteger queries = new AtomicInteger();
+        final DnsNameResolver resolver = newResolver(strategy)
+                .searchDomains(Collections.<String>emptyList())
+                .negativeTtl(1000)
+                .dnsQueryLifecycleObserverFactory(question -> {
+                    queries.incrementAndGet();
+                    return NoopDnsQueryLifecycleObserver.INSTANCE;
+                })
+                .build();
+        try {
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolver.resolve("non-existent.netty.io"));
+            int queriesBefore = queries.get();
+            assertThat(queriesBefore).isGreaterThan(0);
+
+            // Both must be answered from the cache, and still report why the lookup failed.
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolver.resolve("non-existent.netty.io"));
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolver.resolveAll("non-existent.netty.io"));
+            assertEquals(queriesBefore, queries.get());
+        } finally {
+            resolver.close();
+        }
+    }
+
+    private static void assertFailsWith(DnsResponseCode code, Future<?> future) {
+        Throwable cause = future.awaitUninterruptibly().cause();
+        assertInstanceOf(UnknownHostException.class, cause);
+        DnsErrorCauseException errorCause = assertInstanceOf(DnsErrorCauseException.class, cause.getCause());
+        assertEquals(code, errorCause.getCode());
+    }
+
+    @ParameterizedTest
+    @EnumSource(DnsNameResolverChannelStrategy.class)
+    public void testServFailIsNotCached(DnsNameResolverChannelStrategy strategy) throws Exception {
+        final AtomicBoolean fail = new AtomicBoolean(true);
+        final TestDnsServer dnsServer2 = new TestDnsServer(new RecordStore() {
+            @Override
+            public Set<ResourceRecord> getRecords(QuestionRecord question) throws DnsException {
+                if (fail.get()) {
+                    throw new DnsException(ResponseCode.SERVER_FAILURE);
+                }
+                ResourceRecordModifier rm = new ResourceRecordModifier();
+                rm.setDnsClass(RecordClass.IN);
+                rm.setDnsName(question.getDomainName());
+                rm.setDnsTtl(100);
+                rm.setDnsType(RecordType.A);
+                rm.put(DnsAttribute.IP_ADDRESS, "10.0.0.1");
+                return Collections.singleton(rm.getEntry());
+            }
+        });
+        dnsServer2.start();
+        DnsNameResolver resolver = null;
+        try {
+            resolver = newResolver(strategy, true, null, dnsServer2)
+                    .resolvedAddressTypes(ResolvedAddressTypes.IPV4_ONLY)
+                    .searchDomains(Collections.<String>emptyList())
+                    .negativeTtl(1000)
+                    .build();
+            assertFailsWith(DnsResponseCode.SERVFAIL, resolver.resolve("some.netty.io"));
+
+            // The failure may be temporary, so the next lookup must ask the server again.
+            fail.set(false);
+            assertEquals("10.0.0.1", resolver.resolve("some.netty.io").syncUninterruptibly().getNow().getHostAddress());
+        } finally {
+            if (resolver != null) {
+                resolver.close();
+            }
+            dnsServer2.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(DnsNameResolverChannelStrategy.class)
+    public void testCachedNxDomainDoesNotShadowSearchDomain(DnsNameResolverChannelStrategy strategy) throws Exception {
+        // The hostname has enough dots to be queried before the search domains, so its NXDOMAIN is cached first.
+        final String hostname = "service.namespace";
+        final AtomicInteger queries = new AtomicInteger();
+        final TestDnsServer dnsServer2 = new TestDnsServer(Collections.singleton(hostname + ".netty.io"));
+        dnsServer2.start();
+        DnsNameResolver resolver = null;
+        try {
+            resolver = newResolver(strategy, true, null, dnsServer2)
+                    .resolvedAddressTypes(ResolvedAddressTypes.IPV4_ONLY)
+                    .searchDomains(Collections.singletonList("netty.io"))
+                    .ndots(1)
+                    .negativeTtl(1000)
+                    .dnsQueryLifecycleObserverFactory(question -> {
+                        queries.incrementAndGet();
+                        return NoopDnsQueryLifecycleObserver.INSTANCE;
+                    })
+                    .build();
+            assertNotNull(resolver.resolve(hostname).syncUninterruptibly().getNow());
+            int queriesBefore = queries.get();
+
+            // The cached NXDOMAIN must not hide the address that was found, and cached, for the search domain.
+            assertNotNull(resolver.resolve(hostname).syncUninterruptibly().getNow());
+            assertThat(resolver.resolveAll(hostname).syncUninterruptibly().getNow()).isNotEmpty();
+            assertEquals(queriesBefore, queries.get());
+        } finally {
+            if (resolver != null) {
+                resolver.close();
+            }
+            dnsServer2.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(DnsNameResolverChannelStrategy.class)
+    public void testCachedNxDomainDoesNotHideSearchDomainAfterServFail(DnsNameResolverChannelStrategy strategy)
+            throws Exception {
+        // The hostname has not enough dots, so it is only queried as is after the search domain failed.
+        final String hostname = "service";
+        final AtomicBoolean fail = new AtomicBoolean(true);
+        final AtomicInteger queries = new AtomicInteger();
+        final TestDnsServer dnsServer2 = new TestDnsServer(new RecordStore() {
+            @Override
+            public Set<ResourceRecord> getRecords(QuestionRecord question) throws DnsException {
+                if (!question.getDomainName().equals(hostname + ".netty.io")) {
+                    throw new DnsException(ResponseCode.NAME_ERROR);
+                }
+                if (fail.get()) {
+                    throw new DnsException(ResponseCode.SERVER_FAILURE);
+                }
+                ResourceRecordModifier rm = new ResourceRecordModifier();
+                rm.setDnsClass(RecordClass.IN);
+                rm.setDnsName(question.getDomainName());
+                rm.setDnsTtl(100);
+                rm.setDnsType(RecordType.A);
+                rm.put(DnsAttribute.IP_ADDRESS, "10.0.0.1");
+                return Collections.singleton(rm.getEntry());
+            }
+        });
+        dnsServer2.start();
+        DnsNameResolver resolver = null;
+        try {
+            resolver = newResolver(strategy, true, null, dnsServer2)
+                    .resolvedAddressTypes(ResolvedAddressTypes.IPV4_ONLY)
+                    .searchDomains(Collections.singletonList("netty.io"))
+                    .ndots(1)
+                    .negativeTtl(1000)
+                    .dnsQueryLifecycleObserverFactory(question -> {
+                        queries.incrementAndGet();
+                        return NoopDnsQueryLifecycleObserver.INSTANCE;
+                    })
+                    .build();
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolver.resolve(hostname));
+
+            // The NXDOMAIN of the hostname itself is cached, but the search domain must be queried again.
+            fail.set(false);
+            assertEquals("10.0.0.1", resolver.resolve(hostname).syncUninterruptibly().getNow().getHostAddress());
+
+            // If the hostname and the search domain do not exist both must be answered from the cache.
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolver.resolve("other"));
+            int queriesBefore = queries.get();
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolver.resolve("other"));
+            assertFailsWith(DnsResponseCode.NXDOMAIN, resolver.resolveAll("other"));
+            assertEquals(queriesBefore, queries.get());
+        } finally {
+            if (resolver != null) {
+                resolver.close();
+            }
+            dnsServer2.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(DnsNameResolverChannelStrategy.class)
+    public void testCachedNxDomainDoesNotHideSearchDomainOfNameServer(DnsNameResolverChannelStrategy strategy)
+            throws Exception {
+        // The name server is cached with a name that can only be resolved with a search domain.
+        final String nameServer = "ns.corp";
+        final TestDnsServer dnsServer2 = new TestDnsServer(new RecordStore() {
+            @Override
+            public Set<ResourceRecord> getRecords(QuestionRecord question) throws DnsException {
+                String name = question.getDomainName();
+                if (!name.equals(nameServer + ".netty.io") && !name.endsWith(".example.com")) {
+                    throw new DnsException(ResponseCode.NAME_ERROR);
+                }
+                ResourceRecordModifier rm = new ResourceRecordModifier();
+                rm.setDnsClass(RecordClass.IN);
+                rm.setDnsName(name);
+                rm.setDnsTtl(100);
+                rm.setDnsType(RecordType.A);
+                rm.put(DnsAttribute.IP_ADDRESS, "127.0.0.1");
+                return Collections.singleton(rm.getEntry());
+            }
+        });
+        dnsServer2.start();
+        final int port = dnsServer2.localAddress().getPort();
+        DnsNameResolver resolver = null;
+        try {
+            AuthoritativeDnsServerCache nsCache = new DefaultAuthoritativeDnsServerCache();
+            nsCache.cache("example.com.", InetSocketAddress.createUnresolved(nameServer, port), 10000, group.next());
+            DnsServerAddressStreamProvider provider =
+                    new SingletonDnsServerAddressStreamProvider(dnsServer2.localAddress());
+            resolver = new DnsNameResolver(
+                    group.next(), new ReflectiveChannelFactory<DatagramChannel>(NioDatagramChannel.class), null,
+                    false, new DefaultDnsCache(0, Integer.MAX_VALUE, 1000), NoopDnsCnameCache.INSTANCE,
+                    nsCache, null, NoopDnsQueryLifecycleObserverFactory.INSTANCE, 5000,
+                    ResolvedAddressTypes.IPV4_ONLY, true, 10, true, 4096, false,
+                    HostsFileEntriesResolver.DEFAULT, provider, new ThreadLocalNameServerAddressStream(provider),
+                    new String[] { "netty.io" }, 1, true, false, 0, strategy) {
+                @Override
+                InetSocketAddress newRedirectServerAddress(InetAddress server) {
+                    return new InetSocketAddress(server, port);
+                }
+            };
+            assertNotNull(resolver.resolve("first.example.com.").syncUninterruptibly().getNow());
+
+            // The NXDOMAIN of the name server without the search domain is cached, but the server must still be used.
+            assertNotNull(resolver.resolve("second.example.com.").syncUninterruptibly().getNow());
+        } finally {
+            if (resolver != null) {
+                resolver.close();
+            }
+            dnsServer2.stop();
+        }
+    }
+
     private static UnknownHostException resolveNonExistentDomain(DnsNameResolver resolver) {
         Exception e = assertThrows(Exception.class, () -> resolver.resolve("non-existent.netty.io").sync());
         assertInstanceOf(UnknownHostException.class, e);
