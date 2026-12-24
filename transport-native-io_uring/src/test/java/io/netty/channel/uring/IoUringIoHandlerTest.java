@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -176,7 +177,9 @@ public class IoUringIoHandlerTest {
     public void testDestroyWaitsForEventFdRead() throws Exception {
         // Use a tiny ring and only a few iterations: the kernel releases the memory of a closed ring asynchronously, so
         // creating many rings in a row can hit the memlock / memory limits of CI runners (ENOMEM in io_uring_setup).
-        IoHandlerFactory factory = IoUringIoHandler.newFactory(4);
+        // This tests the eventfd based wakeup, so make sure we use it.
+        IoHandlerFactory factory = IoUringIoHandler.newFactory(
+                new IoUringIoHandlerConfig().setRingSize(4).setMsgRingWakeup(false));
         for (int i = 0; i < 10; i++) {
             IoUringIoHandler handler = (IoUringIoHandler) factory.newHandler(
                     new ThreadAwareExecutor() {
@@ -221,7 +224,8 @@ public class IoUringIoHandlerTest {
     @Timeout(value = 1, unit = TimeUnit.MINUTES)
     public void testDestroyWaitsForEventFdReadWithPendingWakeup() throws Exception {
         // Use a tiny ring and only a few iterations, see testDestroyWaitsForEventFdRead.
-        IoHandlerFactory factory = IoUringIoHandler.newFactory(4);
+        IoHandlerFactory factory = IoUringIoHandler.newFactory(
+                new IoUringIoHandlerConfig().setRingSize(4).setMsgRingWakeup(false));
         for (int i = 0; i < 10; i++) {
             IoUringIoHandler handler = (IoUringIoHandler) factory.newHandler(
                     new ThreadAwareExecutor() {
@@ -374,6 +378,106 @@ public class IoUringIoHandlerTest {
         } finally {
             fd.close();
         }
+    }
+
+    @Test
+    // A regression blocks in io_uring_enter(...), which can't be interrupted. Run in a separate thread, so the test
+    // still fails instead of hanging the build.
+    @Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @DisabledIf("msgRingWakeupUnsupported")
+    public void testMsgRingWakeupBeforeInitialize() {
+        IoUringIoHandler handler = (IoUringIoHandler) IoUringIoHandler.newFactory(
+                new IoUringIoHandlerConfig().setRingSize(4).setMsgRingWakeup(true)).newHandler(
+                new ThreadAwareExecutor() {
+                    @Override
+                    public boolean isExecutorThread(Thread thread) {
+                        // Not the executor thread, so wakeup() sends a wakeup.
+                        return false;
+                    }
+
+                    @Override
+                    public void execute(Runnable command) {
+                        command.run();
+                    }
+                });
+        // The ring is not enabled yet, so we can't send the wakeup. This must not stop later wakeups.
+        handler.wakeup();
+        handler.initialize();
+        try {
+            handler.wakeup();
+            // Blocks until the wakeup arrives, there is no deadline.
+            assertEquals(0, handler.run(new IoHandlerContext() {
+                @Override
+                public boolean canBlock() {
+                    return true;
+                }
+
+                @Override
+                public long delayNanos(long currentTimeNanos) {
+                    return Long.MAX_VALUE;
+                }
+
+                @Override
+                public long deadlineNanos() {
+                    return -1;
+                }
+            }));
+        } finally {
+            handler.prepareToDestroy();
+            handler.destroy();
+        }
+    }
+
+    // With the eventfd based wakeup, a request that never completes and was submitted before prepareToDestroy() also
+    // holds back the eventfd read, which destroy() has to wait for (see testDestroyDoesNotWaitForeverForDrain). The
+    // wakeups that are posted to the ring don't need such a read, so destroy() must not wait forever here.
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    @DisabledIf("msgRingWakeupUnsupported")
+    public void testDestroyWithMsgRingWakeupDoesNotWaitForeverForDrain() throws Exception {
+        IoUringIoHandler handler = (IoUringIoHandler) IoUringIoHandler.newFactory(
+                new IoUringIoHandlerConfig().setRingSize(4).setMsgRingWakeup(true)).newHandler(
+                new ThreadAwareExecutor() {
+                    @Override
+                    public boolean isExecutorThread(Thread thread) {
+                        return true;
+                    }
+
+                    @Override
+                    public void execute(Runnable command) {
+                        command.run();
+                    }
+                });
+        handler.initialize();
+        FileDescriptor fd = Native.newBlockingEventFd();
+        try {
+            AtomicBoolean completed = new AtomicBoolean();
+            IoRegistration registration = handler.register(new IoUringIoHandle() {
+                @Override
+                public void handle(IoRegistration registration, IoEvent ioEvent) {
+                    completed.set(true);
+                }
+
+                @Override
+                public void close() {
+                    // Noop, so the poll stays in flight.
+                }
+            });
+            // Nobody ever writes to the eventfd, so this poll and so both drains will never complete.
+            registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
+            runOnceWithoutBlocking(handler);
+            handler.prepareToDestroy();
+            handler.destroy();
+
+            assertThat(handler.pendingDrains()).isPositive();
+            assertFalse(completed.get());
+        } finally {
+            fd.close();
+        }
+    }
+
+    private static boolean msgRingWakeupUnsupported() {
+        return !IoUring.isRegisterSendMsgRingSupported();
     }
 
     private static IoUringIoHandler newHandlerForDestroyTest() {
