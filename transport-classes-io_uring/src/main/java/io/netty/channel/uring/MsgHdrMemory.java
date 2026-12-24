@@ -134,6 +134,37 @@ final class MsgHdrMemory {
     }
 
     /**
+     * Prepares this {@code msghdr} for a multishot receive with a buffer ring. The kernel only uses it to know how
+     * large the name and control areas in each selected buffer are, see {@link RecvmsgOut}, and copies it when we
+     * submit the request.
+     */
+    void setForMultishotReceive(LinuxSocket socket) {
+        MsgHdr.set(msgHdrMemory, socketAddrMemory, multishotNameAreaLength(socket), 0, 0, null, 0, (short) 0);
+        MsgHdr.setControlForReceive(msgHdrMemory, Buffer.memoryAddress(cmsgDataMemory), CMSG_BUFFER_SIZE);
+    }
+
+    /**
+     * The length of the name area in each buffer that the kernel selects for a multishot receive.
+     */
+    static int multishotNameAreaLength(LinuxSocket socket) {
+        return socket.isIpv6() ? Native.SIZEOF_SOCKADDR_IN6 : Native.SIZEOF_SOCKADDR_IN;
+    }
+
+    /**
+     * The length of the control area in each buffer that the kernel selects for a multishot receive.
+     */
+    static int multishotControlAreaLength() {
+        return CMSG_BUFFER_SIZE;
+    }
+
+    /**
+     * {@code CMSG_DATA(cmsg) - cmsg}, the offset of the data in a control message.
+     */
+    int cmsgDataOffset() {
+        return cmsgDataOffset;
+    }
+
+    /**
      * Returns {@code true} if the datagram did not fit into the buffer and so was truncated. Only valid after a
      * receive that was prepared with {@link #setForReceive(LinuxSocket, long, int)}.
      */

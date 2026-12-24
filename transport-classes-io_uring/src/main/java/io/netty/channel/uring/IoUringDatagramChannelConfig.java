@@ -35,6 +35,7 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
     private boolean activeOnOpen;
     private volatile int maxDatagramSize;
     private volatile boolean udpGro;
+    private volatile short bufferGroupId = -1;
 
     IoUringDatagramChannelConfig(AbstractIoUringChannel channel) {
         super(channel, new FixedRecvByteBufAllocator(2048));
@@ -51,7 +52,8 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
                 ChannelOption.IP_TOS, ChannelOption.DATAGRAM_CHANNEL_ACTIVE_ON_REGISTRATION,
                 IoUringChannelOption.SO_REUSEPORT, IoUringChannelOption.IP_FREEBIND,
                 IoUringChannelOption.IP_TRANSPARENT, IoUringChannelOption.MAX_DATAGRAM_PAYLOAD_SIZE,
-                IoUringChannelOption.IP_MULTICAST_ALL, IoUringChannelOption.UDP_GRO);
+                IoUringChannelOption.IP_MULTICAST_ALL, IoUringChannelOption.UDP_GRO,
+                IoUringChannelOption.IO_URING_BUFFER_GROUP_ID);
     }
 
     @SuppressWarnings({ "unchecked", "deprecation" })
@@ -105,6 +107,9 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
         if (option == IoUringChannelOption.UDP_GRO) {
             return (T) Boolean.valueOf(isUdpGro());
         }
+        if (option == IoUringChannelOption.IO_URING_BUFFER_GROUP_ID) {
+            return (T) Short.valueOf(getBufferGroupId());
+        }
         return super.getOption(option);
     }
 
@@ -145,6 +150,8 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
             setIpMulticastAll((Boolean) value);
         } else if (option == IoUringChannelOption.UDP_GRO) {
             setUdpGro((Boolean) value);
+        } else if (option == IoUringChannelOption.IO_URING_BUFFER_GROUP_ID) {
+            setBufferGroupId((Short) value);
         } else {
             return super.setOption(option, value);
         }
@@ -547,6 +554,16 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
             throw new ChannelException(e);
         }
         this.udpGro = gro;
+        return this;
+    }
+
+    short getBufferGroupId() {
+        return bufferGroupId;
+    }
+
+    // See IoUringChannelOption.IO_URING_BUFFER_GROUP_ID. Must be set before the channel is registered.
+    IoUringDatagramChannelConfig setBufferGroupId(short bufferGroupId) {
+        this.bufferGroupId = (short) ObjectUtil.checkPositiveOrZero(bufferGroupId, "bufferGroupId");
         return this;
     }
 
