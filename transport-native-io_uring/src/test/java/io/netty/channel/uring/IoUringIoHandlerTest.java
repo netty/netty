@@ -172,14 +172,17 @@ public class IoUringIoHandlerTest {
     }
 
     // See https://github.com/netty/netty/issues/18483
-    @Test
-    @Timeout(value = 1, unit = TimeUnit.MINUTES)
-    public void testDestroyWaitsForEventFdRead() throws Exception {
+    @ParameterizedTest
+    // A regression blocks in io_uring_enter(...), which can't be interrupted. Run in a separate thread, so the test
+    // still fails instead of hanging the build.
+    @Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @ValueSource(booleans = { true, false })
+    public void testDestroyWithEventFdPoll(boolean multishot) throws Exception {
+        assumeTrue(!multishot || IoUring.isPollAddMultishotSupported());
         // Use a tiny ring and only a few iterations: the kernel releases the memory of a closed ring asynchronously, so
         // creating many rings in a row can hit the memlock / memory limits of CI runners (ENOMEM in io_uring_setup).
-        // This tests the eventfd based wakeup, so make sure we use it.
-        IoHandlerFactory factory = IoUringIoHandler.newFactory(
-                new IoUringIoHandlerConfig().setRingSize(4).setMsgRingWakeup(false));
+        IoHandlerFactory factory = IoUringIoHandler.newFactory(new IoUringIoHandlerConfig().setRingSize(4)
+                .setMsgRingWakeup(false).setEventFdPollMultishot(multishot));
         for (int i = 0; i < 10; i++) {
             IoUringIoHandler handler = (IoUringIoHandler) factory.newHandler(
                     new ThreadAwareExecutor() {
@@ -205,27 +208,30 @@ public class IoUringIoHandlerTest {
                     // Noop
                 }
             });
-            // The eventfd read is only submitted from run(), so run once to make sure a read is actually in flight.
-            // Without this the test would not exercise the eventfd handling in prepareToDestroy() / destroy() at all.
+            // The eventfd poll is only submitted from run(), so run once to make sure it's actually in flight.
             runOnceWithoutBlocking(handler);
-            assertTrue(handler.isEventFdReadPending());
-            // SingleThreadIoEventLoop may call prepareToDestroy() several times in a row before destroy(). Each call
-            // writes to the eventfd and re-arms the eventfd read behind an IOSQE_IO_DRAIN request, so the read can
-            // end up executing in an io-wq worker that still copies into eventfdReadBuf after destroy() returned.
+            assertTrue(handler.isEventFdPollArmed());
+            // ManualIoEventLoop calls prepareToDestroy() several times in a row before destroy(). With the eventfd
+            // read we used before, the kernel could still write to its buffer after destroy() returned. The eventfd
+            // poll must not hold back the drains, or the second call would block forever.
             handler.prepareToDestroy();
             handler.prepareToDestroy();
             handler.destroy();
-            assertFalse(handler.isEventFdReadPending());
+            assertThat(handler.pendingDrains()).isZero();
         }
     }
 
     // See https://github.com/netty/netty/issues/18483
-    @Test
-    @Timeout(value = 1, unit = TimeUnit.MINUTES)
-    public void testDestroyWaitsForEventFdReadWithPendingWakeup() throws Exception {
-        // Use a tiny ring and only a few iterations, see testDestroyWaitsForEventFdRead.
-        IoHandlerFactory factory = IoUringIoHandler.newFactory(
-                new IoUringIoHandlerConfig().setRingSize(4).setMsgRingWakeup(false));
+    @ParameterizedTest
+    // A regression blocks in io_uring_enter(...), which can't be interrupted. Run in a separate thread, so the test
+    // still fails instead of hanging the build.
+    @Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @ValueSource(booleans = { true, false })
+    public void testDestroyWithEventFdPollAndPendingWakeup(boolean multishot) throws Exception {
+        assumeTrue(!multishot || IoUring.isPollAddMultishotSupported());
+        // Use a tiny ring and only a few iterations, see testDestroyWithEventFdPoll.
+        IoHandlerFactory factory = IoUringIoHandler.newFactory(new IoUringIoHandlerConfig().setRingSize(4)
+                .setMsgRingWakeup(false).setEventFdPollMultishot(multishot));
         for (int i = 0; i < 10; i++) {
             IoUringIoHandler handler = (IoUringIoHandler) factory.newHandler(
                     new ThreadAwareExecutor() {
@@ -242,12 +248,89 @@ public class IoUringIoHandlerTest {
                     });
             handler.initialize();
             runOnceWithoutBlocking(handler);
-            assertTrue(handler.isEventFdReadPending());
-            // Close the wakeup gate with an event written but its completion not yet processed. destroy() must wait
-            // for the read to complete, as the kernel may still be copying into the read buffer.
+            assertTrue(handler.isEventFdPollArmed());
+            // Close the wakeup gate with an event written but its completion not yet processed.
             handler.wakeup();
             handler.destroy();
-            assertFalse(handler.isEventFdReadPending());
+            // The eventfd poll must not hold back the drain of destroy().
+            assertThat(handler.pendingDrains()).isZero();
+        }
+    }
+
+    // After prepareToDestroy() the event loop keeps running until the quiet period is over, so it must still be woken
+    // up. prepareToDestroy() cancels the eventfd poll, so it must be armed again.
+    @ParameterizedTest
+    // A regression blocks in io_uring_enter(...), which can't be interrupted. Run in a separate thread, so the test
+    // still fails instead of hanging the build.
+    @Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @ValueSource(booleans = { true, false })
+    public void testEventFdWakeupAfterPrepareToDestroy(boolean multishot) {
+        assumeTrue(!multishot || IoUring.isPollAddMultishotSupported());
+        IoUringIoHandler handler = (IoUringIoHandler) IoUringIoHandler.newFactory(new IoUringIoHandlerConfig()
+                .setRingSize(4).setMsgRingWakeup(false).setEventFdPollMultishot(multishot)).newHandler(
+                new ThreadAwareExecutor() {
+                    @Override
+                    public boolean isExecutorThread(Thread thread) {
+                        // Not the executor thread, so wakeup() writes to the eventfd.
+                        return false;
+                    }
+
+                    @Override
+                    public void execute(Runnable command) {
+                        command.run();
+                    }
+                });
+        handler.initialize();
+        try {
+            runOnceWithoutBlocking(handler);
+            assertTrue(handler.isEventFdPollArmed());
+            handler.prepareToDestroy();
+            for (int i = 0; i < 3; i++) {
+                handler.wakeup();
+                // Blocks until the wakeup arrives, there is no deadline.
+                assertEquals(0, runBlocking(handler));
+            }
+        } finally {
+            handler.destroy();
+        }
+        assertThat(handler.pendingDrains()).isZero();
+    }
+
+    // Each wakeup must wake up the event loop, which also means that the eventfd poll must be armed again after each
+    // completion (single shot) or stay armed (multishot), and that the wakeup flag is reset. Otherwise one of the
+    // run() calls below blocks forever, as there is no deadline.
+    @ParameterizedTest
+    // A regression blocks in io_uring_enter(...), which can't be interrupted. Run in a separate thread, so the test
+    // still fails instead of hanging the build.
+    @Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @ValueSource(booleans = { true, false })
+    public void testEventFdWakeup(boolean multishot) {
+        assumeTrue(!multishot || IoUring.isPollAddMultishotSupported());
+        IoUringIoHandler handler = (IoUringIoHandler) IoUringIoHandler.newFactory(new IoUringIoHandlerConfig()
+                .setRingSize(4).setMsgRingWakeup(false).setEventFdPollMultishot(multishot)).newHandler(
+                new ThreadAwareExecutor() {
+                    @Override
+                    public boolean isExecutorThread(Thread thread) {
+                        // Not the executor thread, so wakeup() writes to the eventfd.
+                        return false;
+                    }
+
+                    @Override
+                    public void execute(Runnable command) {
+                        command.run();
+                    }
+                });
+        handler.initialize();
+        try {
+            for (int i = 0; i < 5; i++) {
+                handler.wakeup();
+                // Blocks until the wakeup arrives, there is no deadline.
+                assertEquals(0, runBlocking(handler));
+                assertTrue(handler.isEventFdPollArmed());
+            }
+        } finally {
+            handler.prepareToDestroy();
+            handler.destroy();
         }
     }
 
@@ -267,7 +350,7 @@ public class IoUringIoHandlerTest {
     public void testVeryLongTimeoutBlocks(long timeoutNanos) throws Exception {
         ManualIoEventLoop loop = new ManualIoEventLoop(Thread.currentThread(), IoUringIoHandler.newFactory());
         try {
-            // Let the loop submit its eventfd read first, so the task below can wake it up.
+            // Let the loop submit its eventfd poll first, so the task below can wake it up.
             loop.runNow();
             AtomicBoolean taskRan = new AtomicBoolean();
             CountDownLatch aboutToBlock = new CountDownLatch(1);
@@ -326,7 +409,7 @@ public class IoUringIoHandlerTest {
                     unregistered.set(true);
                 }
             });
-            // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
+            // Run once, like the event loop does before it's destroyed, so the eventfd poll is in flight.
             runOnceWithoutBlocking(handler);
             handler.prepareToDestroy();
 
@@ -362,13 +445,12 @@ public class IoUringIoHandlerTest {
                     // Noop, so the poll stays in flight.
                 }
             });
-            // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
+            // Run once, like the event loop does before it's destroyed, so the eventfd poll is in flight.
             runOnceWithoutBlocking(handler);
             handler.prepareToDestroy();
             // Nobody ever writes to the eventfd, so this poll and so the drain submitted by destroy() will never
-            // complete. We must only submit it after prepareToDestroy(): otherwise it would also block the drain
-            // submitted by prepareToDestroy(), and so the eventfd read that was resubmitted behind it. destroy() then
-            // waits for this read in drainEventFd() without a timeout, before it reaches the timed wait for the drain.
+            // complete. See testDestroyDoesNotWaitForeverForDrainBeforePrepareToDestroy for the same with a poll that
+            // was submitted before prepareToDestroy().
             registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
             handler.destroy();
 
@@ -406,37 +488,24 @@ public class IoUringIoHandlerTest {
         try {
             handler.wakeup();
             // Blocks until the wakeup arrives, there is no deadline.
-            assertEquals(0, handler.run(new IoHandlerContext() {
-                @Override
-                public boolean canBlock() {
-                    return true;
-                }
-
-                @Override
-                public long delayNanos(long currentTimeNanos) {
-                    return Long.MAX_VALUE;
-                }
-
-                @Override
-                public long deadlineNanos() {
-                    return -1;
-                }
-            }));
+            assertEquals(0, runBlocking(handler));
         } finally {
             handler.prepareToDestroy();
             handler.destroy();
         }
     }
 
-    // With the eventfd based wakeup, a request that never completes and was submitted before prepareToDestroy() also
-    // holds back the eventfd read, which destroy() has to wait for (see testDestroyDoesNotWaitForeverForDrain). The
-    // wakeups that are posted to the ring don't need such a read, so destroy() must not wait forever here.
-    @Test
+    // A request that never completes and was submitted before prepareToDestroy() holds back both drains, and so also
+    // all requests that were submitted after the drain of prepareToDestroy(). We used to keep an eventfd read in flight
+    // that destroy() had to wait for, which then never completed. Neither the eventfd poll nor the wakeups that are
+    // posted to the ring need this, so destroy() must not wait forever here.
+    @ParameterizedTest
     @Timeout(value = 1, unit = TimeUnit.MINUTES)
-    @DisabledIf("msgRingWakeupUnsupported")
-    public void testDestroyWithMsgRingWakeupDoesNotWaitForeverForDrain() throws Exception {
+    @ValueSource(booleans = { true, false })
+    public void testDestroyDoesNotWaitForeverForDrainBeforePrepareToDestroy(boolean msgRingWakeup) throws Exception {
+        assumeTrue(!msgRingWakeup || IoUring.isRegisterSendMsgRingSupported());
         IoUringIoHandler handler = (IoUringIoHandler) IoUringIoHandler.newFactory(
-                new IoUringIoHandlerConfig().setRingSize(4).setMsgRingWakeup(true)).newHandler(
+                new IoUringIoHandlerConfig().setRingSize(4).setMsgRingWakeup(msgRingWakeup)).newHandler(
                 new ThreadAwareExecutor() {
                     @Override
                     public boolean isExecutorThread(Thread thread) {
@@ -497,8 +566,28 @@ public class IoUringIoHandlerTest {
         return handler;
     }
 
-    // Runs the handler once so that it submits its eventfd read. The context pretends to be allowed to block but has
-    // an already expired deadline, so run() returns immediately and the eventfd read stays pending.
+    // Runs the handler once and blocks until something completes, as there is no deadline.
+    private static int runBlocking(IoUringIoHandler handler) {
+        return handler.run(new IoHandlerContext() {
+            @Override
+            public boolean canBlock() {
+                return true;
+            }
+
+            @Override
+            public long delayNanos(long currentTimeNanos) {
+                return Long.MAX_VALUE;
+            }
+
+            @Override
+            public long deadlineNanos() {
+                return -1;
+            }
+        });
+    }
+
+    // Runs the handler once so that it submits its eventfd poll. The context pretends to be allowed to block but has
+    // an already expired deadline, so run() returns immediately and the eventfd poll stays pending.
     private static void runOnceWithoutBlocking(IoUringIoHandler handler) {
         handler.run(new IoHandlerContext() {
             @Override

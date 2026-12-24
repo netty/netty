@@ -267,6 +267,30 @@ static jint netty_epoll_native_blocking_event_fd(JNIEnv* env, jclass clazz) {
     return eventFD;
 }
 
+static jint netty_io_uring_non_blocking_event_fd(JNIEnv* env, jclass clazz) {
+    jint eventFD = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+
+    if (eventFD < 0) {
+        netty_unix_errors_throwChannelExceptionErrorNo(env, "eventfd() failed: ", errno);
+    }
+    return eventFD;
+}
+
+// Reads (and so resets) the counter of the eventfd. Returns 0 on success and -errno on failure, which is -EAGAIN for a
+// non-blocking eventfd if the counter is 0.
+static jint netty_io_uring_eventFdRead(JNIEnv* env, jclass clazz, jint fd) {
+    eventfd_t value;
+    int result;
+    int err;
+    do {
+        result = eventfd_read(fd, &value);
+        if (result >= 0) {
+            return 0;
+        }
+    } while ((err = errno) == EINTR);
+    return -err;
+}
+
 static void netty_io_uring_eventFdWrite(JNIEnv* env, jclass clazz, jint fd, jlong value) {
     int result;
     int err;
@@ -1018,6 +1042,8 @@ static const JNINativeMethod method_table[] = {
     {"ioUringEnterWithTimeout", "(IIIIJ)I", (void *) netty_io_uring_enter_with_timeout},
     {"blockingEventFd", "()I", (void *) netty_epoll_native_blocking_event_fd},
     {"eventFdWrite", "(IJ)V", (void *) netty_io_uring_eventFdWrite },
+    {"nonBlockingEventFd", "()I", (void *) netty_io_uring_non_blocking_event_fd},
+    {"eventFdRead", "(I)I", (void *) netty_io_uring_eventFdRead },
     {"close", "(I)I", (void *) netty_io_uring_close },
     {"registerUnix", "()I", (void *) netty_io_uring_registerUnix },
     {"cmsghdrData", "(J)J", (void *) netty_io_uring_cmsghdrData},

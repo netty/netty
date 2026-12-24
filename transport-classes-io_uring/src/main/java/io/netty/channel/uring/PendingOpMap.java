@@ -32,7 +32,8 @@ final class PendingOpMap {
     private int maxSize;
     private int size;
     private int tombstones;
-    private final AtomicLong nextSequence = new AtomicLong(3);
+    // Sequences 1 to 3 are reserved for the tokens that IoUringIoHandler uses for its own requests.
+    private final AtomicLong nextSequence = new AtomicLong(4);
 
     PendingOpMap(int initialCapacity) {
         tokens = new long[initialCapacity];
