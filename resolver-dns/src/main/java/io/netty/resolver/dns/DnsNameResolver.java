@@ -181,7 +181,7 @@ public class DnsNameResolver extends InetNameResolver {
         String[] searchDomains;
         try {
             List<String> list = PlatformDependent.isWindows()
-                    ? getSearchDomainsHack()
+                    ? getWindowsSearchDomains()
                     : UnixResolverDnsServerAddressStreamProvider.parseEtcResolverSearchDomains();
             searchDomains = normalizeSearchDomains(list.toArray(EmptyArrays.EMPTY_STRINGS));
         } catch (Exception ignore) {
@@ -222,6 +222,12 @@ public class DnsNameResolver extends InetNameResolver {
             }
         }
         return false;
+    }
+
+    private static List<String> getWindowsSearchDomains() throws Exception {
+        // Use netty-resolver-dns-native-windows if it is available.
+        List<String> searchDomains = DnsServerAddressStreamProviders.platformSearchDomains();
+        return searchDomains != null ? searchDomains : getSearchDomainsHack();
     }
 
     @SuppressWarnings("unchecked")
