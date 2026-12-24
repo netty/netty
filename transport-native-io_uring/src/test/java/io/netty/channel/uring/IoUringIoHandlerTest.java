@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -134,6 +135,59 @@ public class IoUringIoHandlerTest {
         handler.initialize();
         handler.prepareToDestroy();
         handler.destroy();
+    }
+
+    @Test
+    public void testMinWaitTimeoutOptions() {
+        IoUringIoHandlerConfig config = new IoUringIoHandlerConfig();
+        assertEquals(0, config.getMinWaitTimeout(TimeUnit.MICROSECONDS));
+        assertEquals(1, config.getMinWaitBatchSize());
+
+        assertThrows(IllegalArgumentException.class, () -> config.setMinWaitTimeout(-1, TimeUnit.MILLISECONDS, 2));
+        // A batch of 1 would never wait.
+        assertThrows(IllegalArgumentException.class, () -> config.setMinWaitTimeout(1, TimeUnit.MILLISECONDS, 1));
+        // Less than a microsecond.
+        assertThrows(IllegalArgumentException.class, () -> config.setMinWaitTimeout(1, TimeUnit.NANOSECONDS, 2));
+        // More than Integer.MAX_VALUE microseconds.
+        assertThrows(IllegalArgumentException.class, () -> config.setMinWaitTimeout(1, TimeUnit.DAYS, 2));
+        // Failed calls must not change anything.
+        assertEquals(0, config.getMinWaitTimeout(TimeUnit.MICROSECONDS));
+        assertEquals(1, config.getMinWaitBatchSize());
+
+        config.setMinWaitTimeout(2, TimeUnit.MILLISECONDS, 16);
+        assertEquals(2000, config.getMinWaitTimeout(TimeUnit.MICROSECONDS));
+        assertEquals(16, config.getMinWaitBatchSize());
+
+        if (IoUring.isMinWaitTimeoutSupported()) {
+            IoHandler handler = IoUringIoHandler.newFactory(config.setRingSize(4)).newHandler(
+                    new ThreadAwareExecutor() {
+                        @Override
+                        public boolean isExecutorThread(Thread thread) {
+                            return false;
+                        }
+
+                        @Override
+                        public void execute(Runnable command) {
+                            command.run();
+                        }
+                    });
+            handler.initialize();
+            handler.prepareToDestroy();
+            handler.destroy();
+
+            // Without IORING_SETUP_DEFER_TASKRUN the kernel may not wake up for a single completion after the
+            // minimum wait time, so we don't allow it.
+            assertThrows(UnsupportedOperationException.class, () -> IoUringIoHandler.newFactory(
+                    new IoUringIoHandlerConfig().setSingleIssuer(false)
+                            .setMinWaitTimeout(2, TimeUnit.MILLISECONDS, 16)));
+        } else {
+            assertThrows(UnsupportedOperationException.class, () -> IoUringIoHandler.newFactory(config));
+        }
+
+        // 0 disables it again.
+        config.setMinWaitTimeout(0, TimeUnit.MILLISECONDS, 16);
+        assertEquals(0, config.getMinWaitTimeout(TimeUnit.MICROSECONDS));
+        assertEquals(1, config.getMinWaitBatchSize());
     }
 
     @Test
