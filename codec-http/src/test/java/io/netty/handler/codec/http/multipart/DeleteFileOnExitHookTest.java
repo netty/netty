@@ -22,15 +22,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FilenameFilter;
 import java.io.IOException;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.netty.handler.codec.http.HttpMethod.POST;
 import static io.netty.handler.codec.http.HttpVersion.HTTP_1_1;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -83,5 +86,33 @@ public class DeleteFileOnExitHookTest {
 
         fu.release();
         assertFalse(DeleteFileOnExitHook.checkFileExist(filePath));
+    }
+
+    @Test
+    public void testInputStreamContentIsRemovedOnRelease() throws IOException {
+        fu.setContent(new ByteArrayInputStream(new byte[4]));
+        File file = fu.getFile();
+        assertTrue(DeleteFileOnExitHook.checkFileExist(file.getPath()));
+
+        fu.release();
+        assertFalse(file.exists());
+        assertFalse(DeleteFileOnExitHook.checkFileExist(file.getPath()));
+    }
+
+    @Test
+    public void testTooLargeInputStreamContentIsRemoved() {
+        final DiskFileUpload upload = new DiskFileUpload(
+                "attribute1", "tmp_f.txt", "text/plain", null, null, 2, HOOK_TEST_TMP, true);
+        final AtomicReference<File> file = new AtomicReference<File>();
+        assertThrows(IOException.class, () -> upload.setContent(new ByteArrayInputStream(new byte[4]) {
+            @Override
+            public int read(byte[] b) throws IOException {
+                file.set(upload.getFile());
+                return super.read(b);
+            }
+        }));
+        assertFalse(file.get().exists());
+        assertFalse(DeleteFileOnExitHook.checkFileExist(file.get().getPath()));
+        upload.release();
     }
 }
