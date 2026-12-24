@@ -521,13 +521,21 @@ public final class MqttMessageBuilders {
     public static final class PubAckBuilder {
 
         private int packetId;
-        private byte reasonCode;
+        private MqttReasonCodes.PubAck reasonCode;
         private MqttProperties properties;
 
         PubAckBuilder() {
         }
 
+        /**
+         * @deprecated Use the reasonCode(MqttReasonCodes.PubAck) method.
+         * */
+        @Deprecated
         public PubAckBuilder reasonCode(byte reasonCode) {
+            return reasonCode(MqttReasonCodes.PubAck.valueOf(reasonCode));
+        }
+
+        public PubAckBuilder reasonCode(MqttReasonCodes.PubAck reasonCode) {
             this.reasonCode = reasonCode;
             return this;
         }
@@ -554,7 +562,7 @@ public final class MqttMessageBuilders {
             MqttFixedHeader mqttFixedHeader =
                     new MqttFixedHeader(MqttMessageType.PUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttPubReplyMessageVariableHeader mqttPubAckVariableHeader =
-                    new MqttPubReplyMessageVariableHeader(packetId, reasonCode, properties);
+                    new MqttPubReplyMessageVariableHeader(packetId, reasonCode.byteValue(), properties);
             return new MqttMessage(mqttFixedHeader, mqttPubAckVariableHeader);
         }
     }
@@ -665,7 +673,7 @@ public final class MqttMessageBuilders {
     public static final class DisconnectBuilder {
 
         private MqttProperties properties;
-        private byte reasonCode;
+        private MqttReasonCodes.Disconnect reasonCode;
 
         DisconnectBuilder() {
         }
@@ -675,7 +683,15 @@ public final class MqttMessageBuilders {
             return this;
         }
 
+        /**
+         * @deprecated Use the reasonCode(MqttReasonCodes.Disconnect) method.
+         * */
+        @Deprecated
         public DisconnectBuilder reasonCode(byte reasonCode) {
+            return reasonCode(MqttReasonCodes.Disconnect.valueOf(reasonCode));
+        }
+
+        public DisconnectBuilder reasonCode(MqttReasonCodes.Disconnect reasonCode) {
             this.reasonCode = reasonCode;
             return this;
         }
@@ -684,7 +700,7 @@ public final class MqttMessageBuilders {
             MqttFixedHeader mqttFixedHeader =
                     new MqttFixedHeader(MqttMessageType.DISCONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttReasonCodeAndPropertiesVariableHeader mqttDisconnectVariableHeader =
-                    new MqttReasonCodeAndPropertiesVariableHeader(reasonCode, properties);
+                    new MqttReasonCodeAndPropertiesVariableHeader(reasonCode.byteValue(), properties);
 
             return new MqttMessage(mqttFixedHeader, mqttDisconnectVariableHeader);
         }
@@ -693,7 +709,7 @@ public final class MqttMessageBuilders {
     public static final class AuthBuilder {
 
         private MqttProperties properties;
-        private byte reasonCode;
+        private MqttReasonCodes.Auth reasonCode;
 
         AuthBuilder() {
         }
@@ -703,7 +719,15 @@ public final class MqttMessageBuilders {
             return this;
         }
 
+        /**
+         * @deprecated Use the reasonCode(MqttReasonCodes.Auth) method.
+         * */
+        @Deprecated
         public AuthBuilder reasonCode(byte reasonCode) {
+            return reasonCode(MqttReasonCodes.Auth.valueOf(reasonCode));
+        }
+
+        public AuthBuilder reasonCode(MqttReasonCodes.Auth reasonCode) {
             this.reasonCode = reasonCode;
             return this;
         }
@@ -712,7 +736,7 @@ public final class MqttMessageBuilders {
             MqttFixedHeader mqttFixedHeader =
                     new MqttFixedHeader(MqttMessageType.AUTH, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttReasonCodeAndPropertiesVariableHeader mqttAuthVariableHeader =
-                    new MqttReasonCodeAndPropertiesVariableHeader(reasonCode, properties);
+                    new MqttReasonCodeAndPropertiesVariableHeader(reasonCode.byteValue(), properties);
 
             return new MqttMessage(mqttFixedHeader, mqttAuthVariableHeader);
         }

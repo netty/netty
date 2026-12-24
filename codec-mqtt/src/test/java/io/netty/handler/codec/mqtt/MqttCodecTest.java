@@ -397,7 +397,7 @@ public class MqttCodecTest {
         props.add(new MqttProperties.IntegerProperty(SUBSCRIPTION_IDENTIFIER, 268_435_456));
         final MqttMessage message = MqttMessageBuilders.pubAck()
                 .packetId((short) 1)
-                .reasonCode((byte) 0x80)
+                .reasonCode(PubAck.UNSPECIFIED_ERROR)
                 .properties(props)
                 .build();
 
@@ -411,7 +411,7 @@ public class MqttCodecTest {
         props.add(new MqttProperties.IntegerProperty(SUBSCRIPTION_IDENTIFIER, 268_435_455));
         final MqttMessage message = MqttMessageBuilders.pubAck()
                 .packetId((short) 1)
-                .reasonCode((byte) 0x80)
+                .reasonCode(PubAck.UNSPECIFIED_ERROR)
                 .properties(props)
                 .build();
 
@@ -498,7 +498,7 @@ public class MqttCodecTest {
         props.add(new MqttProperties.UserProperty("key", longString(65536)));
         final MqttMessage message = MqttMessageBuilders.pubAck()
                 .packetId((short) 1)
-                .reasonCode((byte) 0x80)
+                .reasonCode(PubAck.UNSPECIFIED_ERROR)
                 .properties(props)
                 .build();
 
@@ -1286,7 +1286,7 @@ public class MqttCodecTest {
         MqttProperties props = new MqttProperties();
         props.add(new MqttProperties.IntegerProperty(PAYLOAD_FORMAT_INDICATOR, 6));
         //0x87 - Not Authorized
-        final MqttMessage message = createPubAckMessage((byte) 0x87, props);
+        final MqttMessage message = createPubAckMessage(PubAck.NOT_AUTHORIZED, props);
         ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
 
         mqttDecoder.channelRead(ctx, byteBuf);
@@ -1302,7 +1302,7 @@ public class MqttCodecTest {
     @Test
     public void testPubAckMessageSkipCodeForMqtt5() throws Exception {
         //Code 0 (Success) and no properties - skip encoding code and properties
-        final MqttMessage message = createPubAckMessage((byte) 0, MqttProperties.NO_PROPERTIES);
+        final MqttMessage message = createPubAckMessage(PubAck.SUCCESS, MqttProperties.NO_PROPERTIES);
         ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
 
         mqttDecoder.channelRead(ctx, byteBuf);
@@ -1321,7 +1321,7 @@ public class MqttCodecTest {
 
         MqttProperties props = new MqttProperties();
         props.add(new MqttProperties.UserProperty("traceId", "abc"));
-        final MqttMessage message = createPubAckMessage((byte) 0, props);
+        final MqttMessage message = createPubAckMessage(PubAck.SUCCESS, props);
         ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
 
         mqttDecoder.channelRead(ctx, byteBuf);
@@ -1487,7 +1487,7 @@ public class MqttCodecTest {
         MqttProperties props = new MqttProperties();
         props.add(new MqttProperties.IntegerProperty(SESSION_EXPIRY_INTERVAL, 6));
         final MqttMessage message = MqttMessageBuilders.disconnect()
-                .reasonCode((byte) 0x96) // Message rate too high
+                .reasonCode(MqttReasonCodes.Disconnect.MESSAGE_RATE_TOO_HIGH) // Message rate too high
                 .properties(props)
                 .build();
         ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
@@ -1506,7 +1506,7 @@ public class MqttCodecTest {
     public void testDisconnectMessageSkipCodeForMqtt5() throws Exception {
         //code 0 and no properties - skip encoding code and properties
         final MqttMessage message = MqttMessageBuilders.disconnect()
-                .reasonCode((byte) 0) // ok
+                .reasonCode(MqttReasonCodes.Disconnect.NORMAL_DISCONNECT) // ok
                 .properties(MqttProperties.NO_PROPERTIES)
                 .build();
         ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
@@ -1528,7 +1528,7 @@ public class MqttCodecTest {
         MqttProperties props = new MqttProperties();
         props.add(new MqttProperties.UserProperty("traceId", "abc"));
         final MqttMessage message = MqttMessageBuilders.disconnect()
-                .reasonCode((byte) 0)
+                .reasonCode(MqttReasonCodes.Disconnect.NORMAL_DISCONNECT)
                 .properties(props)
                 .build();
         ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
@@ -1550,7 +1550,7 @@ public class MqttCodecTest {
         MqttProperties props = new MqttProperties();
         props.add(new MqttProperties.BinaryProperty(AUTHENTICATION_DATA, "secret".getBytes(CharsetUtil.UTF_8)));
         final MqttMessage message = MqttMessageBuilders.auth()
-                .reasonCode((byte) 0x18) // Continue authentication
+                .reasonCode(MqttReasonCodes.Auth.CONTINUE_AUTHENTICATION) // Continue authentication
                 .properties(props)
                 .build();
         ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
@@ -1592,7 +1592,7 @@ public class MqttCodecTest {
 
     @Test
     void testUnknownMessagePayload() throws Exception {
-        MqttMessage message = createPubAckMessage(PubAck.SUCCESS.byteValue(), null);
+        MqttMessage message = createPubAckMessage(PubAck.SUCCESS, null);
 
         ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
         byteBuf.writeBytes("whatever".getBytes(CharsetUtil.UTF_8));
@@ -1764,7 +1764,7 @@ public class MqttCodecTest {
         return new MqttUnsubscribeMessage(mqttFixedHeader, mqttMessageIdVariableHeader, mqttUnsubscribePayload);
     }
 
-    private MqttMessage createPubAckMessage(byte reasonCode, MqttProperties properties) {
+    private MqttMessage createPubAckMessage(MqttReasonCodes.PubAck reasonCode, MqttProperties properties) {
         return MqttMessageBuilders.pubAck()
                 .packetId((short) 1)
                 .reasonCode(reasonCode)
