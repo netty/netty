@@ -396,10 +396,13 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         }
         if (readPending) {
             // We already have a read pending.
-            if (inReadComplete) {
-                // We are handling one of multiple outstanding completions, so the read is still pending for the
-                // remaining ones. Remember that the user wants to read again, as the user may have requested this
-                // read in a channelRead(...) call and we reset readPending once the last completion is handled.
+            if (inReadComplete && numOutstandingReads > 0) {
+                // We are handling one of multiple outstanding completions (the last one has numOutstandingReads == 0
+                // and multi-shot uses -1), so the read is still pending for the remaining ones. Remember that the
+                // user wants to read again, as the user may have requested this read in a channelRead(...) call and
+                // we reset readPending once the last completion is handled.
+                // This must not be done while the last completion is handled: the flag was consumed already and it
+                // would stay set, which triggers a read the user did not request once the next batch is done.
                 readRequestedDuringRead = true;
             }
             return;

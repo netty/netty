@@ -27,6 +27,7 @@ import io.netty.channel.socket.DatagramPacket;
 import io.netty.channel.socket.SocketProtocolFamily;
 import io.netty.util.NetUtil;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -36,8 +37,11 @@ import java.net.InetSocketAddress;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @Timeout(value = 1, unit = TimeUnit.MINUTES)
@@ -98,6 +102,79 @@ public class IoUringDatagramReadInChannelReadTest {
             // The last recvmsg of the batch completed with EAGAIN or with data. Either way we must still read.
             send(sender, address, queued);
             assertEquals((byte) queued, received.poll(10, TimeUnit.SECONDS));
+        } finally {
+            if (channel != null) {
+                channel.close().syncUninterruptibly();
+            }
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
+
+    /**
+     * A read() that was requested while the last completion of a batch was handled must not be remembered for the
+     * next batch. Otherwise the channel reads once more although the user did not call read().
+     */
+    @Test
+    public void testNoReadWithoutReadRequest() throws Exception {
+        MultiThreadIoEventLoopGroup group = new MultiThreadIoEventLoopGroup(1, IoUringIoHandler.newFactory());
+        BlockingQueue<Byte> received = new LinkedBlockingQueue<>();
+        BlockingQueue<Object> readCompletes = new LinkedBlockingQueue<>();
+        AtomicBoolean requestRead = new AtomicBoolean(true);
+        Channel channel = null;
+        try (DatagramSocket sender = new DatagramSocket(new InetSocketAddress(NetUtil.LOCALHOST4, 0))) {
+            channel = new Bootstrap()
+                    .group(group)
+                    .channelFactory(() -> new IoUringDatagramChannel(SocketProtocolFamily.INET))
+                    .option(ChannelOption.AUTO_READ, false)
+                    .option(ChannelOption.RECVBUF_ALLOCATOR,
+                            new FixedRecvByteBufAllocator(BATCH_SIZE * DATAGRAM_SIZE))
+                    .option(IoUringChannelOption.MAX_DATAGRAM_PAYLOAD_SIZE, DATAGRAM_SIZE)
+                    .handler(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                            ByteBuf content = ((DatagramPacket) msg).content();
+                            byte value = content.readByte();
+                            content.release();
+                            if (requestRead.get()) {
+                                ctx.read();
+                            }
+                            received.add(value);
+                        }
+
+                        @Override
+                        public void channelReadComplete(ChannelHandlerContext ctx) {
+                            // Fired once the last completion of a batch was handled.
+                            readCompletes.add(Boolean.TRUE);
+                        }
+                    })
+                    .bind(new InetSocketAddress(NetUtil.LOCALHOST4, 0))
+                    .sync()
+                    .channel();
+            InetSocketAddress address = (InetSocketAddress) channel.localAddress();
+
+            // Fill the whole batch, so the last completion has data and read() is called while handling it.
+            for (int i = 0; i < BATCH_SIZE; i++) {
+                send(sender, address, i);
+            }
+            channel.read();
+            for (int i = 0; i < BATCH_SIZE; i++) {
+                assertEquals((byte) i, received.poll(10, TimeUnit.SECONDS));
+            }
+            assertNotNull(readCompletes.poll(10, TimeUnit.SECONDS));
+
+            // The read() of the last datagram scheduled the next batch. Let it complete without asking for more.
+            requestRead.set(false);
+            send(sender, address, BATCH_SIZE);
+            assertEquals((byte) BATCH_SIZE, received.poll(10, TimeUnit.SECONDS));
+            assertNotNull(readCompletes.poll(10, TimeUnit.SECONDS));
+
+            // The user did not call read(), so this datagram must not be read.
+            send(sender, address, BATCH_SIZE + 1);
+            assertNull(received.poll(500, TimeUnit.MILLISECONDS));
+
+            // Once the user asks for it, it must be delivered.
+            channel.read();
+            assertEquals((byte) (BATCH_SIZE + 1), received.poll(10, TimeUnit.SECONDS));
         } finally {
             if (channel != null) {
                 channel.close().syncUninterruptibly();
