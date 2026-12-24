@@ -47,7 +47,7 @@ concurrency:
 jobs:
   find:
     name: "Find pull requests to port"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions:
       contents: read
       issues: read
@@ -178,7 +178,7 @@ jobs:
     name: "Auto-port #${{ matrix.pr }} to ${{ matrix.target }}"
     needs: find
     if: needs.find.outputs.matrix != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     permissions:
       contents: read
       issues: write # to remove the needs-cherry-pick label
