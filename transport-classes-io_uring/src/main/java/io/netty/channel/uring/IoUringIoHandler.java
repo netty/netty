@@ -281,10 +281,14 @@ public final class IoUringIoHandler implements IoHandler {
     private boolean handle(int res, int flags, long udata, ByteBuffer extraCqeData) {
         try {
             if (udata == EVENTFD_TOKEN) {
+                // We never cancel the eventfd read, so anything else means we submitted an invalid request.
+                assert res == Long.BYTES : "Unexpected result for eventfd read: " + res;
                 handleEventFdRead();
                 return false;
             }
             if (udata == RINGFD_TOKEN) {
+                // A NOP can't fail, anything else means we submitted an invalid request.
+                assert res == 0 : "Unexpected result for drain NOP: " + res;
                 pendingDrains--;
                 return false;
             }
