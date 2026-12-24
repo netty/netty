@@ -40,6 +40,7 @@ jobs:
   # a module results in a full build.
   detect-affected:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       modules: ${{ steps.detect.outputs.modules }}
       build-changed: ${{ steps.build-changed.outputs.build-changed }}
@@ -91,6 +92,7 @@ jobs:
 
   verify-pr:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -150,6 +152,7 @@ jobs:
     runs-on: ubuntu-22.04
     needs: detect-affected
     if: ${{ needs.detect-affected.outputs.build-changed == 'true' }}
+    timeout-minutes: 30
     env:
       # When bumping, take the checksum from the .sha512 file next to the zip on Maven Central.
       MAVEN4_VERSION: 4.0.0-rc-7
@@ -195,6 +198,7 @@ jobs:
 
   build-pr-windows:
     runs-on: windows-2022
+    timeout-minutes: 90
     name: windows-x86_64-java11-boringssl
     needs: [verify-pr, detect-affected]
     env:
@@ -290,6 +294,7 @@ jobs:
   build-pr-cross:
     # The host should always be Linux. Use an arm64 host so the aarch64 container runs without emulation.
     runs-on: ubuntu-22.04-arm
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -353,6 +358,7 @@ jobs:
 
   build-pr:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -534,6 +540,7 @@ jobs:
             os: macos-15
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     name:  ${{ matrix.setup }}  build
     needs: verify-pr
 
