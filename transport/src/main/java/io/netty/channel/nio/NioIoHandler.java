@@ -114,6 +114,8 @@ public final class NioIoHandler implements IoHandler {
     private final ThreadAwareExecutor executor;
     private int cancelledKeys;
     private boolean needsToSelectAgain;
+    // Set once the shutdown started. No new registrations are accepted anymore.
+    private boolean shuttingDown;
 
     private NioIoHandler(ThreadAwareExecutor executor, SelectorProvider selectorProvider,
                          SelectStrategy strategy) {
@@ -393,6 +395,9 @@ public final class NioIoHandler implements IoHandler {
     public IoRegistration register(IoHandle handle)
             throws Exception {
         NioIoHandle nioHandle = nioHandle(handle);
+        if (shuttingDown) {
+            throw new IllegalStateException("NioIoHandler is shutting down");
+        }
         NioIoOps ops = NioIoOps.NONE;
         boolean selected = false;
         for (;;) {
@@ -485,6 +490,7 @@ public final class NioIoHandler implements IoHandler {
 
     @Override
     public void destroy() {
+        shuttingDown = true;
         try {
             selector.close();
         } catch (IOException e) {
@@ -566,6 +572,7 @@ public final class NioIoHandler implements IoHandler {
 
     @Override
     public void prepareToDestroy() {
+        shuttingDown = true;
         selectAgain();
         Set<SelectionKey> keys = selector.keys();
         Collection<DefaultNioRegistration> registrations = new ArrayList<>(keys.size());
