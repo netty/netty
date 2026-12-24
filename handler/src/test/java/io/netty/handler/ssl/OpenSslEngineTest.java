@@ -28,6 +28,7 @@ import io.netty.handler.ssl.util.SelfSignedCertificate;
 import io.netty.internal.tcnative.SSL;
 import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.ResourceLeakDetector;
 import io.netty.util.internal.EmptyArrays;
 import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.ThreadLocalRandom;
@@ -35,6 +36,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -97,9 +99,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+// Advanced and paranoid leak detection record every access to a buffer, which makes the thousands of handshakes in
+// this class take several minutes. ReferenceCountedOpenSslEngineTest has the same annotation.
+@DisabledIf("isSlowLeakDetection")
 public class OpenSslEngineTest extends SSLEngineTest {
     private static final String PREFERRED_APPLICATION_LEVEL_PROTOCOL = "my-protocol-http2";
     private static final String FALLBACK_APPLICATION_LEVEL_PROTOCOL = "my-protocol-http1_1";
+
+    static boolean isSlowLeakDetection() {
+        ResourceLeakDetector.Level level = ResourceLeakDetector.getLevel();
+        return level == ResourceLeakDetector.Level.ADVANCED || level == ResourceLeakDetector.Level.PARANOID;
+    }
 
     public OpenSslEngineTest() {
         super(SslProvider.isTlsv13Supported(OPENSSL));
