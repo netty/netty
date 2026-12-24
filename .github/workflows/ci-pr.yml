@@ -263,8 +263,8 @@ jobs:
             **/hs_err*.log
 
   build-pr-cross:
-    # The host should always be Linux
-    runs-on: ubuntu-22.04
+    # The host should always be Linux. Use an arm64 host so the aarch64 container runs without emulation.
+    runs-on: ubuntu-22.04-arm
     strategy:
       fail-fast: false
       matrix:
