@@ -35,6 +35,7 @@ import java.net.SocketException;
 import java.nio.channels.NotYetConnectedException;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -118,7 +119,7 @@ public class SocketChannelNotYetConnectedTest extends AbstractClientSocketTest {
                 bootstrap.connect(serverChannel.localAddress()).sync();
 
                 readLatch.await();
-                group.shutdownGracefully().await();
+                group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).await();
             }
         });
     }
