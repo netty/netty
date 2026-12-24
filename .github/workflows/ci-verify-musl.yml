@@ -35,6 +35,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-jars:
     runs-on: ubuntu-latest
@@ -60,6 +63,8 @@ jobs:
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
 
       # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
       - name: Use Google Maven Central mirror

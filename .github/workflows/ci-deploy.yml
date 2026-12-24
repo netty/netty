@@ -60,6 +60,8 @@ jobs:
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
 
       # Cache .m2/repository
       # Pinned to v5.1.0

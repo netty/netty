@@ -5,11 +5,16 @@ on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   check-jdk-early-access-version:
     runs-on: ubuntu-latest
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
       - name: "Check latest JDK 26 EA version"
         run: ./.github/scripts/check_java_ea_version.sh
