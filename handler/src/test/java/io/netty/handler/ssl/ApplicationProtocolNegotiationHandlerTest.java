@@ -16,6 +16,7 @@
 package io.netty.handler.ssl;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -24,12 +25,15 @@ import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
 import io.netty.handler.codec.DecoderException;
+import io.netty.handler.ssl.util.CachedSelfSignedCertificate;
+import io.netty.handler.ssl.util.SelfSignedCertificate;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
@@ -39,12 +43,14 @@ import java.io.IOException;
 import java.nio.channels.ClosedChannelException;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.netty.handler.ssl.CloseNotifyTest.assertCloseNotify;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -54,8 +60,74 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class ApplicationProtocolNegotiationHandlerTest {
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void plainJdkEngineNegotiatesApplicationProtocol(boolean useAlpn) throws Exception {
+        assumeTrue(JdkAlpnSslUtils.supportsAlpn());
+        SelfSignedCertificate cert = CachedSelfSignedCertificate.getCachedCertificate();
+        SslContext serverContext = SslContextBuilder.forServer(cert.certificate(), cert.privateKey())
+                .sslProvider(SslProvider.JDK).applicationProtocolConfig(alpn(ApplicationProtocolNames.HTTP_2)).build();
+        SslContext clientContext = SslContextBuilder.forClient().sslProvider(SslProvider.JDK)
+                .trustManager(cert.cert()).build();
+        SSLEngine engine = clientContext.newEngine(UnpooledByteBufAllocator.DEFAULT, "localhost", 443);
+        assertThat(engine).isNotInstanceOf(ApplicationProtocolAccessor.class);
+        if (useAlpn) {
+            JdkAlpnSslUtils.setApplicationProtocols(engine, Collections.singletonList(ApplicationProtocolNames.HTTP_2));
+        }
+        SslHandler sslHandler = new SslHandler(engine);
+        assertThat(sslHandler.applicationProtocol()).isNull();
+        final AtomicReference<String> configuredProtocol = new AtomicReference<String>();
+        EmbeddedChannel client = new EmbeddedChannel(sslHandler,
+                new ApplicationProtocolNegotiationHandler(ApplicationProtocolNames.HTTP_1_1) {
+                    @Override
+                    protected void configurePipeline(ChannelHandlerContext ctx, String protocol) {
+                        configuredProtocol.set(protocol);
+                    }
+                });
+        SslHandler serverHandler = serverContext.newHandler(UnpooledByteBufAllocator.DEFAULT);
+        EmbeddedChannel server = new EmbeddedChannel(serverHandler);
+        try {
+            for (int i = 0; i < 100 && !(sslHandler.handshakeFuture().isDone() &&
+                    serverHandler.handshakeFuture().isDone()); i++) {
+                transferTlsRecords(client, server);
+                transferTlsRecords(server, client);
+            }
+            assertThat(sslHandler.handshakeFuture().isSuccess()).isTrue();
+            assertThat(serverHandler.handshakeFuture().isSuccess()).isTrue();
+            String expected = useAlpn ? ApplicationProtocolNames.HTTP_2 : null;
+            assertThat(serverHandler.applicationProtocol()).isEqualTo(expected);
+            assertThat(sslHandler.applicationProtocol()).isEqualTo(expected);
+            assertThat(configuredProtocol.get()).isEqualTo(useAlpn ? ApplicationProtocolNames.HTTP_2 :
+                    ApplicationProtocolNames.HTTP_1_1);
+        } finally {
+            client.finishAndReleaseAll();
+            server.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void engineWithoutApplicationProtocolSupport() {
+        // The default SSLEngine.getApplicationProtocol() throws UnsupportedOperationException.
+        SSLEngine engine = Mockito.mock(SSLEngine.class, Mockito.CALLS_REAL_METHODS);
+        assertThat(new SslHandler(engine).applicationProtocol()).isNull();
+    }
+
+    private static ApplicationProtocolConfig alpn(String protocol) {
+        return new ApplicationProtocolConfig(ApplicationProtocolConfig.Protocol.ALPN,
+                ApplicationProtocolConfig.SelectorFailureBehavior.NO_ADVERTISE,
+                ApplicationProtocolConfig.SelectedListenerFailureBehavior.ACCEPT, protocol);
+    }
+
+    private static void transferTlsRecords(EmbeddedChannel from, EmbeddedChannel to) {
+        ByteBuf record;
+        while ((record = from.readOutbound()) != null) {
+            to.writeInbound(record);
+        }
+    }
 
     @Test
     public void testRemoveItselfIfNoSslHandlerPresent() throws NoSuchAlgorithmException {

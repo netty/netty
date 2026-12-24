@@ -125,9 +125,11 @@ final class JdkAlpnSslUtils {
     static String getApplicationProtocol(SSLEngine sslEngine) {
         try {
             return (String) GET_APPLICATION_PROTOCOL.invoke(sslEngine);
-        } catch (UnsupportedOperationException ex) {
-            throw ex;
-        } catch (Exception ex) {
+        } catch (ReflectiveOperationException ex) {
+            // Method.invoke wraps the exception thrown by the default SSLEngine implementation.
+            if (ex.getCause() instanceof UnsupportedOperationException) {
+                throw (UnsupportedOperationException) ex.getCause();
+            }
             throw new IllegalStateException(ex);
         }
     }
