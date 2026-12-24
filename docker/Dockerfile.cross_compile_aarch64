@@ -13,6 +13,8 @@ ENV CMAKE_VERSION=$CMAKE_VERSION_BASE.4
 
 # Update to use the vault
 RUN sed -i -e 's/^mirrorlist/#mirrorlist/g' -e 's/^#baseurl=http:\/\/mirror.centos.org\/centos\/$releasever\//baseurl=https:\/\/linuxsoft.cern.ch\/centos-vault\/\/7.9.2009\//g' /etc/yum.repos.d/CentOS-Base.repo
+# Fall back to a second mirror, yum gives up after one failed download when there is only one.
+RUN sed -i -E 's#^baseurl=https://linuxsoft.cern.ch/centos-vault//7.9.2009/(.*)#&\n        https://vault.centos.org/7.9.2009/\1#' /etc/yum.repos.d/CentOS-Base.repo
 
 RUN yum -y install epel-release
 
