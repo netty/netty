@@ -549,9 +549,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
                             throw e;
                         }
 
-                        if (read) {
-                            readPending = false;
-                        } else {
+                        if (!read) {
                             break;
                         }
                         // We use the TRUE_SUPPLIER as it is also ok to read less then what we did try to read (as long
@@ -672,6 +670,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             DatagramPacket packet = new DatagramPacket(byteBuf, localAddress(), remoteAddress());
             allocHandle.incMessagesRead(1);
 
+            readPending = false;
             pipeline().fireChannelRead(packet);
             byteBuf = null;
             return true;
@@ -724,19 +723,21 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
         }
     }
 
-    private static void processPacket(ChannelPipeline pipeline, EpollRecvByteAllocatorHandle handle,
-                                      int bytesRead, DatagramPacket packet) {
+    private void processPacket(ChannelPipeline pipeline, EpollRecvByteAllocatorHandle handle,
+                               int bytesRead, DatagramPacket packet) {
         handle.lastBytesRead(Math.max(1, bytesRead)); // Avoid signalling end-of-data for zero-sized datagrams.
         handle.incMessagesRead(1);
+        readPending = false;
         pipeline.fireChannelRead(packet);
     }
 
-    private static void processPacketList(ChannelPipeline pipeline, EpollRecvByteAllocatorHandle handle,
-                                          int bytesRead, RecyclableArrayList packetList) {
+    private void processPacketList(ChannelPipeline pipeline, EpollRecvByteAllocatorHandle handle,
+                                   int bytesRead, RecyclableArrayList packetList) {
         int messagesRead = packetList.size();
         handle.lastBytesRead(Math.max(1, bytesRead)); // Avoid signalling end-of-data for zero-sized datagrams.
         handle.incMessagesRead(messagesRead);
         for (int i = 0; i < messagesRead; i++) {
+            readPending = false;
             pipeline.fireChannelRead(packetList.set(i, Unpooled.EMPTY_BUFFER));
         }
     }
