@@ -18,7 +18,9 @@ package io.netty.handler.codec.http;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufHolder;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.MessageToMessageCodec;
@@ -71,6 +73,12 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     private EmbeddedChannel encoder;
     private State state = State.AWAIT_HEADERS;
 
+    /**
+     * When set, a request was rejected because of the pipelining limit. As it will never be answered, everything that
+     * follows it is discarded, and the connection is closed after the next response is written.
+     */
+    private boolean pipelineDepthExceeded;
+
     public HttpContentEncoder() {
         this(DEFAULT_MAX_PIPELINE_DEPTH);
     }
@@ -86,8 +94,35 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     }
 
     @Override
+    public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(msg);
+            return;
+        }
+        super.channelRead(ctx, msg);
+    }
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+        if (pipelineDepthExceeded && msg instanceof LastHttpContent && !isInterimResponse(msg)) {
+            promise = promise.unvoid().addListener(ChannelFutureListener.CLOSE);
+        }
+        super.write(ctx, msg, promise);
+    }
+
+    private static boolean isInterimResponse(Object msg) {
+        if (!(msg instanceof HttpResponse)) {
+            return false;
+        }
+        HttpResponseStatus status = ((HttpResponse) msg).status();
+        return status.codeClass() == HttpStatusClass.INFORMATIONAL
+                && status.code() != HttpResponseStatus.SWITCHING_PROTOCOLS.code();
+    }
+
+    @Override
     protected void decode(ChannelHandlerContext ctx, HttpRequest msg, List<Object> out) throws Exception {
         if (maxPipelineDepth <= acceptEncodingQueue.size()) {
+            pipelineDepthExceeded = true;
             throw new IllegalStateException("maxPipelineDepth exceeded: " + maxPipelineDepth);
         }
         CharSequence acceptEncoding;
