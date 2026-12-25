@@ -37,6 +37,7 @@ import net.jpountz.xxhash.XXHashFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -57,6 +58,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
+// Uses real sockets with a short timeout, so don't run it concurrently with the CPU heavy tests of this module, see
+// junit-platform.properties.
+@Isolated
 public class Lz4FrameEncoderTest extends AbstractEncoderTest {
     /**
      * For the purposes of this test, if we pass this (very small) size of buffer into
