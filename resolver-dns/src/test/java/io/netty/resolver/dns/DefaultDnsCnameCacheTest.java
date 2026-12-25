@@ -19,10 +19,10 @@ import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.local.LocalIoHandler;
 import org.junit.jupiter.api.Test;
 
-import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,30 +32,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class DefaultDnsCnameCacheTest {
 
     @Test
-    public void testExpire() throws Throwable {
-        EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory());
-
+    public void testExpire() throws Exception {
+        EmbeddedChannel channel = new EmbeddedChannel();
         try {
-            EventLoop loop = group.next();
-            final DefaultDnsCnameCache cache = new DefaultDnsCnameCache();
-            cache.cache("netty.io", "mapping.netty.io", 1, loop);
+            channel.freezeTime();
+            DefaultDnsCnameCache cache = new DefaultDnsCnameCache();
+            cache.cache("netty.io", "mapping.netty.io", 1, channel.executor());
 
-            Throwable error = loop.schedule(new Callable<Throwable>() {
-                @Override
-                public Throwable call() {
-                    try {
-                        assertNull(cache.get("netty.io"));
-                        return null;
-                    } catch (Throwable cause) {
-                        return cause;
-                    }
-                }
-            }, 1, TimeUnit.SECONDS).get();
-            if (error != null) {
-                throw error;
-            }
+            channel.advanceTimeBy(999, TimeUnit.MILLISECONDS);
+            channel.runScheduledPendingTasks();
+            assertEquals("mapping.netty.io", cache.get("netty.io"));
+
+            channel.advanceTimeBy(1, TimeUnit.MILLISECONDS);
+            channel.runScheduledPendingTasks();
+            assertNull(cache.get("netty.io"));
         } finally {
-            group.shutdownGracefully();
+            channel.finish();
         }
     }
 
