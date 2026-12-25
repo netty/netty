@@ -23,6 +23,7 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.ConnectTimeoutException;
 import io.netty.channel.socket.DatagramChannel;
 import io.netty.handler.codec.dns.AbstractDnsOptPseudoRrRecord;
 import io.netty.handler.codec.dns.DefaultDnsOptCookieRecord;
@@ -448,6 +449,10 @@ abstract class DnsQueryContext {
                 // We did successfully retry with TCP.
                 return false;
             }
+        } else if (cause instanceof ConnectTimeoutException) {
+            // The connection for the TCP retry could not be established in time, so handle it like any other timeout.
+            e = new DnsNameResolverTimeoutException(nameServerAddr, question, buf.toString());
+            e.initCause(cause);
         } else {
             e = new DnsNameResolverException(nameServerAddr, question, buf.toString(), cause);
         }
@@ -562,6 +567,17 @@ abstract class DnsQueryContext {
             promise.tryFailure(error);
         } else {
             finishSuccess((AddressedEnvelope<? extends DnsResponse, InetSocketAddress>) originalResult, false);
+            if (retryWithTcpOnTimeout) {
+                // A timeout does not fail the promise once the TCP retry was started, so we need to do it here if the
+                // truncated response was rejected. This is a no-op if it was accepted.
+                Throwable cause = future.cause();
+                if (cause instanceof DnsNameResolverTimeoutException) {
+                    // Use the timeout as it is, to allow the user to handle it special (like retry the query).
+                    promise.tryFailure(cause);
+                } else {
+                    finishFailure("failed to retry via TCP and the truncated response was rejected", cause, false);
+                }
+            }
         }
     }
 
