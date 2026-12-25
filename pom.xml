@@ -1558,7 +1558,7 @@
         <version>0.12.0</version>
         <configuration>
           <publishingServerId>central</publishingServerId>
-          <skipPublishing>true</skipPublishing>
+          <skipUpload>true</skipUpload>
           <autoPublish>false</autoPublish>
           <!-- Exclude testsuite modules -->
           <excludeArtifacts>
