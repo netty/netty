@@ -302,7 +302,7 @@ public class WebSocketClientExtensionHandlerTest {
             "permessage-deflate; server_max_window_bits",
             ";"
     })
-    public void testMalformedExtensionReleasesResponse(String extensionsHeader) {
+    public void testMalformedExtensionReleasesResponse(String extensionsHeader) throws Exception {
         EmbeddedChannel ch = new EmbeddedChannel(
                 new WebSocketClientExtensionHandler(new PerMessageDeflateClientExtensionHandshaker(0)));
 
