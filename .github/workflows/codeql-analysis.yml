@@ -38,16 +38,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The C/C++ analysis has to build the native code, so on pull requests it only runs when the C sources or this
+  # workflow change. Pushes and the weekly schedule always analyze both languages.
+  languages:
+    runs-on: ubuntu-latest
+    outputs:
+      languages: ${{ steps.detect.outputs.languages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          persist-credentials: false
+          # For pull requests this is the merge commit, we need its first parent (the base branch) to diff against.
+          fetch-depth: 2
+
+      - name: Detect languages
+        id: detect
+        run: |
+          languages='["java", "cpp"]'
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            if changed=$(git diff --name-only HEAD^1 HEAD); then
+              if ! echo "$changed" | grep -qE '(^|/)src/main/c/|^\.github/workflows/codeql-analysis\.yml$'; then
+                languages='["java"]'
+              fi
+            else
+              echo "::warning::Could not detect the changed files, analyzing all languages"
+            fi
+          fi
+          echo "languages=$languages" >> "$GITHUB_OUTPUT"
+          echo "Languages: $languages" | tee -a "$GITHUB_STEP_SUMMARY"
+
   analyze:
     name: Analyze
     runs-on: ubuntu-latest
+    needs: languages
 
     strategy:
       fail-fast: false
       matrix:
-        # Override automatic language detection by changing the below list
         # Supported options are ['csharp', 'cpp', 'go', 'java', 'javascript', 'python']
-        language: [ 'java', 'cpp' ]
+        language: ${{ fromJSON(needs.languages.outputs.languages) }}
 
     steps:
       - name: Checkout repository
@@ -76,18 +107,22 @@ jobs:
         shell: bash
         run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
 
+      # Java is analyzed from the sources (build-mode none), which saves compiling the whole project with tracing.
+      # C/C++ needs the native code to be compiled.
       # Pinned to v4.38.0
       - name: Initialize CodeQL
         uses: github/codeql-action/init@b96794f015dfd88f77b49b1c93e0fa7110f94c63
         with:
           tools: linked
-          build-mode: manual
+          build-mode: ${{ matrix.language == 'java' && 'none' || 'manual' }}
           languages: ${{ matrix.language }}
 
       - name: Install tools / libraries
+        if: ${{ matrix.language == 'cpp' }}
         run: sudo apt-get update && sudo apt-get -y install autoconf automake libtool make tar cmake perl ninja-build git cargo
 
       - name: Compile project
+        if: ${{ matrix.language == 'cpp' }}
         run: ./mvnw -B -ntp clean package -DskipTests=true -DskipH3Spec=true
 
       # Pinned to v4.38.0
