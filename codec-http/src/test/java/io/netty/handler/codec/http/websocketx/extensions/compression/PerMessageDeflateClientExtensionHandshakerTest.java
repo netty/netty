@@ -31,9 +31,8 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.compression.ZlibCodecFactory;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
-import io.netty.handler.codec.http.websocketx.WebSocketFrame;
-import io.netty.handler.codec.http.websocketx.extensions.WebSocketServerExtension;
 import io.netty.handler.codec.http.websocketx.extensions.WebSocketClientExtension;
+import io.netty.handler.codec.http.websocketx.extensions.WebSocketServerExtension;
 import io.netty.handler.codec.http.websocketx.extensions.WebSocketExtensionData;
 
 import java.util.Collections;
@@ -289,14 +288,6 @@ public class PerMessageDeflateClientExtensionHandshakerTest {
     }
 
     @Test
-    public void testUnsupportedClientWindowRejected() {
-        PerMessageDeflateClientExtensionHandshaker handshaker =
-                new PerMessageDeflateClientExtensionHandshaker(6, true, MAX_WINDOW_SIZE, false, false, 0);
-        assertThat(handshaker.handshakeExtension(new WebSocketExtensionData(PERMESSAGE_DEFLATE_EXTENSION,
-                Collections.singletonMap(CLIENT_MAX_WINDOW, "8")))).isNull();
-    }
-
-    @Test
     public void testEightBitServerWindowAccepted() {
         PerMessageDeflateClientExtensionHandshaker handshaker =
                 new PerMessageDeflateClientExtensionHandshaker(6, true, 8, false, false, 0);
@@ -305,31 +296,20 @@ public class PerMessageDeflateClientExtensionHandshakerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = { 9, 15 })
-    public void testNegotiatedWindowCanCompress(int windowSize) {
+    @ValueSource(ints = { 8, 9, 15 })
+    public void testNegotiatedWindowCanCompress(int windowSize) throws Exception {
         PerMessageDeflateServerExtensionHandshaker server =
                 new PerMessageDeflateServerExtensionHandshaker(6, true, windowSize, false, false, 0);
         PerMessageDeflateClientExtensionHandshaker client =
-                new PerMessageDeflateClientExtensionHandshaker(6, true, windowSize, false, false, 0);
+                new PerMessageDeflateClientExtensionHandshaker(6, true, MAX_WINDOW_SIZE, false, false, 0);
         WebSocketServerExtension serverExtension = server.handshakeExtension(client.newRequestData());
         assertThat(serverExtension).isNotNull();
         WebSocketClientExtension clientExtension = client.handshakeExtension(serverExtension.newReponseData());
         assertThat(clientExtension).isNotNull();
-        EmbeddedChannel encoder = new EmbeddedChannel(clientExtension.newExtensionEncoder());
-        EmbeddedChannel decoder = new EmbeddedChannel(serverExtension.newExtensionDecoder());
-        try {
-            assertThat(encoder.writeOutbound(new TextWebSocketFrame("hello websocket"))).isTrue();
-            WebSocketFrame compressed = encoder.readOutbound();
-            assertThat(decoder.writeInbound(compressed)).isTrue();
-            TextWebSocketFrame decoded = decoder.readInbound();
-            try {
-                assertThat(decoded.text()).isEqualTo("hello websocket");
-            } finally {
-                decoded.release();
-            }
-        } finally {
-            encoder.finishAndReleaseAll();
-            decoder.finishAndReleaseAll();
+        if (windowSize != MAX_WINDOW_SIZE) {
+            assertThat(serverExtension.newReponseData().parameters())
+                    .containsEntry(CLIENT_MAX_WINDOW, Integer.toString(windowSize));
         }
+        DeflateWindowTestUtil.assertCanCompress(clientExtension, windowSize);
     }
 }
