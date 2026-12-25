@@ -333,6 +333,13 @@ public final class Snappy {
         encodeCopyWithOffset(out, offset, length);
     }
 
+    /**
+     * Decodes Snappy data from {@code in} and appends the result to {@code out}.
+     * Keep unread input separate from the output range reserved for the block.
+     * If decoding pauses, only bytes up to (but excluding) {@code out.writerIndex()}
+     * are decoded. Wide stores may have touched the remaining writable space.
+     * Callers should not rely on the reader marks of either buffer after decoding.
+     */
     public void decode(ByteBuf in, ByteBuf out) {
         while (in.isReadable()) {
             switch (state) {
@@ -348,6 +355,9 @@ public final class Snappy {
                 }
                 out.ensureWritable(uncompressedLength);
                 state = State.READING_TAG;
+                if (SnappyBlockDecoder.canDecode(in, out, uncompressedLength)) {
+                    written = SnappyBlockDecoder.decode(in, out, uncompressedLength);
+                }
                 // fall through
             case READING_TAG:
                 if (!in.isReadable()) {
@@ -494,7 +504,7 @@ public final class Snappy {
      * @return The number of bytes appended to the output buffer, or -1 to indicate "try again later"
      */
     static int decodeLiteral(byte tag, ByteBuf in, ByteBuf out) {
-        in.markReaderIndex();
+        int start = in.readerIndex();
         int length;
         switch(tag >> 2 & 0x3F) {
         case 60:
@@ -532,11 +542,15 @@ public final class Snappy {
         length += 1;
 
         if (in.readableBytes() < length) {
-            in.resetReaderIndex();
+            in.readerIndex(start);
             return NOT_ENOUGH_INPUT;
         }
 
-        out.writeBytes(in, length);
+        if (in.isContiguous() && out.isContiguous()) {
+            in.readBytes(out.ensureWritable(length), length);
+        } else {
+            out.writeBytes(in, length);
+        }
         return length;
     }
 
