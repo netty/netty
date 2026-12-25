@@ -113,13 +113,15 @@ jobs:
         continue-on-error: true
         run: ./mvnw -B -ntp --file pom.xml -pl common surefire:test -Dtest=NoSuchTestToResolveTheProvider -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false
 
+      # Use the key computed by the restore step: the build writes pom.xml files below target/ (shading, native jars),
+      # so hashFiles('**/pom.xml') evaluated here would differ from the key that is restored and looked up.
       # Pinned to v6.1.0
       - name: Save local Maven repository
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.m2/repository
-          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Used by the awslc leg of ci-pr.yml, which has its own Maven repository (~/.m2-al2023) as it gets a custom build of
   # netty-tcnative installed into it. The dependencies from Maven Central are the same as for the linux job, so start
@@ -207,13 +209,15 @@ jobs:
         continue-on-error: true
         run: ./mvnw.cmd -B -ntp --file pom.xml -pl common surefire:test '-Dtest=NoSuchTestToResolveTheProvider' '-Dsurefire.failIfNoSpecifiedTests=false' '-DfailIfNoTests=false'
 
+      # Use the key computed by the restore step: the build writes pom.xml files below target/ (shading, native jars),
+      # so hashFiles('**/pom.xml') evaluated here would differ from the key that is restored and looked up.
       # Pinned to v6.1.0
       - name: Save local Maven repository
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.m2/repository
-          key: cache-windows-maven-${{ hashFiles('**/pom.xml') }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Used by build-pr-macos in ci-pr.yml. The tcnative classifier differs per architecture, so one cache for each.
   macos:
@@ -264,10 +268,12 @@ jobs:
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: ./mvnw -B -ntp --file pom.xml verify -Pboringssl -DskipTests=true -DskipHttp2Testsuite=true -DskipAutobahnTestsuite=true
 
+      # Use the key computed by the restore step: the build writes pom.xml files below target/ (shading, native jars),
+      # so hashFiles('**/pom.xml') evaluated here would differ from the key that is restored and looked up.
       # Pinned to v6.1.0
       - name: Save local Maven repository
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.m2/repository
-          key: cache-maven-macos-${{ matrix.os }}-${{ hashFiles('**/pom.xml') }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
