@@ -67,6 +67,10 @@ public final class IoUringIoHandler implements IoHandler {
     private final ByteBuffer eventfdReadBuf;
     private final long eventfdReadBufAddress;
     private final IoUringSharedIovArray iovArray;
+    // See IoUringIoHandlerConfig.setMinWaitTimeout(...). 0 if disabled.
+    private final int minWaitTimeoutMicros;
+    private final long minWaitTimeoutNanos;
+    private final int minWaitBatchSize;
     private long eventfdReadSubmitted;
     private boolean eventFdClosing;
     private volatile boolean shuttingDown;
@@ -138,6 +142,9 @@ public final class IoUringIoHandler implements IoHandler {
         eventfdReadBuf = eventfdReadBufCleanable.buffer();
         eventfdReadBufAddress = Buffer.memoryAddress(eventfdReadBuf);
         iovArray = new IoUringSharedIovArray(IoUring.NUM_ELEMENTS_IOVEC);
+        minWaitTimeoutMicros = config.minWaitTimeoutMicros();
+        minWaitTimeoutNanos = TimeUnit.MICROSECONDS.toNanos(minWaitTimeoutMicros);
+        minWaitBatchSize = config.getMinWaitBatchSize();
     }
 
     @Override
@@ -164,7 +171,7 @@ public final class IoUringIoHandler implements IoHandler {
                 submitEventFdRead();
             }
             long timeoutNanos = context.deadlineNanos() == -1 ? -1 : context.delayNanos(System.nanoTime());
-            submitAndWaitWithTimeout(submissionQueue, timeoutNanos);
+            submitAndWait(submissionQueue, timeoutNanos);
         } else {
             // Even if we have some completions already pending we can still try to even fetch more.
             submitAndClearNow(submissionQueue);
@@ -377,6 +384,22 @@ public final class IoUringIoHandler implements IoHandler {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         eventfdReadSubmitted = submissionQueue.addEventFdRead(
                 eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN);
+    }
+
+    private void submitAndWait(SubmissionQueue submissionQueue, long timeoutNanos) {
+        // Only wait for a batch if we don't need to wake up before the minimum wait time expired: the kernel waits for
+        // the minimum wait time first, so it would not return in time otherwise.
+        if (minWaitTimeoutMicros > 0 && (timeoutNanos == -1 || timeoutNanos > minWaitTimeoutNanos)) {
+            // We always need to pass a timeout: without one, the kernel returns once the minimum wait time expired,
+            // even if nothing completed. If we don't have a deadline, use the longest timeout we support.
+            submissionQueue.submitAndGet(minWaitBatchSize, timeoutNanos == -1 ? Long.MAX_VALUE : timeoutNanos,
+                    minWaitTimeoutMicros);
+            // Clear the iovArray as we can re-use it now as things are considered stable after submission:
+            // See https://man7.org/linux/man-pages/man3/io_uring_prep_sendmsg.3.html
+            iovArray.clear();
+        } else {
+            submitAndWaitWithTimeout(submissionQueue, timeoutNanos);
+        }
     }
 
     private void submitAndWaitWithTimeout(SubmissionQueue submissionQueue, long timeoutNanos) {

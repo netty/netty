@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Configuration class for an {@link IoUringIoHandler},
@@ -98,6 +99,13 @@ import java.util.Set;
  *         Enable or disable the use of {@code IORING_SETUP_SINGLE_ISSUER}.
  *       </td>
  *     </tr>
+ *     <tr>
+ *       <td>{@link IoUringIoHandlerConfig#setMinWaitTimeout}</td>
+ *       <td>
+ *         Wait for a batch of completions for a minimum time before the event loop wakes up, which trades latency
+ *         for fewer wakeups. Disabled by default.
+ *       </td>
+ *     </tr>
  *   </tbody>
  * </table>
  */
@@ -110,6 +118,8 @@ public final class IoUringIoHandlerConfig {
     private int maxUnboundedWorker;
     private Set<IoUringBufferRingConfig> bufferRingConfigs;
     private boolean singleIssuer = true;
+    private int minWaitTimeoutMicros;
+    private int minWaitBatchSize = 1;
 
     public IoUringIoHandlerConfig() { }
 
@@ -120,6 +130,8 @@ public final class IoUringIoHandlerConfig {
         this.maxUnboundedWorker = config.maxUnboundedWorker;
         this.bufferRingConfigs = config.bufferRingConfigs == null ? null : new HashSet<>(config.bufferRingConfigs);
         this.singleIssuer = config.singleIssuer;
+        this.minWaitTimeoutMicros = config.minWaitTimeoutMicros;
+        this.minWaitBatchSize = config.minWaitBatchSize;
     }
     /**
      * Return the ring size of the io_uring instance.
@@ -244,6 +256,73 @@ public final class IoUringIoHandlerConfig {
     }
 
     /**
+     * Wait for a batch of completions for a minimum time when the event loop blocks, instead of waking up for the first
+     * completion. This uses {@code min_wait_usec} of {@code io_uring_enter(2)}, which needs Linux 6.12 or later, see
+     * {@link IoUring#isMinWaitTimeoutSupported()}.
+     * <p>
+     * When the event loop blocks, it waits up to {@code minWaitTimeout} for {@code batchSize} completions. Once
+     * {@code minWaitTimeout} expired, it wakes up as soon as there is at least one completion. This means fewer wakeups
+     * and bigger batches of completions to process, but it may also delay the processing of a completion by up to
+     * {@code minWaitTimeout}. This also applies to tasks that are submitted from other threads, as waking up the event
+     * loop for them is just another completion: while the event loop is blocked, they may wait for up to
+     * {@code minWaitTimeout} before they run. It is not used if the event loop needs to wake up before
+     * {@code minWaitTimeout} expired, for example to run a scheduled task.
+     * <p>
+     * This needs {@link #setSingleIssuer(boolean) setSingleIssuer(true)}, which is the default: up to Linux 7.0 the
+     * kernel may not wake up for a single completion after {@code minWaitTimeout} expired otherwise.
+     * <p>
+     * This is disabled by default, and a {@code minWaitTimeout} of {@code 0} disables it again.
+     *
+     * @param minWaitTimeout    the minimum time to wait for {@code batchSize} completions, or {@code 0} to disable.
+     *                          Must be at least one microsecond, and at most {@link Integer#MAX_VALUE} microseconds.
+     * @param unit              the unit of {@code minWaitTimeout}.
+     * @param batchSize         the number of completions to wait for. Must be at least {@code 2} if
+     *                          {@code minWaitTimeout} is not {@code 0}.
+     * @return reference to this, so the API can be used fluently
+     */
+    public IoUringIoHandlerConfig setMinWaitTimeout(long minWaitTimeout, TimeUnit unit, int batchSize) {
+        ObjectUtil.checkPositiveOrZero(minWaitTimeout, "minWaitTimeout");
+        ObjectUtil.checkNotNull(unit, "unit");
+        if (minWaitTimeout == 0) {
+            this.minWaitTimeoutMicros = 0;
+            this.minWaitBatchSize = 1;
+            return this;
+        }
+        long micros = unit.toMicros(minWaitTimeout);
+        if (micros < 1 || micros > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("minWaitTimeout: " + minWaitTimeout + ' ' + unit +
+                    " (expected: between 1 and " + Integer.MAX_VALUE + " microseconds)");
+        }
+        if (batchSize < 2) {
+            throw new IllegalArgumentException("batchSize: " + batchSize + " (expected: >= 2)");
+        }
+        this.minWaitTimeoutMicros = (int) micros;
+        this.minWaitBatchSize = batchSize;
+        return this;
+    }
+
+    /**
+     * Returns the minimum time to wait for a batch of completions, see
+     * {@link #setMinWaitTimeout(long, TimeUnit, int)}. {@code 0} means disabled.
+     *
+     * @param unit  the unit of the returned value.
+     * @return      the minimum time to wait for a batch of completions.
+     */
+    public long getMinWaitTimeout(TimeUnit unit) {
+        return unit.convert(minWaitTimeoutMicros, TimeUnit.MICROSECONDS);
+    }
+
+    /**
+     * Returns the number of completions to wait for during the minimum wait time, see
+     * {@link #setMinWaitTimeout(long, TimeUnit, int)}. {@code 1} if the minimum wait time is disabled.
+     *
+     * @return  the number of completions to wait for.
+     */
+    public int getMinWaitBatchSize() {
+        return minWaitBatchSize;
+    }
+
+    /**
      * Get the list of buffer ring configurations.
      * @return the copy of buffer ring configurations.
      */
@@ -267,6 +346,10 @@ public final class IoUringIoHandlerConfig {
         return singleIssuer;
     }
 
+    int minWaitTimeoutMicros() {
+        return minWaitTimeoutMicros;
+    }
+
     IoUringIoHandlerConfig verifyAndClone() {
         // Ensure that we load all native bits as otherwise it may fail when try to use native methods in IovArray
         IoUring.ensureAvailability();
@@ -276,6 +359,23 @@ public final class IoUringIoHandlerConfig {
                 throw new UnsupportedOperationException("IORING_SETUP_CQSIZE is not supported");
             }
             checkCqSize(getCqSize());
+        }
+
+        if (minWaitTimeoutMicros > 0) {
+            if (!IoUring.isMinWaitTimeoutSupported()) {
+                throw new UnsupportedOperationException("IORING_FEAT_MIN_TIMEOUT is not supported");
+            }
+            // Without IORING_SETUP_DEFER_TASKRUN, the kernel only wakes us once batchSize completions are there, even
+            // after the minimum wait time expired. This was fixed by kernel commit 29fe1bd01b99 in Linux 7.1. We can't
+            // tell if a kernel has the fix, so only allow it if we use IORING_SETUP_DEFER_TASKRUN, which needs
+            // IORING_SETUP_SINGLE_ISSUER.
+            if (!singleIssuer) {
+                throw new UnsupportedOperationException("setMinWaitTimeout(...) needs setSingleIssuer(true)");
+            }
+            if (!IoUring.isSetupDeferTaskrunSupported()) {
+                throw new UnsupportedOperationException(
+                        "setMinWaitTimeout(...) needs IORING_SETUP_DEFER_TASKRUN, which is not supported");
+            }
         }
 
         Set<IoUringBufferRingConfig> bufferRingConfigs = getInternBufferRingConfigs();

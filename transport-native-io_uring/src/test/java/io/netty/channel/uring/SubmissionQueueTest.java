@@ -17,6 +17,7 @@ package io.netty.channel.uring;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -108,6 +109,31 @@ public class SubmissionQueueTest {
         } finally {
             ringBuffer.close();
         }
+    }
+
+    // We wait for a batch of 2 completions, but only one ever completes. Once the minimum wait time expired we must
+    // return for this one, and not wait for the much longer timeout.
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @DisabledIf("minWaitTimeoutUnsupported")
+    public void testSubmitAndGetWithMinWait() {
+        RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            assertThat(submissionQueue.addNop((byte) 0, 1)).isNotZero();
+            assertEquals(1, submissionQueue.submitAndGet(2, TimeUnit.DAYS.toNanos(1),
+                    (int) TimeUnit.MILLISECONDS.toMicros(10)));
+            assertEquals(1, completionQueue.count());
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    private static boolean minWaitTimeoutUnsupported() {
+        return !IoUring.isMinWaitTimeoutSupported();
     }
 
     @Test
