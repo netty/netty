@@ -49,6 +49,7 @@ import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -436,6 +437,63 @@ public abstract class DatagramUnicastTest extends AbstractDatagramTest {
             assertTrue(latch.await(10, TimeUnit.SECONDS), "received " + received);
             synchronized (received) {
                 assertEquals(Arrays.asList(sent), received);
+            }
+        } finally {
+            closeChannel(cc);
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    public void testCloseInChannelReadStopsReading(TestInfo testInfo) throws Throwable {
+        run(testInfo, new Runner<Bootstrap, Bootstrap>() {
+            @Override
+            public void run(Bootstrap bootstrap, Bootstrap bootstrap2) throws Throwable {
+                testCloseInChannelReadStopsReading(bootstrap, bootstrap2);
+            }
+        });
+    }
+
+    public void testCloseInChannelReadStopsReading(Bootstrap sb, Bootstrap cb) throws Throwable {
+        final List<Object> events = new ArrayList<Object>();
+        Channel sc = null;
+        Channel cc = null;
+        try {
+            sc = sb.handler(new SimpleChannelInboundHandler<ByteBufHolder>() {
+                @Override
+                protected void channelRead0(ChannelHandlerContext ctx, ByteBufHolder msg) {
+                    synchronized (events) {
+                        events.add(msg.content().toString(CharsetUtil.US_ASCII));
+                    }
+                    ctx.close();
+                }
+
+                @Override
+                public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                    synchronized (events) {
+                        events.add(cause);
+                    }
+                }
+            }).bind(newSocketAddress()).sync().channel();
+            cc = cb.handler(new ChannelInboundHandlerAdapter()).bind(newSocketAddress()).sync().channel();
+
+            SocketAddress localAddr = sc.localAddress();
+            SocketAddress addr = localAddr instanceof InetSocketAddress ?
+                    convertAnyAddress((InetSocketAddress) localAddr) : localAddr;
+
+            ByteBuf buf = Unpooled.copiedBuffer("A", CharsetUtil.US_ASCII);
+            ChannelFuture future = write(cc, buf, addr, WrapType.NONE);
+            buf.release();
+            cc.flush();
+            future.sync();
+
+            assertTrue(sc.closeFuture().await(10, TimeUnit.SECONDS));
+            // The channel is closed from within the read loop, so wait until the loop is done.
+            sc.eventLoop().submit(() -> { }).sync();
+
+            // There must be no attempt to read from the closed channel, which would fail with an exception.
+            synchronized (events) {
+                assertEquals(Collections.<Object>singletonList("A"), events);
             }
         } finally {
             closeChannel(cc);

@@ -43,6 +43,7 @@ import java.nio.channels.UnsupportedAddressTypeException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.netty.util.NetUtil.LOCALHOST;
 import static io.netty.util.NetUtil.LOCALHOST4;
@@ -191,6 +192,61 @@ public class EpollDatagramChannelTest {
                 sender.close().sync();
             }
         } finally {
+            group.shutdownGracefully();
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    public void testCloseInChannelReadDoesNotReadFromReusedFd() throws Exception {
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, EpollIoHandler.newFactory());
+        BlockingQueue<Object> events = new LinkedBlockingQueue<>();
+        AtomicReference<LinuxSocket> reused = new AtomicReference<>();
+        try (DatagramSocket sender = new DatagramSocket(new InetSocketAddress(LOCALHOST4, 0))) {
+            Channel channel = new Bootstrap().group(group)
+                    .channelFactory(() -> new EpollDatagramChannel(SocketProtocolFamily.INET))
+                    .handler(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+                            ByteBuf content = ((DatagramPacket) msg).content();
+                            events.add(content.readByte());
+                            content.release();
+                            if (reused.get() == null) {
+                                ctx.close();
+                                // The new socket usually gets the file descriptor that was just closed.
+                                LinuxSocket socket = LinuxSocket.newSocketDgram(false);
+                                reused.set(socket);
+                                socket.bind(new InetSocketAddress(LOCALHOST4, 0));
+                                sender.send(new java.net.DatagramPacket(new byte[] { 2 }, 1, socket.localAddress()));
+                            }
+                        }
+
+                        @Override
+                        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                            events.add(cause);
+                        }
+                    })
+                    .bind(new InetSocketAddress(LOCALHOST4, 0)).sync().channel();
+            sender.send(new java.net.DatagramPacket(new byte[] { 1 }, 1, channel.localAddress()));
+            channel.closeFuture().sync();
+            // The channel is closed from within the read loop, so wait until the loop is done.
+            channel.eventLoop().submit(() -> { }).sync();
+
+            assertEquals((byte) 1, events.poll());
+            assertNull(events.poll());
+
+            // The datagram must still be there for the socket that it was sent to.
+            ByteBuf buffer = Unpooled.directBuffer(1);
+            try {
+                assertEquals(1, reused.get().recvAddress(buffer.memoryAddress(), 0, 1));
+                assertEquals(2, buffer.getByte(0));
+            } finally {
+                buffer.release();
+            }
+        } finally {
+            if (reused.get() != null) {
+                reused.get().close();
+            }
             group.shutdownGracefully();
         }
     }
