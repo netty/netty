@@ -20,7 +20,6 @@ import io.netty.handler.codec.http2.Http2HeadersEncoder.SensitivityDetector;
 
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_HEADER_LIST_SIZE;
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_MAX_RESERVED_STREAMS;
-import static io.netty.handler.codec.http2.Http2PromisedRequestVerifier.ALWAYS_VERIFY;
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
 import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
 
@@ -104,7 +103,7 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     private SensitivityDetector headerSensitivityDetector;
     private Boolean encoderEnforceMaxConcurrentStreams;
     private Boolean encoderIgnoreMaxHeaderListSize;
-    private Http2PromisedRequestVerifier promisedRequestVerifier = ALWAYS_VERIFY;
+    private Http2PromisedRequestVerifier promisedRequestVerifier = Http2PromisedRequestVerifier.SAFE_AND_CACHEABLE;
     private boolean autoAckSettingsFrame = true;
     private boolean autoAckPingFrame = true;
     private int maxQueuedControlFrames = Http2CodecUtil.DEFAULT_MAX_QUEUED_CONTROL_FRAMES;
@@ -413,6 +412,14 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     @Deprecated
     protected B initialHuffmanDecodeCapacity(int initialHuffmanDecodeCapacity) {
         return self();
+    }
+
+    /**
+     * Sets the verifier for received {@code PUSH_PROMISE} frames.
+     * Defaults to {@link Http2PromisedRequestVerifier#SAFE_AND_CACHEABLE}.
+     */
+    public B pushPromiseVerifier(Http2PromisedRequestVerifier verifier) {
+        return promisedRequestVerifier(verifier);
     }
 
     /**
