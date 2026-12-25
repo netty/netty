@@ -268,6 +268,23 @@ jobs:
               core.warning(`Created #${pr.number} but could not label it or comment on #${number}: ${e.message}`);
             }
 
+            // Merge the port as soon as all required checks pass. Same as above: the pull request exists already, so
+            // failing to enable auto-merge must not fail the step. It can then still be merged by hand. This relies
+            // on "Allow auto-merge" being enabled for the repository and on required status checks being configured
+            // for the target branches, otherwise there is nothing to wait for.
+            try {
+              await github.graphql(
+                `mutation($id: ID!) {
+                  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH }) {
+                    pullRequest { number }
+                  }
+                }`,
+                { id: pr.node_id });
+              console.log(`Enabled auto-merge for #${pr.number}`);
+            } catch (e) {
+              core.warning(`Created #${pr.number} but could not enable auto-merge: ${e.message}`);
+            }
+
       # Important: This script MUST run with the default GITHUB_TOKEN to avoid triggering other actions.
       - name: Remove triggering label
         if: steps.create-pr.outcome == 'success'
