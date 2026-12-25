@@ -281,8 +281,11 @@ public final class IoUringIoHandler implements IoHandler {
     private boolean handle(int res, int flags, long udata, ByteBuffer extraCqeData) {
         try {
             if (udata == EVENTFD_TOKEN) {
-                // We never cancel the eventfd read, so anything else means we submitted an invalid request.
-                assert res == Long.BYTES : "Unexpected result for eventfd read: " + res;
+                // We never cancel the eventfd read ourselves, but the kernel may still complete it with -ECANCELED
+                // (for example when the request was punted to io-wq and gets cancelled there). Anything else than
+                // a successful read means we submitted an invalid request.
+                assert res == Long.BYTES || res == Native.ERRNO_ECANCELED_NEGATIVE :
+                        "Unexpected result for eventfd read: " + res;
                 handleEventFdRead();
                 return false;
             }
