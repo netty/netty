@@ -600,12 +600,17 @@ public class HttpServerCodecTest {
             content = ch.readInbound();
             content.release();
 
-            assertThrows(DecoderException.class, new Executable() {
+            DecoderException exception = assertThrows(DecoderException.class, new Executable() {
                 @Override
                 public void execute() throws Throwable {
                     ch.writeInbound(request.retainedDuplicate());
                 }
             });
+            assertThat(exception).cause()
+                    .isInstanceOf(HttpPipelineDepthExceededException.class)
+                    // the type thrown before the dedicated exception was added
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("maxPipelineDepth exceeded: 2");
 
             // This one will be just discarded
             assertFalse(ch.writeInbound(

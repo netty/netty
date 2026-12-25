@@ -30,6 +30,7 @@ import java.util.List;
 
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http.HttpPipelineDepthExceededException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -333,7 +334,7 @@ public class WebSocketServerExtensionHandlerTest {
         assertTrue(ch.writeInbound(req));
         assertTrue(ch.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT));
 
-        assertThrows(IllegalStateException.class, new Executable() {
+        assertThrows(HttpPipelineDepthExceededException.class, new Executable() {
             @Override
             public void execute() {
                 ch.writeInbound(req2);
