@@ -56,6 +56,7 @@ permissions:
 jobs:
   build-jars:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -132,6 +133,7 @@ jobs:
 
   musl-verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: build-jars
     strategy:
       fail-fast: false
