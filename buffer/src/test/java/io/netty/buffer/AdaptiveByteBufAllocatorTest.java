@@ -16,11 +16,13 @@
 package io.netty.buffer;
 
 import io.netty.util.NettyRuntime;
+import io.netty.util.ResourceLeakDetector;
 import io.netty.util.concurrent.FastThreadLocalThread;
 import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.RepetitionInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -256,7 +258,15 @@ public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<A
         }
     }
 
+    // Advanced and paranoid leak detection record every access to a buffer, which makes the 100 repetitions of
+    // buddyAllocationConsistency take about 9 minutes, per subclass.
+    static boolean isSlowLeakDetection() {
+        ResourceLeakDetector.Level level = ResourceLeakDetector.getLevel();
+        return level == ResourceLeakDetector.Level.ADVANCED || level == ResourceLeakDetector.Level.PARANOID;
+    }
+
     @RepeatedTest(100)
+    @DisabledIf("isSlowLeakDetection")
     void buddyAllocationConsistency(RepetitionInfo info) {
         AdaptiveByteBufAllocator allocator = newAllocator(true);
         int small = 32768;

@@ -26,9 +26,11 @@ import io.netty.handler.codec.compression.Brotli;
 import io.netty.handler.codec.compression.Zstd;
 import io.netty.handler.flow.FlowControlHandler;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.ResourceLeakDetector;
 import com.aayushatharva.brotli4j.encoder.BrotliOutputStream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -149,8 +151,16 @@ public class HttpContentDecompressorTest {
         return encodings.toArray(new String[0]);
     }
 
+    // Advanced and paranoid leak detection record every access to a buffer. This test decompresses 256MiB, which
+    // takes more than half an hour with snappy then.
+    static boolean isSlowLeakDetection() {
+        ResourceLeakDetector.Level level = ResourceLeakDetector.getLevel();
+        return level == ResourceLeakDetector.Level.ADVANCED || level == ResourceLeakDetector.Level.PARANOID;
+    }
+
     @ParameterizedTest
     @MethodSource("encodings")
+    @DisabledIf("isSlowLeakDetection")
     public void testZipBomb(String encoding) {
         int chunkSize = 1024 * 1024;
         int numberOfChunks = 256;
