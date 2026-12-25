@@ -18,6 +18,10 @@ package io.netty.buffer;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.util.Arrays;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -84,6 +88,35 @@ public abstract class AbstractAdaptiveByteBufTest extends AbstractPooledByteBufT
             adaptive.release();
             composite.release();
             wrappedHeap.release();
+        }
+    }
+
+    @Test
+    public void testReadBytesToChannelThenGetBytesToChannel() throws IOException {
+        final byte[] bytes = new byte[64];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) (i + 1);
+        }
+        ByteBuf buf = alloc(64, 64).writeBytes(bytes);
+        try {
+            // A partial write: readBytes(...) must only advance the readerIndex by what the channel took.
+            TestGatheringByteChannel channel = new TestGatheringByteChannel(8);
+            assertEquals(8, buf.readBytes(channel, 16));
+            assertEquals(8, buf.readerIndex());
+            assertArrayEquals(Arrays.copyOfRange(bytes, 0, 8), channel.writtenBytes());
+
+            // getBytes(...) beyond the range readBytes(...) used must not depend on the state it left behind.
+            channel = new TestGatheringByteChannel();
+            assertEquals(32, buf.getBytes(24, channel, 32));
+            assertArrayEquals(Arrays.copyOfRange(bytes, 24, 56), channel.writtenBytes());
+            assertEquals(8, buf.readerIndex());
+
+            channel = new TestGatheringByteChannel();
+            assertEquals(56, buf.readBytes(channel, 56));
+            assertArrayEquals(Arrays.copyOfRange(bytes, 8, 64), channel.writtenBytes());
+            assertEquals(64, buf.readerIndex());
+        } finally {
+            buf.release();
         }
     }
 }

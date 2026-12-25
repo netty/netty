@@ -2343,10 +2343,26 @@ final class AdaptivePoolingAllocator {
         }
 
         private ByteBuffer internalNioBuffer() {
+            return (ByteBuffer) tmpNioBuf().clear();
+        }
+
+        /**
+         * Returns the cached NIO buffer view without changing its position and limit, for callers that only read
+         * from it or duplicate it, so that they can run at the same time as a {@link #readBytes} that uses it.
+         */
+        private ByteBuffer tmpNioBuf() {
+            ByteBuffer tmpNioBuf = this.tmpNioBuf;
             if (tmpNioBuf == null) {
-                tmpNioBuf = rootParent().nioBuffer(startIndex, maxFastCapacity);
+                this.tmpNioBuf = tmpNioBuf = rootParent().nioBuffer(startIndex, maxFastCapacity);
             }
-            return (ByteBuffer) tmpNioBuf.clear();
+            return tmpNioBuf;
+        }
+
+        private ByteBuffer duplicateInternalNioBuffer(int index, int length) {
+            ByteBuffer buf = tmpNioBuf().duplicate();
+            // Set the limit first: position(index) fails if index is beyond the limit the view was left with.
+            buf.limit(index + length).position(index);
+            return buf;
         }
 
         @Override
@@ -2551,7 +2567,7 @@ final class AdaptivePoolingAllocator {
                 throws IOException {
             checkIndex(index, length);
             if (length != 0) {
-                ByteBuffer tmp = internalNioBuffer();
+                ByteBuffer tmp = tmpNioBuf();
                 ByteBufUtil.readBytes(alloc(), tmp.hasArray() ? tmp : tmp.duplicate(), index, length, out);
             }
             return this;
@@ -2561,18 +2577,32 @@ final class AdaptivePoolingAllocator {
         public int getBytes(int index, GatheringByteChannel out, int length)
                 throws IOException {
             checkIndex(index, length);
-            ByteBuffer buf = internalNioBuffer().duplicate();
-            buf.position(index).limit(index + length);
-            return out.write(buf);
+            return out.write(duplicateInternalNioBuffer(index, length));
+        }
+
+        @Override
+        public int readBytes(GatheringByteChannel out, int length) throws IOException {
+            checkReadableBytes(length);
+            // Unlike getBytes(...), this changes the readerIndex and so is not thread-safe anyway: write the cached
+            // view without duplicating it, as PooledByteBuf does.
+            int readBytes = out.write(internalNioBuffer(readerIndex, length));
+            readerIndex += readBytes;
+            return readBytes;
         }
 
         @Override
         public int getBytes(int index, FileChannel out, long position, int length)
                 throws IOException {
             checkIndex(index, length);
-            ByteBuffer buf = internalNioBuffer().duplicate();
-            buf.position(index).limit(index + length);
-            return out.write(buf, position);
+            return out.write(duplicateInternalNioBuffer(index, length), position);
+        }
+
+        @Override
+        public int readBytes(FileChannel out, long position, int length) throws IOException {
+            checkReadableBytes(length);
+            int readBytes = out.write(internalNioBuffer(readerIndex, length), position);
+            readerIndex += readBytes;
+            return readBytes;
         }
 
         @Override
