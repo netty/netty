@@ -19,12 +19,27 @@
 # broken artifact still loads and only dies later. These legs run the real thing on real Alpine.
 name: Verify native library loading on musl
 
+# Only the native quic artifact is built and verified, so only run when something that goes into it changes.
 on:
   push:
     branches: [ "5.0" ]
+    paths:
+      - "codec-native-quic/**"
+      - "codec-classes-quic/**"
+      - "pom.xml"
+      - "docker/**"
+      - ".github/scripts/musl-verify/**"
+      - ".github/workflows/ci-verify-musl.yml"
 
   pull_request:
     branches: [ "5.0" ]
+    paths:
+      - "codec-native-quic/**"
+      - "codec-classes-quic/**"
+      - "pom.xml"
+      - "docker/**"
+      - ".github/scripts/musl-verify/**"
+      - ".github/workflows/ci-verify-musl.yml"
 
   workflow_dispatch:
 
