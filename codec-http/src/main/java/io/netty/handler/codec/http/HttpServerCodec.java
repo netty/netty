@@ -187,7 +187,7 @@ public final class HttpServerCodec extends CombinedChannelDuplexHandler<HttpRequ
      * @param config the decoder configuration.
      * @param maxPipelineDepth the maximum number of requests that may be decoded while awaiting the
      *                         corresponding responses to be written, before decoding of further requests
-     *                         is rejected with an {@link IllegalStateException}.
+     *                         is rejected with a {@link HttpPipelineDepthExceededException}.
      */
     public HttpServerCodec(HttpDecoderConfig config, int maxPipelineDepth) {
         this.maxPipelineDepth = ObjectUtil.checkPositive(maxPipelineDepth, "maxPipelineDepth");
@@ -286,7 +286,7 @@ public final class HttpServerCodec extends CombinedChannelDuplexHandler<HttpRequ
                             ReferenceCountUtil.release(out.get(i));
                         }
                         out.clear();
-                        throw new IllegalStateException("maxPipelineDepth exceeded: " + maxPipelineDepth);
+                        throw new HttpPipelineDepthExceededException(maxPipelineDepth);
                     }
                 }
             }
