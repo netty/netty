@@ -353,6 +353,8 @@ public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<A
         }
     }
 
+    // Allocates about a million buffers, each of which is tracked by the slow leak detector.
+    @DisabledForSlowLeakDetection
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void purgeScanShouldEvictIdleChunks(boolean threadLocal) throws Exception {
