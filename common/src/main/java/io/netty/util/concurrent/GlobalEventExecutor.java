@@ -83,9 +83,14 @@ public final class GlobalEventExecutor extends AbstractScheduledEventExecutor im
     private final Future<?> terminationFuture;
 
     private GlobalEventExecutor() {
+        this(new DefaultThreadFactory(
+                DefaultThreadFactory.toPoolName(GlobalEventExecutor.class), false, Thread.NORM_PRIORITY, null));
+    }
+
+    // visible for testing
+    GlobalEventExecutor(ThreadFactory threadFactory) {
         scheduleFromEventLoop(quietPeriodTask);
-        threadFactory = ThreadExecutorMap.apply(new DefaultThreadFactory(
-                DefaultThreadFactory.toPoolName(getClass()), false, Thread.NORM_PRIORITY, null), this);
+        this.threadFactory = ThreadExecutorMap.apply(threadFactory, this);
 
         terminationFuture = new FailedFuture<Object>(this,
                 StacklessUnsupportedOperationException.newInstance(GlobalEventExecutor.class, "terminationFuture"));
@@ -232,7 +237,12 @@ public final class GlobalEventExecutor extends AbstractScheduledEventExecutor im
     }
 
     private void startThread() {
-        if (started.compareAndSet(false, true)) {
+        if (!started.compareAndSet(false, true)) {
+            return;
+        }
+        final Thread oldThread = thread;
+        boolean success = false;
+        try {
             final Thread callingThread = Thread.currentThread();
             ClassLoader parentCCL = AccessController.doPrivileged(new PrivilegedAction<ClassLoader>() {
                 @Override
@@ -256,8 +266,16 @@ public final class GlobalEventExecutor extends AbstractScheduledEventExecutor im
                 // See https://github.com/netty/netty/issues/4357
                 thread = t;
                 t.start();
+                success = true;
             } finally {
                 setContextClassLoader(callingThread, parentCCL);
+            }
+        } finally {
+            if (!success) {
+                // Don't use null here. The old thread may not have terminated yet and can still pick up the new task,
+                // in which case inEventLoop() must return true for it.
+                thread = oldThread;
+                started.set(false);
             }
         }
     }
