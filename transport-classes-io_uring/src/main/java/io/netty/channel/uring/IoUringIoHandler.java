@@ -28,7 +28,6 @@ import io.netty.channel.unix.IovArray;
 import io.netty.util.collection.IntObjectHashMap;
 import io.netty.util.collection.IntObjectMap;
 import io.netty.util.concurrent.ThreadAwareExecutor;
-import io.netty.util.internal.CleanableDirectBuffer;
 import io.netty.util.internal.ObjectUtil;
 import io.netty.util.internal.StringUtil;
 import io.netty.util.internal.logging.InternalLogger;
@@ -60,15 +59,31 @@ public final class IoUringIoHandler implements IoHandler {
     private final byte[] inet4AddressArray = new byte[SockaddrIn.IPV4_ADDRESS_LENGTH];
     private final byte[] inet6AddressArray = new byte[SockaddrIn.IPV6_ADDRESS_LENGTH];
 
-    private final AtomicBoolean eventfdAsyncNotify = new AtomicBoolean();
+    // Set while a wakeup is pending, so other threads don't need to wake up the event loop again.
+    private final AtomicBoolean wakeupPending = new AtomicBoolean();
     private final AtomicInteger wakeupWriters = new AtomicInteger();
+    // If true we wake up the event loop by posting a completion to its ring via IORING_REGISTER_SEND_MSG_RING.
+    // Otherwise we write to the eventfd, which we watch with IORING_OP_POLL_ADD.
+    private final boolean msgRingWakeup;
+    // The ring fd that other threads send wakeups to if msgRingWakeup is true.
+    private final int wakeupRingFd;
+    // Set once initialize() enabled the ring. We must not send wakeups to the ring before: the kernel rejects them
+    // while the ring is disabled, and before Linux 7.0 a wakeup that races with enabling the ring may see it as enabled
+    // before the kernel set the submitter task, which it then dereferences. Writing this after enabling the ring and
+    // reading it before sending a wakeup gives us the ordering these kernels are missing.
+    private volatile boolean ringEnabled;
+    // So we only log the first failed wakeup at warn level.
+    private final AtomicBoolean wakeupFailureLogged = new AtomicBoolean();
+    // Only used if msgRingWakeup is false.
     private final FileDescriptor eventfd;
-    private final CleanableDirectBuffer eventfdReadBufCleanable;
-    private final ByteBuffer eventfdReadBuf;
-    private final long eventfdReadBufAddress;
+    // If true we use a multishot poll for the eventfd, otherwise we submit a new poll after each completion.
+    private final boolean eventfdPollMultishot;
     private final IoUringSharedIovArray iovArray;
-    private long eventfdReadSubmitted;
-    private boolean eventFdClosing;
+    // Set while the poll for the eventfd is armed.
+    private boolean eventfdPollArmed;
+    // So we only log the first failed eventfd poll at warn level.
+    private boolean eventfdPollFailureLogged;
+    private boolean wakeupClosing;
     private volatile boolean shuttingDown;
     // Number of IOSQE_IO_DRAIN NOPs (submitted with RINGFD_TOKEN) for which we did not see the completion yet.
     private int pendingDrains;
@@ -77,8 +92,11 @@ public final class IoUringIoHandler implements IoHandler {
     private int nextRegistrationId = 1;
 
     private static final long INVALID_ID = 0;
-    private static final long EVENTFD_TOKEN = PendingOpMap.token(1);
+    // Used for the completions of the eventfd poll, or of the wakeups that are posted to the ring.
+    private static final long WAKEUP_TOKEN = PendingOpMap.token(1);
     private static final long RINGFD_TOKEN = PendingOpMap.token(2);
+    // Used for NOPs whose completion we don't care about.
+    private static final long NOP_TOKEN = PendingOpMap.token(3);
     private static final long DESTROY_DRAIN_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final ThreadAwareExecutor executor;
@@ -133,16 +151,23 @@ public final class IoUringIoHandler implements IoHandler {
 
         registrations = new IntObjectHashMap<>();
         pendingOps = new PendingOpMap(IoUring.DEFAULT_PENDING_OPS_INITIAL_CAPACITY);
-        eventfd = Native.newBlockingEventFd();
-        eventfdReadBufCleanable = Buffer.allocateDirectBufferWithNativeOrder(Long.BYTES);
-        eventfdReadBuf = eventfdReadBufCleanable.buffer();
-        eventfdReadBufAddress = Buffer.memoryAddress(eventfdReadBuf);
+        msgRingWakeup = config.msgRingWakeup();
+        wakeupRingFd = ringBuffer.fd();
+        if (msgRingWakeup) {
+            eventfd = null;
+            eventfdPollMultishot = false;
+        } else {
+            // Non-blocking, as we read it ourselves once the poll told us it's readable.
+            eventfd = Native.newNonBlockingEventFd();
+            eventfdPollMultishot = config.eventFdPollMultishot();
+        }
         iovArray = new IoUringSharedIovArray(IoUring.NUM_ELEMENTS_IOVEC);
     }
 
     @Override
     public void initialize() {
         ringBuffer.enable();
+        ringEnabled = true;
         // Fill all buffer rings now.
         for (IoUringBufferRing bufferRing : registeredIoUringBufferRing.values()) {
             bufferRing.initialize();
@@ -160,8 +185,8 @@ public final class IoUringIoHandler implements IoHandler {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
         if (!completionQueue.hasCompletions() && context.canBlockUntilNextDeadline()) {
-            if (eventfdReadSubmitted == 0) {
-                submitEventFdRead();
+            if (!msgRingWakeup && !eventfdPollArmed) {
+                submitEventFdPoll();
             }
             long timeoutNanos = context.deadlineNanos() == -1 ? -1 : context.delayNanos(System.nanoTime());
             submitAndWaitWithTimeout(submissionQueue, timeoutNanos);
@@ -280,8 +305,15 @@ public final class IoUringIoHandler implements IoHandler {
 
     private boolean handle(int res, int flags, long udata, ByteBuffer extraCqeData) {
         try {
-            if (udata == EVENTFD_TOKEN) {
-                handleEventFdRead();
+            if (udata == WAKEUP_TOKEN) {
+                if (msgRingWakeup) {
+                    handleMsgRingWakeup();
+                } else {
+                    handleEventFdPoll(res, flags);
+                }
+                return false;
+            }
+            if (udata == NOP_TOKEN) {
                 return false;
             }
             if (udata == RINGFD_TOKEN) {
@@ -365,18 +397,51 @@ public final class IoUringIoHandler implements IoHandler {
         }
     }
 
-    private void handleEventFdRead() {
-        eventfdReadSubmitted = 0;
-        if (!eventFdClosing) {
-            eventfdAsyncNotify.set(false);
-            submitEventFdRead();
+    private void handleMsgRingWakeup() {
+        if (!wakeupClosing) {
+            wakeupPending.set(false);
         }
     }
 
-    private void submitEventFdRead() {
+    private void handleEventFdPoll(int res, int flags) {
+        if ((flags & Native.IORING_CQE_F_MORE) == 0) {
+            // Either a single shot poll, or the multishot poll was terminated (for example because the completion
+            // queue overflowed, or we cancelled it). We need to submit a new one.
+            eventfdPollArmed = false;
+        }
+        if (wakeupClosing) {
+            // The eventfd is closed once the ring is closed, so there is no need to read it or poll it again.
+            return;
+        }
+        if (res < 0 && res != Native.ERRNO_ECANCELED_NEGATIVE) {
+            // This should not happen. Don't submit a new poll directly, as it might fail the same way again and so
+            // keep us busy here. run() submits a new one before it blocks the next time.
+            if (!eventfdPollFailureLogged) {
+                eventfdPollFailureLogged = true;
+                logger.warn("Unexpected result for eventfd poll: {}", res);
+            } else {
+                logger.debug("Unexpected result for eventfd poll: {}", res);
+            }
+            wakeupPending.set(false);
+            return;
+        }
+        // Read the eventfd ourselves, so the kernel never writes to our memory. This means that there is nothing we
+        // need to wait for when we destroy the ring. Read before we reset the flag: other threads only write after
+        // they set the flag, so the poll sees every write that happens once we reset it. The eventfd is non-blocking,
+        // so -EAGAIN just means that there was nothing to read.
+        Native.eventFdRead(eventfd.intValue());
+        wakeupPending.set(false);
+        if (!eventfdPollArmed) {
+            submitEventFdPoll();
+        }
+    }
+
+    private void submitEventFdPoll() {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
-        eventfdReadSubmitted = submissionQueue.addEventFdRead(
-                eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN);
+        submissionQueue.enqueueSqe(Native.IORING_OP_POLL_ADD, (byte) 0, (short) 0, eventfd.intValue(), 0, 0,
+                eventfdPollMultishot ? Native.IORING_POLL_ADD_MULTI : 0, Native.POLLIN, WAKEUP_TOKEN,
+                (short) 0, (short) 0, 0, 0);
+        eventfdPollArmed = true;
     }
 
     private void submitAndWaitWithTimeout(SubmissionQueue submissionQueue, long timeoutNanos) {
@@ -406,8 +471,13 @@ public final class IoUringIoHandler implements IoHandler {
             registration.close();
         }
 
-        // Write to the eventfd to ensure that if we submitted a read for the eventfd we will see the completion event.
-        Native.eventFdWrite(eventfd.intValue(), 1L);
+        // The eventfd poll never completes on its own, so it would hold back the drain below and so all requests that
+        // are submitted after it. Cancel it, its completion then submits a new poll behind the drain.
+        cancelEventFdPoll(submissionQueue);
+
+        // Make sure that submitAndGet() below returns even if nothing else completes. This must be submitted
+        // before the drain, as the drain holds back all requests after it until everything before it completed.
+        submissionQueue.addNop((byte) 0, NOP_TOKEN);
 
         // Ensure all previously submitted IOs get to complete before tearing down everything.
         submitDrain(submissionQueue);
@@ -427,7 +497,7 @@ public final class IoUringIoHandler implements IoHandler {
     public void destroy() {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
-        drainEventFd();
+        closeWakeup();
         // Try to drain all the IO from the queue first, but only wait for 200 milliseconds on this.
         // The drain submitted by prepareToDestroy() may also still be pending, we wait for all of them.
         //
@@ -453,42 +523,31 @@ public final class IoUringIoHandler implements IoHandler {
         pendingDrains++;
     }
 
-    // We need to prevent the race condition where a wakeup event is submitted to a file descriptor that has
-    // already been freed (and potentially reallocated by the OS). Because submitted events is gated on the
-    // `eventfdAsyncNotify` flag we can close the gate but may need to read any outstanding events that have
-    // (or will) be written.
-    private void drainEventFd() {
-        CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
-        SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
-        assert !eventFdClosing;
-        eventFdClosing = true;
-        boolean eventPending = eventfdAsyncNotify.getAndSet(true);
-        if (eventPending) {
-            // There is an event that has been or will be written by another thread, so we must wait for the event.
-            // Make sure we're actually listening for writes to the event fd.
-            if (eventfdReadSubmitted == 0) {
-                submitEventFdRead();
-            }
-        } else if (eventfdReadSubmitted != 0) {
-            // `eventfdAsyncNotify` will never transition back to false, thus no other thread will write to the
-            // eventfd anymore. Write to it ourselves so the pending read is guaranteed to complete.
-            Native.eventFdWrite(eventfd.intValue(), 1L);
-        }
-        // Wait for the completion of the eventfd read before eventfdReadBuf is freed. Cancelling the read is not
-        // enough: the kernel may run it in an io-wq worker (for example when it was submitted while an
-        // IOSQE_IO_DRAIN request was in flight), which copies into eventfdReadBuf independently of this thread, may
-        // already be executing, and is not stopped by closing the ring.
-        // As eventFdClosing is set, handleEventFdRead() will not submit another read.
-        // See https://github.com/netty/netty/issues/18483
-        while (eventfdReadSubmitted != 0) {
-            submissionQueue.submitAndGet();
-            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
+    // Stop other threads from waking us up. The wakeup gate makes sure that no other thread still sends a wakeup once
+    // we close the ring and the eventfd, as their fd numbers may be reused. Neither the eventfd poll nor the wakeups
+    // that are posted to the ring make the kernel write to our memory, so there is nothing we need to wait for here.
+    // Completions that still arrive are ignored, and the kernel cancels the eventfd poll when we close the ring.
+    private void closeWakeup() {
+        assert !wakeupClosing;
+        wakeupClosing = true;
+        wakeupPending.set(true);
+        // The eventfd poll would hold back the drain that destroy() submits. As wakeupClosing is set, its completion
+        // does not submit a new one.
+        cancelEventFdPoll(ringBuffer.ioUringSubmissionQueue());
+    }
+
+    private void cancelEventFdPoll(SubmissionQueue submissionQueue) {
+        if (eventfdPollArmed) {
+            // We don't care about the result of the cancel itself. If the poll is still held back by an earlier drain
+            // the kernel can't find it, and the drain we submit next has to wait for it, up to the time destroy() waits
+            // for the drains.
+            submissionQueue.addCancel(WAKEUP_TOKEN, NOP_TOKEN);
         }
     }
 
     // Visible for testing.
-    boolean isEventFdReadPending() {
-        return eventfdReadSubmitted != 0;
+    boolean isEventFdPollArmed() {
+        return eventfdPollArmed;
     }
 
     // Visible for testing.
@@ -502,14 +561,17 @@ public final class IoUringIoHandler implements IoHandler {
             return;
         }
         closeCompleted = true;
-        ringBuffer.close();
+        // Close the gate before we close the ring and the eventfd, so no other thread is still sending a wakeup to
+        // either of them. Otherwise the wakeup could hit an unrelated fd that reuses the same number.
         closeWakeupGate();
-        try {
-            eventfd.close();
-        } catch (IOException e) {
-            logger.warn("Failed to close eventfd", e);
+        ringBuffer.close();
+        if (eventfd != null) {
+            try {
+                eventfd.close();
+            } catch (IOException e) {
+                logger.warn("Failed to close eventfd", e);
+            }
         }
-        eventfdReadBufCleanable.clean();
         iovArray.release();
     }
 
@@ -701,9 +763,9 @@ public final class IoUringIoHandler implements IoHandler {
     @Override
     public void wakeup() {
         if (!executor.isExecutorThread(Thread.currentThread()) &&
-            !eventfdAsyncNotify.getAndSet(true)) {
-            // Reserve a writer slot so the event-loop thread cannot close the eventfd while we are in the
-            // middle of eventFdWrite(). If the gate has already been closed (loop is being destroyed),
+            !wakeupPending.getAndSet(true)) {
+            // Reserve a writer slot so the event-loop thread cannot close the ring or the eventfd while we are in
+            // the middle of sending the wakeup. If the gate has already been closed (loop is being destroyed),
             // simply drop the wakeup: there is no loop left to wake up, and writing to a closed (and
             // possibly recycled) fd would either throw EBADF or, worse, hit an unrelated fd.
             int s;
@@ -714,10 +776,38 @@ public final class IoUringIoHandler implements IoHandler {
                 }
             } while (!wakeupWriters.compareAndSet(s, s + 1));
             try {
-                // write to the eventfd which will then trigger an eventfd read completion.
-                Native.eventFdWrite(eventfd.intValue(), 1L);
+                if (msgRingWakeup) {
+                    if (ringEnabled) {
+                        sendMsgRingWakeup();
+                    } else {
+                        // initialize() was not called yet, so the event loop is not running and there is nothing to
+                        // wake up. It will run its tasks once it started. Reset the flag, so we send the next wakeup.
+                        wakeupPending.set(false);
+                    }
+                } else {
+                    // write to the eventfd which will then trigger an eventfd poll completion.
+                    Native.eventFdWrite(eventfd.intValue(), 1L);
+                }
             } finally {
                 wakeupWriters.decrementAndGet();
+            }
+        }
+    }
+
+    private void sendMsgRingWakeup() {
+        int res = Native.ioUringSendMsgRing(wakeupRingFd, WAKEUP_TOKEN, 0);
+        if (res < 0) {
+            // This should not happen. It fails if the event loop thread already exited (-EOWNERDEAD), in which case
+            // there is nothing to wake up, or if the kernel is out of memory (-ENOMEM, -EOVERFLOW), in which case this
+            // wakeup is lost. Reset the flag, so at least the next wakeup is sent again.
+            wakeupPending.set(false);
+            // If the event loop thread exited, every following wakeup fails the same way. Only warn once.
+            if (!wakeupFailureLogged.getAndSet(true)) {
+                logger.warn("Failed to wake up ring {}: {}", wakeupRingFd, Errors.newIOException(
+                        "io_uring_register(IORING_REGISTER_SEND_MSG_RING)", res).getMessage());
+            } else if (logger.isDebugEnabled()) {
+                logger.debug("Failed to wake up ring {}: {}", wakeupRingFd, Errors.newIOException(
+                        "io_uring_register(IORING_REGISTER_SEND_MSG_RING)", res).getMessage());
             }
         }
     }
@@ -727,8 +817,8 @@ public final class IoUringIoHandler implements IoHandler {
         do {
             s = wakeupWriters.get();
         } while (!wakeupWriters.compareAndSet(s, s | WAKEUP_CLOSED));
-        // Wait for any thread still inside eventFdWrite() to leave. eventFdWrite is a single write(2)
-        // syscall on an eventfd, so this spin is bounded to a few microseconds in practice.
+        // Wait for any thread still sending a wakeup to leave. This is a single write(2) on an eventfd or
+        // io_uring_register(2) syscall, so this spin is bounded to a few microseconds in practice.
         while ((wakeupWriters.get() & ~WAKEUP_CLOSED) != 0) {
             Thread.onSpinWait();
         }

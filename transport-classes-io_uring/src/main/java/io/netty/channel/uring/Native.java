@@ -522,6 +522,13 @@ final class Native {
         return false;
     }
 
+    static boolean isSendMsgRingSupported(int ringFd) {
+        // IORING_REGISTER_SEND_MSG_RING was added in 6.13. Older kernels fail with -EBADF (no blind register) or
+        // -EINVAL (unknown opcode). On success a completion is posted to the ring, which is fine as we close it after
+        // probing.
+        return ioUringSendMsgRing(ringFd, 0, 0) == 0;
+    }
+
     static boolean isRegisterBufferRingSupported(int ringFd, int flags) {
         int entries = 2;
         short bgid = 1;
@@ -635,6 +642,13 @@ final class Native {
     static native int ioUringRegisterEnableRings(int ringFd);
     static native int ioUringRegisterRingFds(int ringFds);
 
+    /**
+     * Posts a completion with the given {@code userData} and {@code res} to the ring, via
+     * {@code IORING_REGISTER_SEND_MSG_RING}. This can be called from any thread. Returns {@code 0} on success and
+     * {@code -errno} on failure.
+     */
+    static native int ioUringSendMsgRing(int ringFd, long userData, int res);
+
     static native long ioUringRegisterBufRing(int ringFd, int entries, short bufferGroup, int flags);
     static native int ioUringUnRegisterBufRing(int ringFd, long ioUringBufRingAddr, int entries, short bufferGroupId);
     static native int ioUringBufRingSize(int entries);
@@ -650,6 +664,12 @@ final class Native {
                                               long timeoutNanos);
 
     static native void eventFdWrite(int fd, long value);
+
+    /**
+     * Reads (and so resets) the counter of the eventfd. Returns {@code 0} on success and {@code -errno} on failure,
+     * which is {@code -EAGAIN} for a non-blocking eventfd if the counter is {@code 0}.
+     */
+    static native int eventFdRead(int fd);
 
     /**
      * Close the given fd, returning {@code 0} on success or the negated {@code errno} on failure. {@code EINTR}
@@ -669,12 +689,18 @@ final class Native {
         return new FileDescriptor(blockingEventFd());
     }
 
+    static FileDescriptor newNonBlockingEventFd() {
+        return new FileDescriptor(nonBlockingEventFd());
+    }
+
     static native void ioUringExit(long submissionQueueArrayAddress, int submissionQueueRingEntries,
                                           long submissionQueueRingAddress, int submissionQueueRingSize,
                                           long completionQueueRingAddress, int completionQueueRingSize,
                                           int ringFd, int enterRingFd);
 
     private static native int blockingEventFd();
+
+    private static native int nonBlockingEventFd();
 
     // for testing only!
     static native int createFile(String name);

@@ -260,9 +260,7 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop implements Io
             //
             // Only do this if prepareToDestroy() did not run in the loop above: once it ran, the shutdown had started,
             // so registerForIo0 rejected every later registration and nothing new can be left to close. Calling it a
-            // second time is not safe for every IoHandler. IoUringIoHandler writes to its eventfd in
-            // prepareToDestroy(), and a second write whose read completion is never reaped lets the kernel copy into
-            // the eventfd read buffer after destroy() freed it.
+            // second time is not safe for every IoHandler.
             // See https://github.com/netty/netty/issues/18483
             ioHandler.prepareToDestroy();
         }

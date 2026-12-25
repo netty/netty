@@ -34,7 +34,7 @@ public class PendingOpMapTest {
         assertEquals(42, map.registrationId(slot));
         assertEquals((byte) 7, map.op(slot));
         assertEquals(Long.MAX_VALUE, map.userData(slot));
-        assertEquals(3, PendingOpMap.tokenSequence(token));
+        assertEquals(4, PendingOpMap.tokenSequence(token));
     }
 
     @Test

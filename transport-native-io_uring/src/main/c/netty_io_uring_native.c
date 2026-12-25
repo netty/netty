@@ -267,6 +267,30 @@ static jint netty_epoll_native_blocking_event_fd(JNIEnv* env, jclass clazz) {
     return eventFD;
 }
 
+static jint netty_io_uring_non_blocking_event_fd(JNIEnv* env, jclass clazz) {
+    jint eventFD = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+
+    if (eventFD < 0) {
+        netty_unix_errors_throwChannelExceptionErrorNo(env, "eventfd() failed: ", errno);
+    }
+    return eventFD;
+}
+
+// Reads (and so resets) the counter of the eventfd. Returns 0 on success and -errno on failure, which is -EAGAIN for a
+// non-blocking eventfd if the counter is 0.
+static jint netty_io_uring_eventFdRead(JNIEnv* env, jclass clazz, jint fd) {
+    eventfd_t value;
+    int result;
+    int err;
+    do {
+        result = eventfd_read(fd, &value);
+        if (result >= 0) {
+            return 0;
+        }
+    } while ((err = errno) == EINTR);
+    return -err;
+}
+
 static void netty_io_uring_eventFdWrite(JNIEnv* env, jclass clazz, jint fd, jlong value) {
     int result;
     int err;
@@ -526,6 +550,32 @@ static jint netty_io_uring_register_ring_fds(JNIEnv *env, jclass clazz, jint rin
     // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
     // On success the number of registered ring fds is returned, which must be 1 as we only registered one.
     return ret < 0 ? -errno : -EINVAL;
+}
+
+// Defined here so we don't depend on the io_uring.h version we compile against.
+#define NETTY_IORING_OP_MSG_RING 40
+#define NETTY_IORING_MSG_DATA 0
+#define NETTY_IORING_REGISTER_SEND_MSG_RING 31
+
+// Posts a CQE with the given user_data and res to the ring, without needing a ring of our own. This can be called from
+// any thread. Supported since Linux 6.13.
+static jint netty_io_uring_send_msg_ring(JNIEnv *env, jclass clazz, jint ringFd, jlong userData, jint res) {
+    // The kernel always copies a full 64 byte SQE and rejects the request if unused fields are not 0. Our io_uring.h
+    // may define an older and so smaller struct io_uring_sqe, so make sure all 64 bytes are zeroed.
+    union {
+        struct io_uring_sqe sqe;
+        uint8_t bytes[64];
+    } msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.sqe.opcode = NETTY_IORING_OP_MSG_RING;
+    msg.sqe.fd = ringFd;
+    msg.sqe.addr = NETTY_IORING_MSG_DATA;
+    msg.sqe.len = (__u32) res;
+    msg.sqe.off = (__u64) userData;
+
+    // -1 as we don't send from a ring.
+    int ret = sys_io_uring_register(-1, NETTY_IORING_REGISTER_SEND_MSG_RING, &msg.sqe, 1);
+    return ret < 0 ? -errno : ret;
 }
 
 static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
@@ -984,6 +1034,7 @@ static const JNINativeMethod method_table[] = {
     {"ioUringRegisterIoWqMaxWorkers","(III)I", (void*) netty_io_uring_register_iowq_max_workers },
     {"ioUringRegisterEnableRings","(I)I", (void*) netty_io_uring_register_enable_rings },
     {"ioUringRegisterRingFds","(I)I", (void*) netty_io_uring_register_ring_fds },
+    {"ioUringSendMsgRing","(IJI)I", (void*) netty_io_uring_send_msg_ring },
     {"ioUringProbe0", "(I)[I", (void *) netty_io_uring_probe0},
     {"ioUringExit", "(JIJIJIII)V", (void *) netty_io_uring_ring_buffer_exit},
     {"createFile", "(Ljava/lang/String;)I", (void *) netty_create_file},
@@ -991,6 +1042,8 @@ static const JNINativeMethod method_table[] = {
     {"ioUringEnterWithTimeout", "(IIIIJ)I", (void *) netty_io_uring_enter_with_timeout},
     {"blockingEventFd", "()I", (void *) netty_epoll_native_blocking_event_fd},
     {"eventFdWrite", "(IJ)V", (void *) netty_io_uring_eventFdWrite },
+    {"nonBlockingEventFd", "()I", (void *) netty_io_uring_non_blocking_event_fd},
+    {"eventFdRead", "(I)I", (void *) netty_io_uring_eventFdRead },
     {"close", "(I)I", (void *) netty_io_uring_close },
     {"registerUnix", "()I", (void *) netty_io_uring_registerUnix },
     {"cmsghdrData", "(J)J", (void *) netty_io_uring_cmsghdrData},
