@@ -64,8 +64,12 @@
     <quicheRepository>https://github.com/cloudflare/quiche</quicheRepository>
     <quicheBranch>master</quicheBranch>
     <quicheCommitSha>39247d722b59b470723cc4dad51ed2bad9f63d46</quicheCommitSha>
-    <!-- quiche accepts any boring/boring-sys in ">=4.19, <6" and does not commit a Cargo.lock, so cargo would otherwise
-         pick the newest release on every build. boring 5.7.2 (2026-12-15) calls BoringSSL APIs that are newer than
+    <!-- quiche does not commit a Cargo.lock, so we keep our own and build with it, to not pick up new releases of the
+         crates without a change here. Run src/main/quiche/update-lock.sh after changing quicheCommitSha or
+         quicheBoringVersion, otherwise cargo fails because of the locked flag. -->
+    <quicheCargoLock>${project.basedir}/src/main/quiche/Cargo.lock</quicheCargoLock>
+    <!-- quiche accepts any boring/boring-sys in ">=4.19, <6", so updating the Cargo.lock would otherwise pick the newest
+         release. boring 5.7.2 (2026-12-15) calls BoringSSL APIs that are newer than
          d03dbc3e5d7de44183ff17018af22323af650fbc and broke the build against it, so pin the exact version we have
          verified against boringsslCommitSha. When bumping boringsslCommitSha, this can be bumped together with it. -->
     <quicheBoringVersion>5.7.2</quicheBoringVersion>
@@ -825,12 +829,14 @@
                         </not>
                       </condition>
                     </fail>
+                    <!-- After the pin, as the lock file has to match the modified Cargo.toml -->
+                    <copy file="${quicheCargoLock}" tofile="${quicheSourceDir}/Cargo.lock" overwrite="true" />
                     <echo message="Building Quiche" />
                     <if>
                       <equals arg1="${platform}" arg2="android" />
                       <then>
                         <exec executable="cargo" failonerror="true" dir="${quicheSourceDir}" resolveexecutable="true">
-                          <arg line="ndk ${cargoTarget} --platform ${androidNdkVersion} -- build -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
+                          <arg line="ndk ${cargoTarget} --platform ${androidNdkVersion} -- build --locked -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
                           <env key="CFLAGS" value="${extraCflags}" />
                           <env key="CXXFLAGS" value="${extraCxxflags}" />
                           <env key="BORING_BSSL_PATH" value="${boringsslHomeBuildDir}" />
@@ -842,7 +848,7 @@
                           <equals arg1="${os.detected.name}" arg2="windows" />
                           <then>
                             <exec executable="cargo" failonerror="true" dir="${quicheSourceDir}" resolveexecutable="true">
-                              <arg line="build -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
+                              <arg line="build --locked -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
                               <arg value="${cargoTarget}" />
                               <!-- See https://github.com/cloudflare/quiche/blob/0.7.0/src/build.rs#L73 -->
                               <env key="DEBUG" value="true" />
@@ -855,7 +861,7 @@
                             <equals arg1="${crossCompile}" arg2="linux" />
                             <then>
                               <exec executable="cargo" failonerror="true" dir="${quicheSourceDir}" resolveexecutable="true">
-                                <arg line="build -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
+                                <arg line="build --locked -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
                                 <arg value="${cargoTarget}" />
                                 <env key="BORING_BSSL_PATH" value="${boringsslHomeBuildDir}" />
                                 <env key="BORING_BSSL_INCLUDE_PATH" value="${boringsslHomeIncludeDir}" />
@@ -867,7 +873,7 @@
                           </elseif>
                           <else>
                             <exec executable="cargo" failonerror="true" dir="${quicheSourceDir}" resolveexecutable="true">
-                              <arg line="build -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
+                              <arg line="build --locked -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
                               <env key="CFLAGS" value="${extraCflags}" />
                               <env key="CXXFLAGS" value="${extraCxxflags}" />
                               <env key="BORING_BSSL_PATH" value="${boringsslHomeBuildDir}" />
