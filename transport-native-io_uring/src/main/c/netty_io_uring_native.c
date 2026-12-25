@@ -380,23 +380,22 @@ static jboolean netty_io_uring_is_unix_domain_socket_inq_supported(JNIEnv *env, 
 }
 
 static jintArray netty_io_uring_probe0(JNIEnv *env, jclass clazz, jint ring_fd) {
-    jintArray array = NULL;
-    struct io_uring_probe *probe;
-    size_t mallocLen = sizeof(*probe) + 256 * sizeof(struct io_uring_probe_op);
-    if ((probe = malloc(mallocLen)) == NULL) {
-        netty_unix_errors_throwOutOfMemoryError(env);
-        goto cleanup;
-    }
-    memset(probe, 0, mallocLen);
+    // The probe has a trailing array of ops, so reserve the space for 256 of them on the stack.
+    union {
+        struct io_uring_probe probe;
+        char mem[sizeof(struct io_uring_probe) + 256 * sizeof(struct io_uring_probe_op)];
+    } probeMem;
+    memset(&probeMem, 0, sizeof(probeMem));
+    struct io_uring_probe *probe = &probeMem.probe;
 
     if (sys_io_uring_register(ring_fd, IORING_REGISTER_PROBE, probe, 256) < 0) {
         netty_unix_errors_throwRuntimeExceptionErrorNo(env, "failed to probe via sys_io_uring_register(....) ", errno);
-        goto cleanup;
+        return NULL;
     }
 
-    array = (*env)->NewIntArray(env, 2 + probe->ops_len * 2);
+    jintArray array = (*env)->NewIntArray(env, 2 + probe->ops_len * 2);
     if (array == NULL) {
-        goto cleanup;
+        return NULL;
     }
     int idx = 0;
     jint lastOp = (jint) probe->last_op;
@@ -412,8 +411,6 @@ static jintArray netty_io_uring_probe0(JNIEnv *env, jclass clazz, jint ring_fd) 
         jint flags = (jint) probe->ops[i].flags;
         (*env)->SetIntArrayRegion(env, array, idx++, 1, &flags);
     }
-cleanup:
-    free(probe);
     return array;
 }
 
