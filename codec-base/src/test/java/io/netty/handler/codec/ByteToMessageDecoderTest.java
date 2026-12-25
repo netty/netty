@@ -37,6 +37,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.netty.buffer.Unpooled.wrappedBuffer;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -929,7 +930,7 @@ public class ByteToMessageDecoderTest {
     }
 
     @Test
-    void reentrantReadThenDecodeExceptionIsReportedBeforeQueuedMessages() throws Exception {
+    void reentrantReadThenDecodeExceptionIsPropagatedAfterQueuedMessages() throws Exception {
         final List<Object> events = new ArrayList<>();
         final EmbeddedChannel channel = new EmbeddedChannel();
         ByteToMessageDecoder decoder = new ByteToMessageDecoder() {
@@ -937,11 +938,17 @@ public class ByteToMessageDecoderTest {
 
             @Override
             protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
-                if (++reentrancy == 1) {
+                int call = ++reentrancy;
+                if (call == 1) {
                     // Reentrant call back into ByteToMessageDecoder, which is queued, and then decoding fails.
                     assertFalse(channel.writeInbound(Unpooled.buffer().writeLong(42)));
                     in.skipBytes(in.readableBytes());
                     throw new IllegalStateException("expected");
+                }
+                if (call == 2) {
+                    // Received while the queued messages are handled after the failure, so it must be handled after
+                    // the messages that are still queued.
+                    assertFalse(channel.writeInbound(Unpooled.buffer().writeShort(42)));
                 }
                 int bytes = in.readableBytes();
                 out.add(bytes);
@@ -961,11 +968,58 @@ public class ByteToMessageDecoderTest {
         });
         channel.writeInbound(Unpooled.buffer().writeInt(42));
 
-        // The failure happened on bytes that were received before the queued message, so a handler further down the
-        // pipeline must see the failure before the message decoded from the queued bytes.
-        assertEquals(2, events.size(), events.toString());
-        assertThat(events.get(0)).isInstanceOf(DecoderException.class);
-        assertEquals(8, events.get(1));
+        // The messages that were queued are handled first, in the order they were received, and the failure is
+        // propagated the same way as if nothing was queued.
+        assertEquals(3, events.size(), events.toString());
+        assertEquals(8, events.get(0));
+        assertEquals(2, events.get(1));
+        assertThat(events.get(2)).isInstanceOf(DecoderException.class);
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    void reentrantReadsThenManyDecodeExceptionsDoNotRecurse() throws Exception {
+        // More than a stack can hold if each failure would be handled by a nested call.
+        final int messages = 10000;
+        final AtomicInteger channelReads = new AtomicInteger();
+        final List<ByteBuf> buffers = new ArrayList<>();
+        final EmbeddedChannel channel = new EmbeddedChannel();
+        ByteToMessageDecoder decoder = new ByteToMessageDecoder() {
+            boolean first = true;
+
+            @Override
+            public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+                // Must be called once for every message that is received, and not again when it is handled later.
+                channelReads.incrementAndGet();
+                super.channelRead(ctx, msg);
+            }
+
+            @Override
+            protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+                if (first) {
+                    first = false;
+                    // Reentrant calls back into ByteToMessageDecoder, which are queued.
+                    for (int i = 0; i < messages; i++) {
+                        ByteBuf buffer = Unpooled.buffer().writeInt(i);
+                        buffers.add(buffer.retain());
+                        assertFalse(channel.writeInbound(buffer));
+                    }
+                }
+                in.skipBytes(in.readableBytes());
+                throw new IllegalStateException("expected");
+            }
+        };
+        channel.pipeline().addLast(decoder);
+        Throwable cause = assertThrows(DecoderException.class,
+                () -> channel.writeInbound(Unpooled.buffer().writeInt(-1)));
+
+        // The first failure is propagated, the others are added to it.
+        assertThat(cause.getSuppressed()).hasSize(messages);
+        assertEquals(messages + 1, channelReads.get());
+        for (ByteBuf buffer : buffers) {
+            assertEquals(1, buffer.refCnt());
+            buffer.release();
+        }
         assertFalse(channel.finishAndReleaseAll());
     }
 }
