@@ -47,6 +47,7 @@ jobs:
   # workflow change. Pushes and the weekly schedule always analyze both languages.
   languages:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       languages: ${{ steps.detect.outputs.languages }}
     steps:
@@ -78,6 +79,7 @@ jobs:
     name: Analyze
     runs-on: ubuntu-latest
     needs: languages
+    timeout-minutes: 90
 
     strategy:
       fail-fast: false

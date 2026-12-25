@@ -59,6 +59,7 @@ jobs:
   # ci-verify-musl.yml and codeql-analysis.yml.
   linux:
     runs-on: ubuntu-22.04
+    timeout-minutes: 90
     steps:
       # Pinned to v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -130,6 +131,7 @@ jobs:
   # The build dependencies of netty-tcnative itself are not part of this cache, so that leg still downloads those.
   al2023:
     runs-on: ubuntu-22.04
+    timeout-minutes: 90
     needs: linux
     steps:
       # Pinned to v7.0.1
@@ -170,6 +172,7 @@ jobs:
   # Used by build-pr-windows in ci-pr.yml.
   windows:
     runs-on: windows-2022
+    timeout-minutes: 90
     env:
       # Let's limit the amount of ram that is used to unpack rustup as we saw
       # failures sometimes due the fact that not enough memory could be reserved.
@@ -260,6 +263,7 @@ jobs:
       matrix:
         os: [ macos-26 ]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       # Pinned to v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

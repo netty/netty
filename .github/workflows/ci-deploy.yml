@@ -39,6 +39,7 @@ concurrency:
 jobs:
   stage-snapshot-linux:
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     strategy:
       matrix:
         include:
@@ -119,6 +120,7 @@ jobs:
             os: macos-26
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     name:  ${{ matrix.setup }}  build
 
     steps:
@@ -164,6 +166,7 @@ jobs:
 
   stage-snapshot-windows-x86_64:
     runs-on: windows-2022
+    timeout-minutes: 60
     name: stage-snapshot-windows-x86_64
     env:
       # Let's limit the amount of ram that is used to unpack rustup as we saw
@@ -232,6 +235,7 @@ jobs:
 
   deploy-staged-snapshots:
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     # Wait until we have staged everything
     needs: [ stage-snapshot-linux, stage-snapshot-windows-x86_64, stage-snapshot-macos ]
     steps:
