@@ -600,6 +600,10 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                     pollAddComplete(res, flags, narrowUserData(userData));
                     break;
                 case Native.IORING_OP_ASYNC_CANCEL:
+                    // We ignore the result of a cancel, as it's only best effort. Still make sure the kernel did
+                    // accept the request, as otherwise an invalid request would go unnoticed.
+                    assert res == 0 || res == Errors.ERRNO_ENOENT_NEGATIVE || res == Errors.ERROR_EALREADY_NEGATIVE :
+                            "Unexpected result for cancel: " + res;
                     cancelComplete0(op, res, flags, narrowUserData(userData));
                     break;
                 case Native.IORING_OP_CONNECT:

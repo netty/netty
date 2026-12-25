@@ -503,7 +503,7 @@ final class Native {
     }
 
     static boolean isSendmsgZcSupported(IoUringProbe probe) {
-        // IORING_OP_SENDMSG_ZC Available since 6.0
+        // IORING_OP_SENDMSG_ZC Available since 6.1
         return ioUringProbe(probe, new int[] { Native.IORING_OP_SENDMSG_ZC });
     }
 
