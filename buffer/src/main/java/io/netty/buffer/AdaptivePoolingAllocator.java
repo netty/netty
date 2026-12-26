@@ -1531,7 +1531,7 @@ final class AdaptivePoolingAllocator {
 
             Chunk nextChunk = NEXT_IN_LINE.get(this);
             if (nextChunk != null && nextChunk != MAGAZINE_FREED
-                    && chunk.remainingCapacity() > nextChunk.remainingCapacity()) {
+                    && chunk.remainingCapacity() > nextChunk.peekRemainingCapacity()) {
                 if (NEXT_IN_LINE.compareAndSet(this, nextChunk, chunk)) {
                     nextChunk.releaseFromMagazine();
                     return;
@@ -1725,6 +1725,11 @@ final class AdaptivePoolingAllocator {
             return capacity - allocatedBytes;
         }
 
+        /** Like {@link #remainingCapacity()}, but never modifies this chunk: safe without exclusive access. */
+        public int peekRemainingCapacity() {
+            return remainingCapacity();
+        }
+
         public boolean hasUnprocessedFreelistEntries() {
             return false;
         }
@@ -1840,7 +1845,7 @@ final class AdaptivePoolingAllocator {
             }
             allocatedBytes += segmentSize;
             try {
-                buf.init(delegate, this, 0, 0, startIndex, size, startingCapacity, maxCapacity);
+                buf.init(delegate, this, 0, 0, startIndex, size, Math.min(startingCapacity, segmentSize), maxCapacity);
             } catch (Throwable t) {
                 allocatedBytes -= segmentSize;
                 releaseSegmentOffsetIntoFreeList(startIndex);
@@ -1888,23 +1893,37 @@ final class AdaptivePoolingAllocator {
             return free == segments;
         }
 
+        /**
+         * May update {@code allocatedBytes} from the free lists, so only the thread that holds this chunk may call
+         * it. Other threads use {@link #peekRemainingCapacity()}.
+         */
         @Override
         public int remainingCapacity() {
             int remaining = super.remainingCapacity();
             return remaining > segmentSize ? remaining : updateRemainingCapacity(remaining);
         }
 
+        @Override
+        public int peekRemainingCapacity() {
+            int remaining = super.remainingCapacity();
+            return remaining > segmentSize ? remaining : freeSegments() * segmentSize;
+        }
+
         private int updateRemainingCapacity(int snapshotted) {
+            int updated = freeSegments() * segmentSize;
+            if (updated != snapshotted) {
+                allocatedBytes = capacity() - updated;
+            }
+            return updated;
+        }
+
+        private int freeSegments() {
             int freeSegments = externalFreeList.size();
             IntStack localFreeList = this.localFreeList;
             if (localFreeList != null) {
                 freeSegments += localFreeList.size();
             }
-            int updated = freeSegments * segmentSize;
-            if (updated != snapshotted) {
-                allocatedBytes = capacity() - updated;
-            }
-            return updated;
+            return freeSegments;
         }
 
         private void releaseSegmentOffsetIntoFreeList(int startIndex) {
@@ -2500,6 +2519,11 @@ final class AdaptivePoolingAllocator {
                 ByteBuffer dstBuffer = rootParent()._internalNioBuffer();
                 ByteBuffer srcBuffer = srcBuf.rootParent()._internalNioBuffer();
                 PlatformDependent.absolutePut(dstBuffer, idx(index), srcBuffer, srcBuf.idx(srcIndex), length);
+            } else if (hasArray) {
+                // The heap buffer of the chunk copies from the source's memory address or array, or lets the source
+                // copy itself into its array, without the NIO buffer view of the source that the fallback below
+                // allocates for each copy, and that a CompositeByteBuf even merges its components into.
+                rootParent().setBytes(idx(index), src, srcIndex, length);
             } else {
                 ByteBuffer tmp = internalNioBuffer();
                 tmp.position(index);

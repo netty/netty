@@ -34,6 +34,7 @@ import io.netty.channel.EventLoop;
 import io.netty.channel.RecvByteBufAllocator;
 import io.netty.channel.socket.DatagramPacket;
 import io.netty.handler.ssl.ClientAuth;
+import io.netty.handler.ssl.KeyExchangeLogger;
 import io.netty.handler.ssl.SniCompletionEvent;
 import io.netty.handler.ssl.SslHandshakeCompletionEvent;
 import io.netty.util.AttributeKey;
@@ -153,6 +154,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
     private ByteBuf finBuffer;
     private ByteBuf outErrorCodeBuffer;
     private ChannelPromise connectPromise;
+    // The future of the last packet written to the parent, so close() can wait for all the writes to be done.
+    private ChannelFuture lastParentWriteFuture;
     private ScheduledFuture<?> connectTimeoutFuture;
     private QuicConnectionAddress connectLocalAddress;
     private QuicConnectionAddress connectRemoteAddress;
@@ -302,10 +305,17 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     return;
                 }
                 handshakeCompletionNotified = true;
+                reportKeyExchange(connection.engine());
                 pipeline().fireUserEventTriggered(SslHandshakeCompletionEvent.SUCCESS);
                 break;
             default:
                 break;
+        }
+    }
+
+    private void reportKeyExchange(QuicheQuicSslEngine engine) {
+        if (KeyExchangeLogger.isEnabled() && !engine.isSessionReused()) {
+            KeyExchangeLogger.report(remote, engine.getSession().getProtocol(), engine.namedGroup());
         }
     }
 
@@ -1002,7 +1012,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
             while (nioBuffer.hasRemaining()) {
                 int localRes = streamSend(conn, streamId, nioBuffer, false);
                 if (localRes <= 0) {
-                    return res;
+                    // Nothing was sent yet: return the error as a write of a single buffer does.
+                    return res == 0 ? localRes : res;
                 }
                 res += localRes;
 
@@ -1012,6 +1023,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         int localRes = streamSend(conn, streamId, nioBuffers[lastIdx], fin);
         if (localRes > 0) {
             res += localRes;
+        } else if (res == 0) {
+            return localRes;
         }
         return res;
     }
@@ -1027,14 +1040,22 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
     private int streamSend0(QuicheQuicConnection conn, long streamId, ByteBuf buffer, boolean fin)
             throws ClosedChannelException {
-        return Quiche.quiche_conn_stream_send(connectionAddressChecked(conn), streamId,
-                Quiche.readerMemoryAddress(buffer), buffer.readableBytes(), fin);
+        return (int) streamSendResult(streamId, Quiche.quiche_conn_stream_send(connectionAddressChecked(conn),
+                streamId, Quiche.readerMemoryAddress(buffer), buffer.readableBytes(), fin, outErrorCodeAddress()));
     }
 
     private int streamSend(QuicheQuicConnection conn, long streamId, ByteBuffer buffer, boolean fin)
             throws ClosedChannelException {
-        return Quiche.quiche_conn_stream_send(connectionAddressChecked(conn), streamId,
-                Quiche.memoryAddressWithPosition(buffer), buffer.remaining(), fin);
+        return (int) streamSendResult(streamId, Quiche.quiche_conn_stream_send(connectionAddressChecked(conn),
+                streamId, Quiche.memoryAddressWithPosition(buffer), buffer.remaining(), fin, outErrorCodeAddress()));
+    }
+
+    private long outErrorCodeAddress() {
+        if (outErrorCodeBuffer == null) {
+            outErrorCodeBuffer = alloc().directBuffer(8);
+        }
+        outErrorCodeBuffer.setLongLE(0, -1L);
+        return Quiche.writerMemoryAddress(outErrorCodeBuffer);
     }
 
     StreamRecvResult streamRecv(long streamId, ByteBuf buffer) throws Exception {
@@ -1173,6 +1194,21 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         return Quiche.quiche_conn_stream_capacity(conn.address(), streamId);
     }
 
+    private long writableStreamCapacity(long connAddr, long streamId) {
+        return streamSendResult(streamId,
+                Quiche.quiche_conn_stream_writable_capacity(connAddr, streamId, outErrorCodeAddress()));
+    }
+
+    private long streamSendResult(long streamId, long res) {
+        if (res == Quiche.QUICHE_ERR_STREAM_STOPPED) {
+            QuicheQuicStreamChannel streamChannel = streams.get(streamId);
+            if (streamChannel != null) {
+                streamChannel.stopSendingErrorCode(outErrorCodeBuffer.getLongLE(0));
+            }
+        }
+        return res;
+    }
+
     private boolean handleWritableStreams(QuicheQuicConnection conn) {
         if (conn.isFreed()) {
             return false;
@@ -1193,13 +1229,19 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                         int writable = Quiche.quiche_stream_iter_next(
                                 writableIterator, writableStreams);
                         for (int i = 0; i < writable; i++) {
+                            if (conn.isFreed()) {
+                                return false;
+                            }
                             long streamId = writableStreams[i];
                             QuicheQuicStreamChannel streamChannel = streams.get(streamId);
                             if (streamChannel != null) {
-                                long capacity = Quiche.quiche_conn_stream_capacity(connAddr, streamId);
+                                long capacity = writableStreamCapacity(connAddr, streamId);
                                 if (streamChannel.writable(capacity)) {
                                     mayNeedWrite = true;
                                 }
+                            } else {
+                                // quiche collects a stopped stream only once the stop was reported.
+                                Quiche.quiche_conn_stream_capacity(connAddr, streamId);
                             }
                         }
                         if (writable > 0) {
@@ -1396,7 +1438,7 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                         // write the previous filled out buffer as otherwise we would either leak or need
                         // to drop it and so produce some loss.
                         if (out.isReadable()) {
-                            parent().write(new DatagramPacket(out, sendToAddress));
+                            writeToParent(new DatagramPacket(out, sendToAddress));
                         } else {
                             out.release();
                         }
@@ -1433,12 +1475,12 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         assert !bufferList.isEmpty();
         if (bufferList.size() == 1) {
             // We can write a normal datagram packet.
-            parent().write(new DatagramPacket(bufferList.get(0), sendToAddress));
+            writeToParent(new DatagramPacket(bufferList.get(0), sendToAddress));
         } else {
             int segmentSize = segmentSize(bufferList);
             ByteBuf compositeBuffer = Unpooled.wrappedBuffer(bufferList.toArray(new ByteBuf[0]));
             // We had more than one buffer, create a segmented packet.
-            parent().write(segmentedDatagramPacketAllocator.newPacket(compositeBuffer, segmentSize, sendToAddress));
+            writeToParent(segmentedDatagramPacketAllocator.newPacket(compositeBuffer, segmentSize, sendToAddress));
         }
         bufferList.clear();
     }
@@ -1506,8 +1548,14 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
         return sendResult;
     }
 
-    private boolean writePacket(DatagramPacket packet, int maxDatagramSize, int len) {
+    private ChannelFuture writeToParent(DatagramPacket packet) {
         ChannelFuture future = parent().write(packet);
+        lastParentWriteFuture = future;
+        return future;
+    }
+
+    private boolean writePacket(DatagramPacket packet, int maxDatagramSize, int len) {
+        ChannelFuture future = writeToParent(packet);
         if (isSendWindowUsed(maxDatagramSize, len)) {
             // Nothing left in the window, continue later
             future.addListener(continueSendingListener);
@@ -1656,24 +1704,29 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
         @Override
         protected void close(ChannelPromise promise, Throwable cause, ClosedChannelException closeCause) {
-            final InetSocketAddress sendToAddress = remote;
-            if (sendToAddress == null) {
-                super.close(promise, cause, closeCause);
+            ChannelPromise p = newPromise();
+            super.close(p.addListener(f -> {
+                // We need to ensure all writes were done before we actually notify the close promise as otherwise
+                // we might not be able to write things to the underlying socket if the socket is closed as soon
+                // as all QuicChannel.close() ChannelFutures are completed.
+                // The parent writes in order, so waiting for our last write is enough. Don't write an empty
+                // DatagramPacket as a barrier instead: datagram channels send it as a zero-length datagram.
+                ChannelFuture lastWrite = lastParentWriteFuture;
+                lastParentWriteFuture = null;
+                if (lastWrite == null || lastWrite.isDone()) {
+                    notifyClosePromise(promise, f);
+                } else {
+                    lastWrite.addListener(wf -> notifyClosePromise(promise, f));
+                    parent().flush();
+                }
+            }), cause, closeCause);
+        }
+
+        private void notifyClosePromise(ChannelPromise promise, Future<?> closeFuture) {
+            if (closeFuture.isSuccess()) {
+                promise.setSuccess();
             } else {
-                ChannelPromise p = newPromise();
-                super.close(p.addListener(f -> {
-                    // We need to ensure all writes were done before we actually notify the close promise as otherwise
-                    // we might not be able to write things to the underlying socket if the socket is closed as soon
-                    // as all QuicChannel.close() ChannelFutures are completed.
-                    parent().writeAndFlush(new DatagramPacket(Unpooled.EMPTY_BUFFER, sendToAddress))
-                            .addListener(wf -> {
-                                if (f.isSuccess()) {
-                                    promise.setSuccess();
-                                } else {
-                                    promise.setFailure(f.cause());
-                                }
-                            });
-                }), cause, closeCause);
+                promise.setFailure(closeFuture.cause());
             }
         }
 
@@ -1694,7 +1747,13 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                 promise.setFailure(Quiche.convertToException(Quiche.QUICHE_ERR_STREAM_LIMIT));
                 return;
             }
-            long streamId = idGenerator.nextStreamId(type == QuicStreamType.BIDIRECTIONAL);
+            final long streamId;
+            try {
+                streamId = idGenerator.nextStreamId(type == QuicStreamType.BIDIRECTIONAL);
+            } catch (IllegalStateException e) {
+                promise.setFailure(e);
+                return;
+            }
 
             try {
                 int res = streamSend0(connection, streamId, Unpooled.EMPTY_BUFFER, false);
@@ -1949,7 +2008,11 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
 
         private void handlePathEvents(QuicheQuicConnection conn) {
             long event;
-            while (!conn.isFreed() && (event = Quiche.quiche_conn_path_event_next(conn.address())) > 0) {
+            // -1 is returned if there is no event. Don't check for > 0 instead, as the address of an event might be
+            // negative when used as a long: for example on Android arm64 heap pointers are tagged in the top byte
+            // (0xB4), which sets the sign bit. -1 itself can never be the address of an event, as events are allocated
+            // via malloc(...) and so are at least 8 byte aligned, while -1 has all bits set.
+            while (!conn.isFreed() && (event = Quiche.quiche_conn_path_event_next(conn.address())) != -1) {
                 try {
                     int type = Quiche.quiche_path_event_type(event);
 
@@ -2119,6 +2182,10 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                             break;
                         }
                         pipeline().fireExceptionCaught(Quiche.convertToException(written));
+                        // The buffer was released and nothing was read, so we must not touch it again or fire it.
+                        // Stop reading datagrams until the next time we are notified about readable datagrams.
+                        datagramReadable = false;
+                        break;
                     }
                     recvHandle.lastBytesRead(written);
                     recvHandle.incMessagesRead(1);
@@ -2186,7 +2253,8 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                     QuicheQuicChannel.this, streamId);
             QuicheQuicStreamChannel old = streams.put(streamId, streamChannel);
             assert old == null;
-            streamChannel.writable(streamCapacity(streamId));
+            QuicheQuicConnection conn = connection;
+            streamChannel.writable(conn.isClosed() ? 0 : writableStreamCapacity(conn.address(), streamId));
             return streamChannel;
         }
     }

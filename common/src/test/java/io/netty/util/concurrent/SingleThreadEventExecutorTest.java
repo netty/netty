@@ -29,6 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -396,6 +397,7 @@ public class SingleThreadEventExecutorTest {
         final AtomicBoolean checkRestart = new AtomicBoolean();
         final AtomicBoolean stop = new AtomicBoolean();
         final AtomicInteger executed = new AtomicInteger();
+        final Semaphore submitted = new Semaphore(0);
         final SingleThreadEventExecutor executor = new SingleThreadEventExecutor(null,
                 Executors.defaultThreadFactory(), true, true, Integer.MAX_VALUE, RejectedExecutionHandlers.reject()) {
             @Override
@@ -435,6 +437,10 @@ public class SingleThreadEventExecutorTest {
                         // Busy spin so all submitters are released at the same time.
                     }
                     executor.execute(task);
+                    // A task may run before execute() returns, so track completed execute() calls separately. A
+                    // late startThread() from this iteration would otherwise cancel the suspension requested in
+                    // the next iteration before the event loop observes it, and the submitters are never released.
+                    submitted.release();
                 }
             });
             submitterThreads[i].start();
@@ -451,6 +457,8 @@ public class SingleThreadEventExecutorTest {
                 assertTrue(executor.trySuspend(), "iteration " + i);
                 expected += submitters;
                 awaitExecuted(executor, executed, expected, i);
+                assertTrue(submitted.tryAcquire(submitters, 10, TimeUnit.SECONDS),
+                        "submitters did not return from execute() at iteration " + i);
             }
         } finally {
             stop.set(true);

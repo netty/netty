@@ -16,6 +16,7 @@
 package io.netty.handler.codec.http3;
 
 import io.netty.buffer.Unpooled;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.socket.ChannelInputShutdownReadComplete;
@@ -26,6 +27,7 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.codec.quic.QuicStreamType;
 import org.jetbrains.annotations.Nullable;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -379,6 +381,59 @@ public class Http3RequestStreamValidationHandlerTest extends Http3FrameTypeValid
         Http3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
         headersFrame.headers().add(HttpHeaderNames.TE, HttpHeaderValues.TRAILERS);
         testHeadersFrame(headersFrame, null);
+    }
+
+    @ParameterizedTest(name = "{index}: server = {0}")
+    @MethodSource("data")
+    public void testServerRejectsResponseHeaders(boolean server) throws Exception {
+        setUp(server);
+        Http3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
+        headersFrame.headers().status(CONTINUE.codeAsText());
+        testHeadersFrame(headersFrame, Http3ErrorCode.H3_MESSAGE_ERROR);
+    }
+
+    @Test
+    public void testServerRejectsResponseHeadersBeforeHttpObjectConversion() throws Exception {
+        setUp(true);
+        EmbeddedQuicStreamChannel channel = newServerStream();
+        UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
+        channel.config().setAllocator(allocator);
+        channel.pipeline().addLast(new Http3FrameToHttpObjectCodec(true));
+
+        Http3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
+        headersFrame.headers().status(CONTINUE.codeAsText());
+
+        // The frame is rejected, and the Http3Exception is passed on by the Http3FrameToHttpObjectCodec.
+        assertThrows(Http3Exception.class, () -> channel.writeInbound(headersFrame));
+        assertEquals((Integer) Http3ErrorCode.H3_MESSAGE_ERROR.code, channel.outputShutdownError());
+        assertFalse(channel.finishAndReleaseAll());
+        assertEquals(0, allocator.metric().usedHeapMemory());
+    }
+
+    @Test
+    public void testServerRejectsRepeatedMixedResponseAndRequestHeaders() throws Exception {
+        setUp(true);
+        EmbeddedQuicStreamChannel channel = newServerStream();
+        UnpooledByteBufAllocator allocator = new UnpooledByteBufAllocator(false);
+        channel.config().setAllocator(allocator);
+        channel.pipeline().addLast(new Http3FrameToHttpObjectCodec(true));
+
+        for (int i = 0; i < 2; i++) {
+            Http3HeadersFrame headersFrame = new DefaultHttp3HeadersFrame();
+            headersFrame.headers().status(CONTINUE.codeAsText());
+            headersFrame.headers().method(HttpMethod.GET.asciiName());
+            headersFrame.headers().scheme("https");
+            headersFrame.headers().path("/req" + i);
+            headersFrame.headers().authority("localhost");
+            headersFrame.headers().add(HttpHeaderNames.CONTENT_LENGTH, "5, 5");
+
+            // The frame is rejected, and the Http3Exception is passed on by the Http3FrameToHttpObjectCodec.
+            assertThrows(Http3Exception.class, () -> channel.writeInbound(headersFrame));
+        }
+
+        assertEquals((Integer) Http3ErrorCode.H3_MESSAGE_ERROR.code, channel.outputShutdownError());
+        assertFalse(channel.finishAndReleaseAll());
+        assertEquals(0, allocator.metric().usedHeapMemory());
     }
 
     @ParameterizedTest(name = "{index}: server = {0}")

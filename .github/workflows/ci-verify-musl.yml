@@ -19,12 +19,27 @@
 # broken artifact still loads and only dies later. These legs run the real thing on real Alpine.
 name: Verify native library loading on musl
 
+# Only the native quic artifact is built and verified, so only run when something that goes into it changes.
 on:
   push:
     branches: [ "4.1", "4.2", "5.0" ]
+    paths:
+      - "codec-native-quic/**"
+      - "codec-classes-quic/**"
+      - "pom.xml"
+      - "docker/**"
+      - ".github/scripts/musl-verify/**"
+      - ".github/workflows/ci-verify-musl.yml"
 
   pull_request:
     branches: [ "4.1", "4.2", "5.0" ]
+    paths:
+      - "codec-native-quic/**"
+      - "codec-classes-quic/**"
+      - "pom.xml"
+      - "docker/**"
+      - ".github/scripts/musl-verify/**"
+      - ".github/workflows/ci-verify-musl.yml"
 
   workflow_dispatch:
 
@@ -35,9 +50,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-jars:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +79,8 @@ jobs:
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
 
       # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
       - name: Use Google Maven Central mirror
@@ -67,14 +88,13 @@ jobs:
         run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
 
       # Pinned to v5.1.0
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         with:
           path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
+            cache-maven-linux-
 
       - name: Delete old netty artifacts in local maven repository
         run:
@@ -113,6 +133,7 @@ jobs:
 
   musl-verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: build-jars
     strategy:
       fail-fast: false

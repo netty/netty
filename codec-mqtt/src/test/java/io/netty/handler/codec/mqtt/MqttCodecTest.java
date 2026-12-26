@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.mockito.stubbing.Answer;
@@ -423,6 +424,85 @@ public class MqttCodecTest {
         } finally {
             byteBuf.release();
         }
+    }
+
+    @Test
+    public void testConnectMessageFieldTooLong() throws Exception {
+        final MqttConnectMessage message = createConnectMessage(
+                MqttVersion.MQTT_3_1_1,
+                USER_NAME,
+                longString(65536),
+                MqttProperties.NO_PROPERTIES,
+                MqttProperties.NO_PROPERTIES);
+
+        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+    }
+
+    @Test
+    public void testPublishMessageTopicNameTooLong() throws Exception {
+        final MqttPublishMessage message = MqttMessageBuilders.publish()
+                .topicName(longString(65536))
+                .qos(MqttQoS.AT_MOST_ONCE)
+                .payload(Unpooled.EMPTY_BUFFER)
+                .build();
+
+        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+    }
+
+    @Test
+    public void testSubscribeMessageTopicFilterTooLong() throws Exception {
+        when(versionAttrMock.get()).thenReturn(MqttVersion.MQTT_3_1_1);
+        // Without a length check the prefix length wraps to 4 and the trailing bytes
+        // are decoded as an extra "#" subscription.
+        final String topicFilter = "/abc" + "\u0000\u0000\u0001#" + longString(65536 - 4);
+        final MqttSubscribeMessage message = MqttMessageBuilders.subscribe()
+                .messageId(1)
+                .addSubscription(MqttQoS.AT_LEAST_ONCE, topicFilter)
+                .build();
+
+        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+    }
+
+    @Test
+    public void testSubscribeMessageMaxTopicFilterLength() throws Exception {
+        when(versionAttrMock.get()).thenReturn(MqttVersion.MQTT_3_1_1);
+        final MqttSubscribeMessage message = MqttMessageBuilders.subscribe()
+                .messageId(1)
+                .addSubscription(MqttQoS.AT_LEAST_ONCE, longString(65535))
+                .build();
+
+        ByteBuf byteBuf = MqttEncoder.doEncode(ctx, message);
+        try {
+            // fixed header (1 + 3 bytes remaining length) and message id
+            assertEquals(65535, byteBuf.getUnsignedShort(6));
+        } finally {
+            byteBuf.release();
+        }
+    }
+
+    @Test
+    public void testUnsubscribeMessageTopicFilterTooLong() throws Exception {
+        when(versionAttrMock.get()).thenReturn(MqttVersion.MQTT_3_1_1);
+        final MqttUnsubscribeMessage message = MqttMessageBuilders.unsubscribe()
+                .messageId(1)
+                .addTopicFilter(longString(65536))
+                .build();
+
+        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
+    }
+
+    @Test
+    public void testUserPropertyTooLong() throws Exception {
+        when(versionAttrMock.get()).thenReturn(MqttVersion.MQTT_5);
+        final MqttProperties props = new MqttProperties();
+        props.add(new MqttProperties.UserProperty("key", longString(65536)));
+        final MqttMessage message = MqttMessageBuilders.pubAck()
+                .packetId((short) 1)
+                .reasonCode((byte) 0x80)
+                .properties(props)
+                .build();
+
+        assertThrows(EncoderException.class, () -> MqttEncoder.doEncode(ctx, message));
     }
 
     @Test
@@ -1581,6 +1661,12 @@ public class MqttCodecTest {
         return new MqttMessage(mqttFixedHeader, mqttMessageIdVariableHeader);
     }
 
+    private static String longString(int length) {
+        char[] chars = new char[length];
+        Arrays.fill(chars, 'a');
+        return new String(chars);
+    }
+
     private static MqttConnectMessage createConnectMessage(MqttVersion mqttVersion) {
         return createConnectMessage(mqttVersion,
                 USER_NAME,
@@ -1985,6 +2071,73 @@ public class MqttCodecTest {
             assertThrows(MqttIdentifierRejectedException.class, () -> MqttEncoder.doEncode(ctx, message));
         } finally {
             payload.release();
+        }
+    }
+    /**
+     * Builds a minimal MQTT 3.1.1 CONNECT packet with the Will Flag set and the supplied Will Topic.
+     * Will QoS is 0, clean-session flag set, keepalive 60. Test packets stay small, so a single-byte
+     * Remaining Length is sufficient.
+     */
+    private static ByteBuf buildConnectWithWillTopic(String willTopic) {
+        final byte[] clientIdBytes = CLIENT_ID.getBytes(CharsetUtil.UTF_8);
+        final byte[] willTopicBytes = willTopic.getBytes(CharsetUtil.UTF_8);
+        final byte[] willMessageBytes = WILL_MESSAGE.getBytes(CharsetUtil.UTF_8);
+        ByteBuf buf = Unpooled.buffer();
+        buf.writeByte(0x10); // CONNECT
+        buf.writeByte(10 + 2 + clientIdBytes.length + 2 + willTopicBytes.length + 2 + willMessageBytes.length);
+        // Variable header
+        buf.writeShort(4);
+        buf.writeBytes(new byte[] {'M', 'Q', 'T', 'T'});
+        buf.writeByte(0x04); // protocol level (MQTT 3.1.1)
+        buf.writeByte(0x06); // clean session + will flag, will QoS 0
+        buf.writeShort(60);  // keep alive
+        // Payload: ClientId, Will Topic, Will Message
+        buf.writeShort(clientIdBytes.length);
+        buf.writeBytes(clientIdBytes);
+        buf.writeShort(willTopicBytes.length);
+        buf.writeBytes(willTopicBytes);
+        buf.writeShort(willMessageBytes.length);
+        buf.writeBytes(willMessageBytes);
+        return buf;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"#", "+", "sport/tennis/#", "sport/+/player1"})
+    public void decodeConnectMessageWithWildcardInWillTopicIsRejected(String willTopic) {
+        MqttMessage msg = decodeUtf8TestPacket(new MqttDecoder(), buildConnectWithWillTopic(willTopic));
+        assertNotNull(msg);
+        try {
+            assertTrue(msg.decoderResult().isFailure(), "expected decoder failure but got: " + msg);
+            assertInstanceOf(DecoderException.class, msg.decoderResult().cause());
+        } finally {
+            ReferenceCountUtil.release(msg);
+        }
+    }
+
+    @Test
+    public void lenientDecoderRejectsWildcardInWillTopic() {
+        MqttDecoder lenient = new MqttDecoder(8 * 1024 * 1024, 23, false);
+        MqttMessage msg = decodeUtf8TestPacket(lenient, buildConnectWithWillTopic("#"));
+        assertNotNull(msg);
+        try {
+            assertTrue(msg.decoderResult().isFailure(), "expected decoder failure but got: " + msg);
+            assertInstanceOf(DecoderException.class, msg.decoderResult().cause());
+        } finally {
+            ReferenceCountUtil.release(msg);
+        }
+    }
+
+    @Test
+    public void decodeConnectMessageWithWillTopicIsAccepted() {
+        MqttMessage msg = decodeUtf8TestPacket(new MqttDecoder(), buildConnectWithWillTopic(WILL_TOPIC));
+        assertNotNull(msg);
+        try {
+            assertTrue(msg.decoderResult().isSuccess(),
+                    "expected success but got: " + msg.decoderResult().cause());
+            assertInstanceOf(MqttConnectMessage.class, msg);
+            assertEquals(WILL_TOPIC, ((MqttConnectMessage) msg).payload().willTopic());
+        } finally {
+            ReferenceCountUtil.release(msg);
         }
     }
 }

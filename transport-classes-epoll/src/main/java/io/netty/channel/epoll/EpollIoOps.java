@@ -65,14 +65,21 @@ public final class EpollIoOps implements IoOps {
     private static final EpollIoEvent[] EVENTS;
 
     static {
-        EpollIoOps all = new EpollIoOps(EPOLLOUT.value | EPOLLIN.value | EPOLLERR.value | EPOLLRDHUP.value);
-        EVENTS = new EpollIoEvent[all.value + 2];
+        int all = EPOLLOUT.value | EPOLLIN.value | EPOLLERR.value | EPOLLRDHUP.value;
+        EVENTS = new EpollIoEvent[all + 1];
         addToArray(EVENTS, NONE);
         addToArray(EVENTS, EPOLLOUT);
         addToArray(EVENTS, EPOLLIN);
         addToArray(EVENTS, EPOLLERR);
         addToArray(EVENTS, EPOLLRDHUP);
-        addToArray(EVENTS, all);
+        // Also cache every combination of the flags above, as combinations are what channels usually register
+        // interest for (e.g. EPOLLIN | EPOLLRDHUP) and what the kernel reports when multiple events are ready at once.
+        // This iterates over all non-empty subsets of the bits in 'all'.
+        for (int value = all; value != 0; value = (value - 1) & all) {
+            if (EVENTS[value] == null) {
+                addToArray(EVENTS, new EpollIoOps(value));
+            }
+        }
     }
 
     private static void addToArray(EpollIoEvent[] array, EpollIoOps ops) {
@@ -168,7 +175,7 @@ public final class EpollIoOps implements IoOps {
     }
 
     static EpollIoEvent eventOf(int value) {
-        if (value > 0 && value < EVENTS.length) {
+        if (value >= 0 && value < EVENTS.length) {
             EpollIoEvent event = EVENTS[value];
             if (event != null) {
                 return event;

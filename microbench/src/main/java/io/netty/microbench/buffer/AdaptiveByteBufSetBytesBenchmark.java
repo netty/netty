@@ -28,7 +28,7 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.TearDown;
 
 /**
- * Copies into a direct buffer of the {@link AdaptiveByteBufAllocator} from sources of different kinds, as
+ * Copies into a direct or heap buffer of the {@link AdaptiveByteBufAllocator} from sources of different kinds, as
  * {@code target.writeBytes(source)} does. Run with {@code -prof gc} to see the allocations per copy.
  *
  * <p>Unsafe is enabled explicitly, since Netty disables it by default on Java 25+; to compare without it, pass
@@ -55,6 +55,12 @@ public class AdaptiveByteBufSetBytesBenchmark extends AbstractMicrobenchmark {
 
     @Param
     private Source source;
+
+    @Param({
+            "false",
+            "true",
+    })
+    private boolean heapTarget;
 
     private final AdaptiveByteBufAllocator adaptiveAllocator = new AdaptiveByteBufAllocator();
     private ByteBuf sourceRoot;
@@ -98,7 +104,7 @@ public class AdaptiveByteBufSetBytesBenchmark extends AbstractMicrobenchmark {
         for (int i = 0; i < size; i++) {
             src.setByte(i, 0xA5);
         }
-        target = adaptiveAllocator.directBuffer(size, size);
+        target = heapTarget ? adaptiveAllocator.heapBuffer(size, size) : adaptiveAllocator.directBuffer(size, size);
     }
 
     @Benchmark

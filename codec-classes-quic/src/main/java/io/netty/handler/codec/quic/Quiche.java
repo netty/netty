@@ -30,6 +30,7 @@ import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 
 import static io.netty.handler.codec.quic.QuicheError.STREAM_RESET;
 
@@ -353,7 +354,14 @@ final class Quiche {
      * See <a href="https://github.com/cloudflare/quiche/blob/master/include/quiche.h#L248">
      *     quiche_conn_set_qlog_path</a>.
      */
-    static native boolean quiche_conn_set_qlog_path(long connAddr, String path, String logTitle, String logDescription);
+    static boolean quiche_conn_set_qlog_path(long connAddr, String path, String logTitle, String logDescription) {
+        // quiche requires valid UTF-8, so we can not let JNI convert the strings as it uses modified UTF-8.
+        return quiche_conn_set_qlog_path0(connAddr, path.getBytes(StandardCharsets.UTF_8),
+                logTitle.getBytes(StandardCharsets.UTF_8), logDescription.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static native boolean quiche_conn_set_qlog_path0(
+            long connAddr, byte[] path, byte[] logTitle, byte[] logDescription);
 
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L249">quiche_conn_recv</a>.
@@ -426,7 +434,8 @@ final class Quiche {
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L262">quiche_conn_stream_send</a>.
      */
-    static native int quiche_conn_stream_send(long connAddr, long streamId, long bufAddr, int bufLen, boolean fin);
+    static native int quiche_conn_stream_send(long connAddr, long streamId, long bufAddr, int bufLen, boolean fin,
+                                              long outErrorCodeAddr);
 
     /**
      * See
@@ -439,6 +448,14 @@ final class Quiche {
      * <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L274">quiche_conn_stream_capacity</a>.
      */
     static native long quiche_conn_stream_capacity(long connAddr, long streamId);
+
+    /**
+     * Returns the capacity of a stream like {@link #quiche_conn_stream_capacity(long, long)}, or
+     * {@link #QUICHE_ERR_STREAM_STOPPED} with the error code of the STOP_SENDING written to {@code outErrorCodeAddr}.
+     * An empty {@link #quiche_conn_stream_send(long, long, long, int, boolean, long)} is done first, as
+     * quiche_conn_stream_capacity does not return the error code and may collect the stream.
+     */
+    static native long quiche_conn_stream_writable_capacity(long connAddr, long streamId, long outErrorCodeAddr);
 
     /**
      * See

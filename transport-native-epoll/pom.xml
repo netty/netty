@@ -19,7 +19,7 @@
   <parent>
     <groupId>io.netty</groupId>
     <artifactId>netty-parent</artifactId>
-    <version>4.2.22.Final-SNAPSHOT</version>
+    <version>4.2.23.Final-SNAPSHOT</version>
   </parent>
   <artifactId>netty-transport-native-epoll</artifactId>
 
@@ -38,7 +38,7 @@
     <unix.common.lib.dir>${project.build.directory}/unix-common-lib</unix.common.lib.dir>
     <unix.common.lib.unpacked.dir>${unix.common.lib.dir}/META-INF/native/lib</unix.common.lib.unpacked.dir>
     <unix.common.include.unpacked.dir>${unix.common.lib.dir}/META-INF/native/include</unix.common.include.unpacked.dir>
-    <jni.compiler.args.cflags>CFLAGS=-O2 -pipe -Werror -fno-omit-frame-pointer -Wunused-variable -fvisibility=hidden -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections -I${unix.common.include.unpacked.dir}</jni.compiler.args.cflags>
+    <jni.compiler.args.cflags>CFLAGS=-O2 -DNDEBUG -pipe -Werror -fno-omit-frame-pointer -Wunused-variable -fvisibility=hidden -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections -I${unix.common.include.unpacked.dir}</jni.compiler.args.cflags>
     <jni.compiler.args.ldflags>LDFLAGS=-Wl,-z,relro -Wl,-z,now -Wl,--as-needed -Wl,--gc-sections -L${unix.common.lib.unpacked.dir}</jni.compiler.args.ldflags>
     <jni.compiler.args.libs>LIBS=-Wl,--whole-archive -l${unix.common.lib.name} -Wl,--no-whole-archive -ldl -lrt</jni.compiler.args.libs>
     <nativeSourceDirectory>${project.basedir}/src/main/c</nativeSourceDirectory>
@@ -58,6 +58,11 @@
     -->
     <profile>
       <id>restricted-release-epoll</id>
+      <properties>
+        <!-- Do not upgrade to 3.2.x or later: the 'requireFilesContent' rule used by this profile was built against the
+             enforcer API class AbstractStandardEnforcerRule, which was removed in 3.2.0. -->
+        <enforcer.plugin.version>3.1.0</enforcer.plugin.version>
+      </properties>
       <build>
         <pluginManagement>
           <plugins>
@@ -244,6 +249,9 @@
         <!-- use aarch_64 as this is also what os.detected.arch will use on an aarch64 system -->
         <jni.classifier>${os.detected.name}-aarch_64</jni.classifier>
         <javaModuleNameClassifier>${os.detected.name}.aarch_64</javaModuleNameClassifier>
+        <!-- Do not upgrade to 3.2.x or later: the 'requireFilesContent' rule used by this profile was built against the
+             enforcer API class AbstractStandardEnforcerRule, which was removed in 3.2.0. -->
+        <enforcer.plugin.version>3.1.0</enforcer.plugin.version>
       </properties>
       <build>
         <pluginManagement>
@@ -417,6 +425,9 @@
         <!-- use riscv64 as this is also what os.detected.arch will use on an riscv64 system -->
         <jni.classifier>${os.detected.name}-riscv64</jni.classifier>
         <javaModuleNameClassifier>${os.detected.name}.riscv64</javaModuleNameClassifier>
+        <!-- Do not upgrade to 3.2.x or later: the 'requireFilesContent' rule used by this profile was built against the
+             enforcer API class AbstractStandardEnforcerRule, which was removed in 3.2.0. -->
+        <enforcer.plugin.version>3.1.0</enforcer.plugin.version>
       </properties>
       <build>
         <pluginManagement>

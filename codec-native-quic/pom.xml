@@ -19,7 +19,7 @@
   <parent>
     <groupId>io.netty</groupId>
     <artifactId>netty-parent</artifactId>
-    <version>4.2.22.Final-SNAPSHOT</version>
+    <version>4.2.23.Final-SNAPSHOT</version>
   </parent>
 
   <artifactId>netty-codec-native-quic</artifactId>
@@ -49,12 +49,13 @@
     <boringsslHomeBuildDir>${boringsslHomeDir}/build</boringsslHomeBuildDir>
     <boringsslHomeIncludeDir>${boringsslHomeDir}/include</boringsslHomeIncludeDir>
     <boringsslRepository>https://boringssl.googlesource.com/boringssl</boringsslRepository>
-    <!-- Lets use what we use in netty-tcnative-boringssl-static. Bumped forward from
-         0226f30467f540a3f62ef48d453f93927da199b6 (2025-09-07) to d03dbc3e5d7de44183ff17018af22323af650fbc
-         (2026-05-12): boring 5.x (see quicheBoringVersionReplacement below) unconditionally calls
-         SSL_get_signature_algorithm_used, which BoringSSL only added upstream on 2026-05-12. -->
+    <!-- Lets use what we use in netty-tcnative-boringssl-static. It must stay at or after
+         d03dbc3e5d7de44183ff17018af22323af650fbc (2026-05-12): boring 5.x (see quicheBoringVersion below)
+         unconditionally calls SSL_get_signature_algorithm_used, which BoringSSL only added upstream on 2026-05-12. -->
     <boringsslBranch>main</boringsslBranch>
-    <boringsslCommitSha>d03dbc3e5d7de44183ff17018af22323af650fbc</boringsslCommitSha>
+    <!-- If this is changed, quicheBoringVersion below might need to be changed as well: the boring crate must only call
+         BoringSSL APIs that exist in the BoringSSL commit we build against. -->
+    <boringsslCommitSha>2f4ec20ed2b12697d08bca029597f9fbf7d9bb0f</boringsslCommitSha>
     <quicheSourceDir>${project.build.directory}/quiche-source</quicheSourceDir>
     <quicheBuildDir>${quicheSourceDir}/target/release</quicheBuildDir>
     <quicheHomeDir>${project.build.directory}/quiche</quicheHomeDir>
@@ -62,7 +63,12 @@
     <quicheHomeIncludeDir>${quicheHomeDir}/quiche/include</quicheHomeIncludeDir>
     <quicheRepository>https://github.com/cloudflare/quiche</quicheRepository>
     <quicheBranch>master</quicheBranch>
-    <quicheCommitSha>7ccccc7b7f4bd4ec6bc70219fdbe491024f5cb0b</quicheCommitSha>
+    <quicheCommitSha>39247d722b59b470723cc4dad51ed2bad9f63d46</quicheCommitSha>
+    <!-- quiche accepts any boring/boring-sys in ">=4.19, <6" and does not commit a Cargo.lock, so cargo would otherwise
+         pick the newest release on every build. boring 5.7.2 (2026-12-15) calls BoringSSL APIs that are newer than
+         d03dbc3e5d7de44183ff17018af22323af650fbc and broke the build against it, so pin the exact version we have
+         verified against boringsslCommitSha. When bumping boringsslCommitSha, this can be bumped together with it. -->
+    <quicheBoringVersion>5.7.2</quicheBoringVersion>
     <generatedSourcesDir>${project.build.directory}/generated-sources</generatedSourcesDir>
     <templateDir>${project.build.directory}/template</templateDir>
     <cargoTarget />
@@ -102,9 +108,11 @@
         <cargoTarget>--target=${quicheTarget}</cargoTarget>
         <quicheBuildDir>${quicheSourceDir}/target/${quicheTarget}/release</quicheBuildDir>
         <cmakeAsmFlags />
-        <cmakeCFlags />
+        <!-- These override CMAKE_<LANG>_FLAGS_RELEASE, so restore the MSVC release defaults (optimize and /DNDEBUG)
+             to make sure asserts are disabled. -->
+        <cmakeCFlags>/O2 /Ob2 /DNDEBUG</cmakeCFlags>
         <!-- Disable one warning to be able to build on windows -->
-        <cmakeCxxFlags>/wd4091</cmakeCxxFlags>
+        <cmakeCxxFlags>/wd4091 /O2 /Ob2 /DNDEBUG</cmakeCxxFlags>
         <libssl>ssl.lib</libssl>
         <libcrypto>crypto.lib</libcrypto>
         <libquiche>quiche.lib</libquiche>
@@ -119,80 +127,20 @@
         </os>
       </activation>
       <properties>
-        <!--  We need 11 as minimum to compile quiche and boringssl  -->
-        <macosxDeploymentTarget>11</macosxDeploymentTarget>
+        <!--  macOS 11.0 (Apple Silicon only) is the minimum supported deployment target  -->
+        <macosxDeploymentTarget>11.0</macosxDeploymentTarget>
         <!-- On *nix, add ASM flags to disable executable stack -->
         <cmakeAsmFlags>-Wa,--noexecstack -mmacosx-version-min=${macosxDeploymentTarget}</cmakeAsmFlags>
         <extraCflags>-mmacosx-version-min=${macosxDeploymentTarget}</extraCflags>
-        <cmakeCFlags>${extraCflags} -O3 -fno-omit-frame-pointer</cmakeCFlags>
+        <cmakeCFlags>${extraCflags} -O3 -fno-omit-frame-pointer -DNDEBUG</cmakeCFlags>
         <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -O3 -fno-omit-frame-pointer -Wno-error=range-loop-analysis</cmakeCxxFlags>
+        <cmakeCxxFlags>${extraCxxflags} -O3 -fno-omit-frame-pointer -Wno-error=range-loop-analysis -DNDEBUG</cmakeCxxFlags>
         <libssl>libssl.a</libssl>
         <libcrypto>libcrypto.a</libcrypto>
         <libquiche>libquiche.a</libquiche>
         <extraLdflags>-platform_version,macos,${macosxDeploymentTarget},${macosxDeploymentTarget} -mmacosx-version-min=${macosxDeploymentTarget}</extraLdflags>
         <extraConfigureArg>MACOSX_DEPLOYMENT_TARGET=${macosxDeploymentTarget}</extraConfigureArg>
         <bundleNativeCode>META-INF/native/lib${jniLibName}.jnilib;osname=macos;osname=macosx;processor=${os.detected.arch}</bundleNativeCode>
-      </properties>
-    </profile>
-    <profile>
-      <id>mac-m1-cross-compile</id>
-      <properties>
-        <jniLibName>${jniLibPrefix}_osx_aarch_64</jniLibName>
-        <jni.classifier>osx-aarch_64</jni.classifier>
-        <javaModuleNameClassifier>osx.aarch_64</javaModuleNameClassifier>
-        <macosxDeploymentTarget>11</macosxDeploymentTarget>
-        <extraCflags>-target arm64-apple-macos11</extraCflags>
-        <extraCxxflags>-target arm64-apple-macos11</extraCxxflags>
-        <!-- On *nix, add ASM flags to disable executable stack -->
-        <cmakeAsmFlags>-Wa,--noexecstack -target arm64-apple-macos11</cmakeAsmFlags>
-        <extraCmakeFlags>-DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64</extraCmakeFlags>
-        <cmakeCFlags>${extraCflags} -O3 -fno-omit-frame-pointer</cmakeCFlags>
-        <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -O3 -fno-omit-frame-pointer -Wno-error=range-loop-analysis</cmakeCxxFlags>
-        <libssl>libssl.a</libssl>
-        <libcrypto>libcrypto.a</libcrypto>
-        <libquiche>libquiche.a</libquiche>
-        <extraLdflags>-arch arm64 -platform_version,macos,${macosxDeploymentTarget},${macosxDeploymentTarget}</extraLdflags>
-        <extraConfigureArg>--host=aarch64-apple-darwin</extraConfigureArg>
-        <extraConfigureArg2>MACOSX_DEPLOYMENT_TARGET=${macosxDeploymentTarget}</extraConfigureArg2>
-        <bundleNativeCode>META-INF/native/lib${jniLibName}.jnilib;osname=macos;osname=macosx;processor=aarch64</bundleNativeCode>
-        <!-- Don't run tests as we can't load the aarch64 lib on a x86_64 system -->
-        <skipTests>true</skipTests>
-        <crossCompile>mac</crossCompile>
-        <quicheTarget>aarch64-apple-darwin</quicheTarget>
-        <cargoTarget>--target=${quicheTarget}</cargoTarget>
-        <quicheBuildDir>${quicheSourceDir}/target/${quicheTarget}/release</quicheBuildDir>
-      </properties>
-    </profile>
-    <profile>
-      <id>mac-intel-cross-compile</id>
-      <properties>
-        <jniLibName>${jniLibPrefix}_osx_x86_64</jniLibName>
-        <jni.classifier>osx-x86_64</jni.classifier>
-        <javaModuleNameClassifier>osx.x86_64</javaModuleNameClassifier>
-        <macosxDeploymentTarget>11</macosxDeploymentTarget>
-        <extraCflags>-target x86_64-apple-macos11 -mmacosx-version-min=${macosxDeploymentTarget}</extraCflags>
-        <extraCxxflags>-target x86_64-apple-macos11</extraCxxflags>
-        <!-- On *nix, add ASM flags to disable executable stack -->
-        <cmakeAsmFlags>-Wa,--noexecstack -target x86_64-apple-macos11 -mmacosx-version-min=${macosxDeploymentTarget}</cmakeAsmFlags>
-        <extraCmakeFlags>-DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_OSX_ARCHITECTURES=x86_64</extraCmakeFlags>
-        <cmakeCFlags>${extraCflags} -O3 -fno-omit-frame-pointer</cmakeCFlags>
-        <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -O3 -fno-omit-frame-pointer -Wno-error=range-loop-analysis</cmakeCxxFlags>
-        <libssl>libssl.a</libssl>
-        <libcrypto>libcrypto.a</libcrypto>
-        <libquiche>libquiche.a</libquiche>
-        <extraLdflags>-arch x86_64 -platform_version,macos,${macosxDeploymentTarget},${macosxDeploymentTarget} -mmacosx-version-min=${macosxDeploymentTarget}</extraLdflags>
-        <extraConfigureArg>--host=x86_64-apple-darwin</extraConfigureArg>
-        <extraConfigureArg2>MACOSX_DEPLOYMENT_TARGET=${macosxDeploymentTarget}</extraConfigureArg2>
-        <bundleNativeCode>META-INF/native/lib${jniLibName}.jnilib;osname=macos;osname=macosx;processor=x86_64</bundleNativeCode>
-        <!-- Don't run tests as we can't load the x86_64 lib on a aarch64 system -->
-        <skipTests>true</skipTests>
-        <crossCompile>mac</crossCompile>
-        <quicheTarget>x86_64-apple-darwin</quicheTarget>
-        <cargoTarget>--target=${quicheTarget}</cargoTarget>
-        <quicheBuildDir>${quicheSourceDir}/target/${quicheTarget}/release</quicheBuildDir>
       </properties>
     </profile>
     <profile>
@@ -210,9 +158,11 @@
         <extraCxxflags>-O3 -fno-omit-frame-pointer</extraCxxflags>
         <!-- On *nix, add ASM flags to disable executable stack -->
         <cmakeAsmFlags>-Wa,--noexecstack</cmakeAsmFlags>
-        <cmakeCFlags>${extraCflags}</cmakeCFlags>
+        <cmakeCFlags>${extraCflags} -DNDEBUG</cmakeCFlags>
         <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -Wno-error=maybe-uninitialized -Wno-error=shadow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS</cmakeCxxFlags>
+        <!-- GCC reports a false-positive -Wstringop-overflow in BoringSSL's left_encode()
+             (crypto/fipsmodule/keccak/keccak.cc.inc) when building with -O3 -DNDEBUG, so don't let it fail the build. -->
+        <cmakeCxxFlags>${extraCxxflags} -Wno-error=maybe-uninitialized -Wno-error=shadow -Wno-error=stringop-overflow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -DNDEBUG</cmakeCxxFlags>
         <libssl>libssl.a</libssl>
         <libcrypto>libcrypto.a</libcrypto>
         <libquiche>libquiche.a</libquiche>
@@ -309,9 +259,9 @@
         <extraCxxflags>-O3 -fno-omit-frame-pointer</extraCxxflags>
         <!-- On *nix, add ASM flags to disable executable stack -->
         <cmakeAsmFlags>-Wa,--noexecstack</cmakeAsmFlags>
-        <cmakeCFlags>${extraCflags}</cmakeCFlags>
+        <cmakeCFlags>${extraCflags} -DNDEBUG</cmakeCFlags>
         <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -Wno-error=shadow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS</cmakeCxxFlags>
+        <cmakeCxxFlags>${extraCxxflags} -Wno-error=shadow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -DNDEBUG</cmakeCxxFlags>
         <libssl>libssl.a</libssl>
         <libcrypto>libcrypto.a</libcrypto>
         <libquiche>libquiche.a</libquiche>
@@ -320,7 +270,7 @@
         <jniLibName>netty_quiche</jniLibName>
         <jni.classifier>${platform}</jni.classifier>
         <javaModuleNameClassifier>android</javaModuleNameClassifier>
-        <cflags>-std=c99 -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value -O3 -I${quicheHomeIncludeDir} -I${boringsslHomeIncludeDir}</cflags>
+        <cflags>-std=c99 -Werror -fno-omit-frame-pointer -fvisibility=hidden -Wunused -Wno-unused-value -O3 -DNDEBUG -I${quicheHomeIncludeDir} -I${boringsslHomeIncludeDir}</cflags>
         <ldflags>-L${quicheHomeBuildDir} -lquiche -L${boringsslHomeBuildDir} -lssl -lcrypto</ldflags>
         <bundleNativeCode>META-INF/native/${jniLibName}.dll;osname=android;processor=${androidAbi}</bundleNativeCode>
         <ndkToolchain>${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64</ndkToolchain>
@@ -512,9 +462,10 @@
         <extraCxxflags>-O3 -fno-omit-frame-pointer</extraCxxflags>
         <!-- On *nix, add ASM flags to disable executable stack -->
         <cmakeAsmFlags>-Wa,--noexecstack</cmakeAsmFlags>
-        <cmakeCFlags>${extraCflags}</cmakeCFlags>
+        <cmakeCFlags>${extraCflags} -DNDEBUG</cmakeCFlags>
         <!-- We need to define __STDC_CONSTANT_MACROS and __STDC_FORMAT_MACROS when building boringssl on centos 6 -->
-        <cmakeCxxFlags>${extraCxxflags} -Wno-error=maybe-uninitialized -Wno-error=shadow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS</cmakeCxxFlags>
+        <!-- See the stringop-overflow note in the `linux` profile above. -->
+        <cmakeCxxFlags>${extraCxxflags} -Wno-error=maybe-uninitialized -Wno-error=shadow -Wno-error=stringop-overflow -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -DNDEBUG</cmakeCxxFlags>
         <libssl>libssl.a</libssl>
         <libcrypto>libcrypto.a</libcrypto>
         <libquiche>libquiche.a</libquiche>
@@ -782,7 +733,6 @@
                           <arg value="-DCMAKE_ASM_FLAGS=${cmakeAsmFlags}" />
                           <arg value="-DCMAKE_C_FLAGS_RELEASE=${cmakeCFlags}" />
                           <arg value="-DCMAKE_CXX_FLAGS_RELEASE=${cmakeCxxFlags}" />
-                          <arg value="-DCMAKE_CXX_FLAGS_RELEASE=${cmakeCxxFlags}" />
                           <arg line="${extraCmakeFlags}" />
                           <arg value="-GNinja" />
                           <arg value="${boringsslSourceDir}" />
@@ -863,6 +813,18 @@
                         </exec>
                       </else>
                     </if>
+                    <!-- Pin boring and boring-sys to the version we have verified against boringsslCommitSha. See the
+                         comment on quicheBoringVersion. This is a no-op if it was already applied. -->
+                    <replace file="${quicheSourceDir}/Cargo.toml" token="version = &quot;&gt;=4.19, &lt;6&quot;" value="version = &quot;=${quicheBoringVersion}&quot;" />
+                    <!-- Fail loudly if quiche changed the way it declares the dependency and the pin did not apply,
+                         instead of silently going back to an unpinned build. -->
+                    <fail message="Failed to pin boring/boring-sys to ${quicheBoringVersion} in ${quicheSourceDir}/Cargo.toml, the dependency declaration in quiche probably changed.">
+                      <condition>
+                        <not>
+                          <resourcecontains resource="${quicheSourceDir}/Cargo.toml" substring="boring-sys = { version = &quot;=${quicheBoringVersion}&quot; }" />
+                        </not>
+                      </condition>
+                    </fail>
                     <echo message="Building Quiche" />
                     <if>
                       <equals arg1="${platform}" arg2="android" />
@@ -900,22 +862,6 @@
                                 <!-- Lets enable frame-pointers so we can profile better -->
                                 <env key="RUSTFLAGS" value="-Cforce-frame-pointers=yes" />
                                 <env key="TARGET_CC" value="aarch64-none-linux-gnu-gcc" />
-                              </exec>
-                            </then>
-                          </elseif>
-                          <elseif>
-                            <equals arg1="${crossCompile}" arg2="mac" />
-                            <then>
-                              <exec executable="cargo" failonerror="true" dir="${quicheSourceDir}" resolveexecutable="true">
-                                <arg line="build -p quiche --features &quot;ffi qlog custom-client-dcid&quot; --release" />
-                                <env key="CFLAGS" value="${extraCflags}" />
-                                <env key="CXXFLAGS" value="${extraCxxflags}" />
-                                <arg value="${cargoTarget}" />
-                                <env key="BORING_BSSL_PATH" value="${boringsslHomeBuildDir}" />
-                                <env key="BORING_BSSL_INCLUDE_PATH" value="${boringsslHomeIncludeDir}" />
-                                <!-- Lets enable frame-pointers so we can profile better -->
-                                <env key="RUSTFLAGS" value="-Cforce-frame-pointers=yes" />
-                                <env key="MACOSX_DEPLOYMENT_TARGET" value="${macosxDeploymentTarget}" />
                               </exec>
                             </then>
                           </elseif>

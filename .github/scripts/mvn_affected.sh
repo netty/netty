@@ -21,7 +21,9 @@
 #   unset / empty / ALL   behaves exactly like ./mvnw (full build)
 #   NONE                  nothing to do
 #   a,b,c                 build a, b and c and the modules they depend on (-am) without running tests, then run
-#                         the full lifecycle (including the tests) for a, b and c only.
+#                         the full lifecycle (including the tests) for a, b and c only. The first pass builds
+#                         independent modules in parallel (-T1C), the second one runs the tests one module at a
+#                         time, like a full build does.
 #
 # Modules that depend on the affected modules are intentionally not built. The one full build that is done
 # per PR covers them.
@@ -54,6 +56,6 @@ done
 
 echo "Building affected modules: $AFFECTED"
 echo "Pass 1/2: build (and install) $AFFECTED and their dependencies without tests"
-"$MVN" "$@" -pl "$AFFECTED" -am -DskipTests=true
+"$MVN" "$@" -pl "$AFFECTED" -am -DskipTests=true -T1C
 echo "Pass 2/2: run the tests of $AFFECTED"
 "$MVN" "${ARGS_WITHOUT_CLEAN[@]}" -pl "$AFFECTED"

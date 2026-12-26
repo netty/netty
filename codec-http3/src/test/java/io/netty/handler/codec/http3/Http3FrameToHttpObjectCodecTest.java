@@ -445,6 +445,76 @@ public class Http3FrameToHttpObjectCodecTest {
     }
 
     @Test
+    public void testDowngradeHeadersRejectsAuthorityUserinfoForHttpsScheme() {
+        EmbeddedQuicStreamChannel ch = new EmbeddedQuicStreamChannel(new Http3FrameToHttpObjectCodec(true));
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method("GET");
+        headers.scheme("https");
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        // The malformed authority must be rejected instead of being forwarded as a Host header.
+        // The frame is dropped, and the Http3Exception is passed on to the next handler.
+        assertThrows(Http3Exception.class, () -> ch.writeInbound(new DefaultHttp3HeadersFrame(headers)));
+        assertThat(ch.readInbound(), is(nullValue()));
+
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testDowngradeHeadersRejectsNonHttpSchemeAuthorityWithUserinfo() {
+        for (String scheme : new String[] {"ftp", "foo", "https\t"}) {
+            EmbeddedQuicStreamChannel ch = new EmbeddedQuicStreamChannel(new Http3FrameToHttpObjectCodec(true));
+            Http3Headers headers = new DefaultHttp3Headers();
+            headers.method("GET");
+            headers.scheme(scheme);
+            headers.path("/admin");
+            headers.authority("trusted.example@attacker.example");
+
+            assertThrows(Http3Exception.class, () -> ch.writeInbound(new DefaultHttp3HeadersFrame(headers)), scheme);
+            assertThat(ch.readInbound(), is(nullValue()));
+            assertFalse(ch.finish());
+        }
+    }
+
+    @Test
+    public void testDowngradeHeadersRejectsAuthorityWithUserinfoWithoutScheme() {
+        EmbeddedQuicStreamChannel ch = new EmbeddedQuicStreamChannel(new Http3FrameToHttpObjectCodec(true));
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method("GET");
+        headers.path("/admin");
+        headers.authority("trusted.example@attacker.example");
+
+        assertThrows(Http3Exception.class, () -> ch.writeInbound(new DefaultHttp3HeadersFrame(headers)));
+        assertThat(ch.readInbound(), is(nullValue()));
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testDowngradeConnectRejectsAuthorityWithUserinfo() {
+        EmbeddedQuicStreamChannel ch = new EmbeddedQuicStreamChannel(new Http3FrameToHttpObjectCodec(true));
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method("CONNECT");
+        headers.authority("trusted.example@attacker.example:443");
+
+        assertThrows(Http3Exception.class, () -> ch.writeInbound(new DefaultHttp3HeadersFrame(headers)));
+        assertThat(ch.readInbound(), is(nullValue()));
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testDowngradeConnectRejectsAuthorityWithUserinfoNoPort() {
+        EmbeddedQuicStreamChannel ch = new EmbeddedQuicStreamChannel(new Http3FrameToHttpObjectCodec(true));
+        Http3Headers headers = new DefaultHttp3Headers();
+        headers.method("CONNECT");
+        headers.authority("trusted.example@attacker.example");
+
+        assertThrows(Http3Exception.class, () -> ch.writeInbound(new DefaultHttp3HeadersFrame(headers)));
+        assertThat(ch.readInbound(), is(nullValue()));
+        assertFalse(ch.finish());
+    }
+
+    @Test
     public void testDowngradeTrailers() {
         EmbeddedQuicStreamChannel ch = new EmbeddedQuicStreamChannel(new Http3FrameToHttpObjectCodec(true));
         Http3Headers headers = new DefaultHttp3Headers();

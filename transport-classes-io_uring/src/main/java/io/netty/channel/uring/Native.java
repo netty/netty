@@ -143,7 +143,11 @@ final class Native {
     static final int POLLIN = NativeStaticallyReferencedJniMethods.pollin();
     static final int POLLOUT = NativeStaticallyReferencedJniMethods.pollout();
     static final int POLLRDHUP = NativeStaticallyReferencedJniMethods.pollrdhup();
+    // POLLERR is always reported by poll, it can't be requested. The value is part of the stable Linux ABI.
+    static final int POLLERR = 0x0008;
+    static final int POLLHUP = 0x0010;
     static final int ERRNO_ECANCELED_NEGATIVE = -NativeStaticallyReferencedJniMethods.ecanceled();
+    static final int ERRNO_ECONNABORTED_NEGATIVE = -NativeStaticallyReferencedJniMethods.econnaborted();
     static final int ERRNO_ETIME_NEGATIVE = -NativeStaticallyReferencedJniMethods.etime();
     static final int ERRNO_NOBUFS_NEGATIVE = -NativeStaticallyReferencedJniMethods.enobufs();
 
@@ -253,6 +257,7 @@ final class Native {
 
     static final int IORING_FEAT_NODROP = 1 << 1;
     static final int IORING_FEAT_SUBMIT_STABLE = 1 << 2;
+    static final int IORING_FEAT_EXT_ARG = 1 << 8;
     static final int IORING_FEAT_RECVSEND_BUNDLE = 1 << 14;
     static final int IORING_FEAT_NO_IOWAIT = 1 << 17;
 
@@ -317,6 +322,7 @@ final class Native {
     }
 
     static final int IORING_ENTER_GETEVENTS = NativeStaticallyReferencedJniMethods.ioringEnterGetevents();
+    static final int IORING_ENTER_EXT_ARG = 1 << 3;
     static final int IORING_ENTER_REGISTERED_RING = 1 << 4;
     static final int IORING_ENTER_NO_IOWAIT = 1 << 7;
     static final int IOSQE_ASYNC = NativeStaticallyReferencedJniMethods.iosqeAsync();
@@ -497,7 +503,7 @@ final class Native {
     }
 
     static boolean isSendmsgZcSupported(IoUringProbe probe) {
-        // IORING_OP_SENDMSG_ZC Available since 6.0
+        // IORING_OP_SENDMSG_ZC Available since 6.1
         return ioUringProbe(probe, new int[] { Native.IORING_OP_SENDMSG_ZC });
     }
 
@@ -633,6 +639,15 @@ final class Native {
     static native int ioUringUnRegisterBufRing(int ringFd, long ioUringBufRingAddr, int entries, short bufferGroupId);
     static native int ioUringBufRingSize(int entries);
     static native int ioUringEnter(int ringFd, int toSubmit, int minComplete, int flags);
+
+    /**
+     * Calls {@code io_uring_enter(...)} with {@code IORING_ENTER_EXT_ARG} and a relative timeout, so the kernel stops
+     * waiting for completions once the timeout expires. {@code IORING_ENTER_EXT_ARG} must be part of the
+     * {@code flags}. Returns {@code 0} instead of {@code -ETIME} if the timeout expired before anything was submitted
+     * or completed.
+     */
+    static native int ioUringEnterWithTimeout(int ringFd, int toSubmit, int minComplete, int flags,
+                                              long timeoutNanos);
 
     static native void eventFdWrite(int fd, long value);
 
