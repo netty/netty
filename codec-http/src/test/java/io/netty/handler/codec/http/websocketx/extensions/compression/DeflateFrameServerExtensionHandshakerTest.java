@@ -17,6 +17,7 @@ package io.netty.handler.codec.http.websocketx.extensions.compression;
 
 import static io.netty.handler.codec.http.websocketx.extensions.compression.
         DeflateFrameServerExtensionHandshaker.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -32,6 +33,8 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 public class DeflateFrameServerExtensionHandshakerTest {
 
@@ -140,4 +143,15 @@ public class DeflateFrameServerExtensionHandshakerTest {
         });
     }
 
+    @ParameterizedTest
+    @CsvSource({ "deflate-frame, 8", "deflate-frame, 9", "deflate-frame, 15",
+                 "x-webkit-deflate-frame, 8", "x-webkit-deflate-frame, 9", "x-webkit-deflate-frame, 15" })
+    public void testConfiguredWindowCanCompress(String extensionName, int windowSize) throws Exception {
+        DeflateFrameServerExtensionHandshaker handshaker = new DeflateFrameServerExtensionHandshaker(
+                DEFAULT_COMPRESSION_LEVEL, windowSize, DEFAULT_MEM_LEVEL, 0);
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(extensionName, Collections.<String, String>emptyMap()));
+        assertThat(extension).isNotNull();
+        DeflateWindowTestUtil.assertCanCompress(extension, windowSize);
+    }
 }
