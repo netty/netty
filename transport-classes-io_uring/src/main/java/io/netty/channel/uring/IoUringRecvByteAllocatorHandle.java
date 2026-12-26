@@ -50,6 +50,10 @@ final class IoUringRecvByteAllocatorHandle extends RecvByteBufAllocator.Delegati
         this.rdHupReceived = true;
     }
 
+    boolean isRdHupReceived() {
+        return rdHupReceived;
+    }
+
     @Override
     public ByteBuf allocate(ByteBufAllocator alloc) {
         // We need to ensure we always allocate a direct ByteBuf as we can only use a direct buffer to read via JNI.

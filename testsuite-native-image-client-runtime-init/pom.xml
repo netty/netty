@@ -20,7 +20,7 @@
   <parent>
     <groupId>io.netty</groupId>
     <artifactId>netty-parent</artifactId>
-    <version>4.2.21.Final-SNAPSHOT</version>
+    <version>4.2.23.Final-SNAPSHOT</version>
   </parent>
 
   <artifactId>netty-testsuite-native-image-client-runtime-init</artifactId>
@@ -92,6 +92,41 @@
             <goals>
               <goal>exec</goal>
             </goals>
+            <configuration>
+              <arguments>
+                <argument>-Xmx128m</argument>
+              </arguments>
+            </configuration>
+          </execution>
+          <execution>
+            <id>verify-direct-memory-limit</id>
+            <phase>verify</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <arguments>
+                <argument>-Xmx128m</argument>
+                <argument>-XX:MaxDirectMemorySize=16m</argument>
+                <argument>16</argument>
+              </arguments>
+            </configuration>
+          </execution>
+          <execution>
+            <id>verify-netty-direct-memory-override</id>
+            <phase>verify</phase>
+            <goals>
+              <goal>exec</goal>
+            </goals>
+            <configuration>
+              <arguments>
+                <argument>-Xmx128m</argument>
+                <argument>-XX:MaxDirectMemorySize=16m</argument>
+                <argument>-Dio.netty.maxDirectMemory=8388608</argument>
+                <argument>16</argument>
+                <argument>8</argument>
+              </arguments>
+            </configuration>
           </execution>
         </executions>
         <configuration>

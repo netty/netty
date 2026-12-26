@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.stream.Stream;
@@ -191,6 +192,50 @@ public class Http3HeadersSinkTest {
         sink.finish();
     }
 
+    @Test
+    public void testAuthorityWithUserinfoRejectedForHttpsScheme() {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        sink.accept(Http3Headers.PseudoHeaderName.METHOD.value(), "GET");
+        sink.accept(Http3Headers.PseudoHeaderName.PATH.value(), "/admin");
+        sink.accept(Http3Headers.PseudoHeaderName.SCHEME.value(), "https");
+        sink.accept(Http3Headers.PseudoHeaderName.AUTHORITY.value(), "trusted.example@attacker.example");
+        assertThrows(Http3HeadersValidationException.class, () -> sink.finish());
+    }
+
+    @Test
+    public void testAuthorityWithUserinfoRejectedForHttpScheme() {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        sink.accept(Http3Headers.PseudoHeaderName.METHOD.value(), "GET");
+        sink.accept(Http3Headers.PseudoHeaderName.PATH.value(), "/admin");
+        sink.accept(Http3Headers.PseudoHeaderName.SCHEME.value(), "http");
+        sink.accept(Http3Headers.PseudoHeaderName.AUTHORITY.value(), "trusted.example@attacker.example");
+        assertThrows(Http3HeadersValidationException.class, () -> sink.finish());
+    }
+
+    @Test
+    public void testAuthorityWithoutUserinfoAcceptedForHttpsScheme() throws Http3Exception {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        sink.accept(Http3Headers.PseudoHeaderName.METHOD.value(), "GET");
+        sink.accept(Http3Headers.PseudoHeaderName.PATH.value(), "/admin");
+        sink.accept(Http3Headers.PseudoHeaderName.SCHEME.value(), "https");
+        sink.accept(Http3Headers.PseudoHeaderName.AUTHORITY.value(), "trusted.example");
+        sink.finish();
+    }
+
+    @Test
+    public void testAuthorityWithUserinfoNotRejectedBySinkForConnect() throws Http3Exception {
+        // The sink only enforces https://www.rfc-editor.org/rfc/rfc9114#section-4.3.1, which forbids userinfo in
+        // :authority for "http" and "https" URIs. CONNECT requests don't carry a :scheme, so the sink accepts them.
+        // Such a request is still rejected when translated to HTTP/1.x, because the Host header has no userinfo
+        // component for any scheme (https://www.rfc-editor.org/rfc/rfc9110#section-7.2); see
+        // HttpConversionUtilTest#toHttpRequestRejectsAuthorityUserinfoForConnect and
+        // Http3FrameToHttpObjectCodecTest#testDowngradeConnectRejectsAuthorityWithUserinfo.
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        sink.accept(Http3Headers.PseudoHeaderName.METHOD.value(), "CONNECT");
+        sink.accept(Http3Headers.PseudoHeaderName.AUTHORITY.value(), "trusted.example@attacker.example");
+        sink.finish();
+    }
+
     @ParameterizedTest
     @MethodSource("matchingAuthorityAndHost")
     public void testMatchingAuthorityAndHost(String authority, List<String> hosts) throws Http3Exception {
@@ -245,6 +290,56 @@ public class Http3HeadersSinkTest {
         sink.accept(Http3Headers.PseudoHeaderName.AUTHORITY.value(), "public.example.com");
         sink.accept(new AsciiString(HttpHeaderNames.HOST), "internal-admin.local");
         assertThrows(Http3HeadersValidationException.class, () -> sink.finish());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "a\r\nx-injected: 1", "a\rb", "a\nb", "a\u0000b" })
+    public void testInvalidHeaderValue(String value) {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        addMandatoryPseudoHeaders(sink, true);
+        sink.accept("x-foo", value);
+        assertThrows(Http3HeadersValidationException.class, () -> sink.finish());
+    }
+
+    @Test
+    public void testInvalidPseudoHeaderValue() {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        sink.accept(Http3Headers.PseudoHeaderName.METHOD.value(), "GET");
+        sink.accept(Http3Headers.PseudoHeaderName.PATH.value(), "/\r\nx-injected: 1");
+        sink.accept(Http3Headers.PseudoHeaderName.SCHEME.value(), "https");
+        sink.accept(Http3Headers.PseudoHeaderName.AUTHORITY.value(), "value");
+        assertThrows(Http3HeadersValidationException.class, () -> sink.finish());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "x foo", "x:foo", "x\r\nfoo", "x\u0000foo" })
+    public void testInvalidHeaderName(String name) {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        addMandatoryPseudoHeaders(sink, true);
+        sink.accept(name, "value");
+        assertThrows(Http3HeadersValidationException.class, () -> sink.finish());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade" })
+    public void testConnectionSpecificHeader(String name) {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        addMandatoryPseudoHeaders(sink, true);
+        sink.accept(name, "value");
+        assertThrows(Http3HeadersValidationException.class, () -> sink.finish());
+    }
+
+    @Test
+    public void testTeHeader() throws Exception {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        addMandatoryPseudoHeaders(sink, true);
+        sink.accept("te", "trailers");
+        sink.finish();
+
+        Http3HeadersSink invalidSink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        addMandatoryPseudoHeaders(invalidSink, true);
+        invalidSink.accept("te", "gzip");
+        assertThrows(Http3HeadersValidationException.class, () -> invalidSink.finish());
     }
 
     private static void addMandatoryPseudoHeaders(Http3HeadersSink sink, boolean req) {

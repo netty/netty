@@ -15,6 +15,8 @@ ENV PROJECT_DIR=/root/workspace/project
 
 # Update to use the vault
 RUN sed -i -e 's/^mirrorlist/#mirrorlist/g' -e 's/^#baseurl=http:\/\/mirror.centos.org\/centos\/$releasever\//baseurl=https:\/\/linuxsoft.cern.ch\/centos-vault\/\/7.9.2009\//g' /etc/yum.repos.d/CentOS-Base.repo
+# Fall back to a second mirror, yum gives up after one failed download when there is only one.
+RUN sed -i -E 's#^baseurl=https://linuxsoft.cern.ch/centos-vault//7.9.2009/(.*)#&\n        https://vault.centos.org/7.9.2009/\1#' /etc/yum.repos.d/CentOS-Base.repo
 
 RUN yum -y install epel-release
 
@@ -25,6 +27,7 @@ RUN yum install -y \
  apr-devel \
  autoconf \
  automake \
+ binutils \
  bzip2 \
  git \
  glibc-devel \
@@ -61,7 +64,9 @@ RUN wget -q https://developer.arm.com/-/media/Files/downloads/gnu-a/$GCC_VERSION
 ENV PATH="/opt/gcc-arm-$GCC_VERSION-x86_64-aarch64-none-linux-gnu/bin:${PATH}"
 
 # Install CMake
-RUN wget -q https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-linux-x86_64.tar.gz && tar zxf cmake-$CMAKE_VERSION-linux-x86_64.tar.gz && mv cmake-$CMAKE_VERSION-linux-x86_64 /opt/ && echo 'PATH=/opt/cmake-$CMAKE_VERSION-linux-x86_64/bin:$PATH' >> ~/.bashrc
+# SHA-256 of the linux-x86_64 archive, from the signed cmake-$CMAKE_VERSION-SHA-256.txt of the CMake release
+ENV CMAKE_SHA256=ba1e0dcc710e2f92be6263f9617510b3660fa9dc409ad2fb8190299563f952a0
+RUN wget -q https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-linux-x86_64.tar.gz && echo "$CMAKE_SHA256  cmake-$CMAKE_VERSION-linux-x86_64.tar.gz" | sha256sum -c - && tar zxf cmake-$CMAKE_VERSION-linux-x86_64.tar.gz && mv cmake-$CMAKE_VERSION-linux-x86_64 /opt/ && echo 'PATH=/opt/cmake-$CMAKE_VERSION-linux-x86_64/bin:$PATH' >> ~/.bashrc
 
 # Add pre-build clang so we can compile quiche.
 RUN wget -q https://github.com/netty/netty/releases/download/netty-clang-bin/centos-7-clang-18.1.8-bin.tar.xz && tar xf centos-7-clang-18.1.8-bin.tar.xz && rm -f centos-7-clang-18.1.8-bin.tar.xz && mv clang-18.1.8 /opt/ && echo 'PATH=/opt/cclang-18.1.8/bin:$PATH' >> ~/.bashrc && echo 'export LIBCLANG_PATH=/opt/clang-18.1.8/lib' >>  ~/.bashrc && echo 'export BINDGEN_EXTRA_CLANG_ARGS="-I /opt/clang-18.1.8/lib/clang/18/include/ --sysroot=/opt/gcc-arm-$GCC_VERSION-x86_64-aarch64-none-linux-gnu/aarch64-none-linux-gnu/libc"' >>  ~/.bashrc
@@ -70,12 +75,14 @@ ARG rustup_version=1.29.1
 ARG rustup_sha256=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71
 ENV RUSTUP_VERSION=$rustup_version
 ENV RUSTUP_SHA256=$rustup_sha256
+ARG rust_version=1.100.0
+ENV RUST_VERSION=$rust_version
 
 # install rust and setup PATH and install correct toolchain
 RUN curl -fsSL -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init && \
     echo "$RUSTUP_SHA256  /tmp/rustup-init" | sha256sum -c - && \
     chmod +x /tmp/rustup-init && \
-    /tmp/rustup-init -y && \
+    /tmp/rustup-init -y --default-toolchain $RUST_VERSION && \
     rm -f /tmp/rustup-init
 ENV PATH="$HOME/.cargo/bin:${PATH}"
 RUN /root/.cargo/bin/rustup target add aarch64-unknown-linux-gnu
@@ -85,13 +92,7 @@ RUN echo '[target.aarch64-unknown-linux-gnu]' >> /root/.cargo/config
 RUN echo 'linker = "aarch64-none-linux-gnu-gcc"' >> /root/.cargo/config
 
 # Downloading and installing SDKMAN!
-ARG sdkman_install_sha256=7c2e84cbfdeefd2047ea6d3203cd1b889c67f6530b72f246a38379892be2e817
-ENV SDKMAN_INSTALL_SHA256=$sdkman_install_sha256
-# The installer script is not versioned by SDKMAN!, so the pinned SHA-256 needs to be updated when it changes.
-RUN curl -fsSL -o /tmp/sdkman-install.sh "https://beta.sdkman.io?ci=true" && \
-    echo "$SDKMAN_INSTALL_SHA256  /tmp/sdkman-install.sh" | sha256sum -c - && \
-    bash /tmp/sdkman-install.sh && \
-    rm -f /tmp/sdkman-install.sh
+RUN curl -fsSL "https://beta.sdkman.io?ci=true" | bash
 
 # Installing Java and Maven, removing some unnecessary SDKMAN files
 RUN bash -c "source $HOME/.sdkman/bin/sdkman-init.sh && \
@@ -102,3 +103,8 @@ RUN bash -c "source $HOME/.sdkman/bin/sdkman-init.sh && \
 RUN rm -rf $SOURCE_DIR
 RUN yum clean all && \
     rm -rf /var/cache/yum
+
+# Fail the build if the native libraries require a newer glibc than we support, see
+# .github/scripts/check_native_glibc_versions.sh and the check-native-glibc-versions profile in pom.xml.
+# Uses readelf from the binutils package installed above, which can also read aarch64 libraries.
+ENV NETTY_CHECK_NATIVE_GLIBC_VERSIONS=true

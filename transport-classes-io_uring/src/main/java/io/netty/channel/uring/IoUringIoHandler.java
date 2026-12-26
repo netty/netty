@@ -44,8 +44,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static java.lang.Math.max;
-import static java.lang.Math.min;
 import static java.util.Objects.requireNonNull;
 
 /**
@@ -68,13 +66,12 @@ public final class IoUringIoHandler implements IoHandler {
     private final CleanableDirectBuffer eventfdReadBufCleanable;
     private final ByteBuffer eventfdReadBuf;
     private final long eventfdReadBufAddress;
-    private final CleanableDirectBuffer timeoutMemoryCleanable;
-    private final ByteBuffer timeoutMemory;
-    private final long timeoutMemoryAddress;
     private final IoUringSharedIovArray iovArray;
     private long eventfdReadSubmitted;
     private boolean eventFdClosing;
     private volatile boolean shuttingDown;
+    // Number of IOSQE_IO_DRAIN NOPs (submitted with RINGFD_TOKEN) for which we did not see the completion yet.
+    private int pendingDrains;
     private boolean closeCompleted;
     private final PendingOpMap pendingOps;
     private int nextRegistrationId = 1;
@@ -82,10 +79,7 @@ public final class IoUringIoHandler implements IoHandler {
     private static final long INVALID_ID = 0;
     private static final long EVENTFD_TOKEN = PendingOpMap.token(1);
     private static final long RINGFD_TOKEN = PendingOpMap.token(2);
-    private static final int KERNEL_TIMESPEC_SIZE = 16; //__kernel_timespec
-
-    private static final int KERNEL_TIMESPEC_TV_SEC_FIELD = 0;
-    private static final int KERNEL_TIMESPEC_TV_NSEC_FIELD = 8;
+    private static final long DESTROY_DRAIN_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final ThreadAwareExecutor executor;
 
@@ -143,9 +137,6 @@ public final class IoUringIoHandler implements IoHandler {
         eventfdReadBufCleanable = Buffer.allocateDirectBufferWithNativeOrder(Long.BYTES);
         eventfdReadBuf = eventfdReadBufCleanable.buffer();
         eventfdReadBufAddress = Buffer.memoryAddress(eventfdReadBuf);
-        timeoutMemoryCleanable = Buffer.allocateDirectBufferWithNativeOrder(KERNEL_TIMESPEC_SIZE);
-        timeoutMemory = timeoutMemoryCleanable.buffer();
-        timeoutMemoryAddress = Buffer.memoryAddress(timeoutMemory);
         iovArray = new IoUringSharedIovArray(IoUring.NUM_ELEMENTS_IOVEC);
     }
 
@@ -168,12 +159,12 @@ public final class IoUringIoHandler implements IoHandler {
         }
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
-        if (!completionQueue.hasCompletions() && context.canBlock()) {
+        if (!completionQueue.hasCompletions() && context.canBlockUntilNextDeadline()) {
             if (eventfdReadSubmitted == 0) {
                 submitEventFdRead();
             }
             long timeoutNanos = context.deadlineNanos() == -1 ? -1 : context.delayNanos(System.nanoTime());
-            submitAndWaitWithTimeout(submissionQueue, false, timeoutNanos);
+            submitAndWaitWithTimeout(submissionQueue, timeoutNanos);
         } else {
             // Even if we have some completions already pending we can still try to even fetch more.
             submitAndClearNow(submissionQueue);
@@ -290,10 +281,18 @@ public final class IoUringIoHandler implements IoHandler {
     private boolean handle(int res, int flags, long udata, ByteBuffer extraCqeData) {
         try {
             if (udata == EVENTFD_TOKEN) {
+                // We never cancel the eventfd read ourselves, but the kernel may still complete it with -ECANCELED
+                // (for example when the request was punted to io-wq and gets cancelled there). Anything else than
+                // a successful read means we submitted an invalid request.
+                assert res == Long.BYTES || res == Native.ERRNO_ECANCELED_NEGATIVE :
+                        "Unexpected result for eventfd read: " + res;
                 handleEventFdRead();
                 return false;
             }
             if (udata == RINGFD_TOKEN) {
+                // A NOP can't fail, anything else means we submitted an invalid request.
+                assert res == 0 : "Unexpected result for drain NOP: " + res;
+                pendingDrains--;
                 return false;
             }
             if (udata >= 0) {
@@ -387,33 +386,19 @@ public final class IoUringIoHandler implements IoHandler {
                 eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN);
     }
 
-    private int submitAndWaitWithTimeout(SubmissionQueue submissionQueue,
-                                         boolean linkTimeout, long timeoutNanoSeconds) {
-        if (timeoutNanoSeconds != -1) {
-            // We use the same timespec pointer for all add*Timeout operations. This only works because we call
-            // submit directly after it. This ensures the submitted timeout is considered "stable" and so can be reused.
-            long seconds, nanoSeconds;
-            if (timeoutNanoSeconds == 0) {
-                seconds = 0;
-                nanoSeconds = 0;
-            } else {
-                seconds = (int) min(timeoutNanoSeconds / 1000000000L, Integer.MAX_VALUE);
-                nanoSeconds = (int) max(timeoutNanoSeconds - seconds * 1000000000L, 0);
-            }
-
-            timeoutMemory.putLong(KERNEL_TIMESPEC_TV_SEC_FIELD, seconds);
-            timeoutMemory.putLong(KERNEL_TIMESPEC_TV_NSEC_FIELD, nanoSeconds);
-            if (linkTimeout) {
-                submissionQueue.addLinkTimeout(timeoutMemoryAddress, RINGFD_TOKEN);
-            } else {
-                submissionQueue.addTimeout(timeoutMemoryAddress, RINGFD_TOKEN);
-            }
+    private void submitAndWaitWithTimeout(SubmissionQueue submissionQueue, long timeoutNanos) {
+        if (timeoutNanos == -1) {
+            submissionQueue.submitAndGet();
+        } else if (timeoutNanos == 0) {
+            submissionQueue.submitAndGetNow();
+        } else {
+            // The timeout is passed to io_uring_enter(...) directly via IORING_ENTER_EXT_ARG, so we don't need to
+            // submit an extra IORING_OP_TIMEOUT.
+            submissionQueue.submitAndGet(timeoutNanos);
         }
-        int submitted = submissionQueue.submitAndGet();
         // Clear the iovArray as we can re-use it now as things are considered stable after submission:
         // See https://man7.org/linux/man-pages/man3/io_uring_prep_sendmsg.3.html
         iovArray.clear();
-        return submitted;
     }
 
     @Override
@@ -432,7 +417,7 @@ public final class IoUringIoHandler implements IoHandler {
         Native.eventFdWrite(eventfd.intValue(), 1L);
 
         // Ensure all previously submitted IOs get to complete before tearing down everything.
-        submissionQueue.addNop((byte) Native.IOSQE_IO_DRAIN, RINGFD_TOKEN);
+        submitDrain(submissionQueue);
 
         // Submit everything and wait until we could drain i.
         submissionQueue.submitAndGet();
@@ -450,25 +435,29 @@ public final class IoUringIoHandler implements IoHandler {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
         drainEventFd();
-        if (submissionQueue.remaining() < 2) {
-            // We need to submit 2 linked operations. Since they are linked, we cannot allow a submit-call to
-            // separate them. We don't have enough room (< 2) in the queue, so we submit now to make more room.
-            submissionQueue.submit();
-        }
-        // Try to drain all the IO from the queue first...
-        // We need to also specify the Native.IOSQE_LINK flag for it to work as otherwise it is not correctly linked
-        // with the timeout.
-        // See:
-        // - https://man7.org/linux/man-pages/man2/io_uring_enter.2.html
-        // - https://git.kernel.dk/cgit/liburing/commit/?h=link-timeout&id=bc1bd5e97e2c758d6fd975bd35843b9b2c770c5a
-        submissionQueue.addNop((byte) (Native.IOSQE_IO_DRAIN | Native.IOSQE_LINK), RINGFD_TOKEN);
-        // ... but only wait for 200 milliseconds on this
-        submitAndWaitWithTimeout(submissionQueue, true, TimeUnit.MILLISECONDS.toNanos(200));
-        completionQueue.process(completionCallback);
+        // Try to drain all the IO from the queue first, but only wait for 200 milliseconds on this.
+        // The drain submitted by prepareToDestroy() may also still be pending, we wait for all of them.
+        //
+        // We don't use an IORING_OP_LINK_TIMEOUT that is linked to the drain NOP here: the NOP is only issued once all
+        // previous requests completed, and the linked timeout is only armed when the NOP is issued. So it would not
+        // limit how long we wait for the drain at all.
+        submitDrain(submissionQueue);
+        long deadlineNanos = System.nanoTime() + DESTROY_DRAIN_TIMEOUT_NANOS;
+        long remainingNanos = DESTROY_DRAIN_TIMEOUT_NANOS;
+        do {
+            submitAndWaitWithTimeout(submissionQueue, remainingNanos);
+            completionQueue.process(completionCallback);
+            remainingNanos = deadlineNanos - System.nanoTime();
+        } while (pendingDrains > 0 && remainingNanos > 0);
         for (IoUringBufferRing ioUringBufferRing : registeredIoUringBufferRing.values()) {
             ioUringBufferRing.close();
         }
         completeRingClose();
+    }
+
+    private void submitDrain(SubmissionQueue submissionQueue) {
+        submissionQueue.addNop((byte) Native.IOSQE_IO_DRAIN, RINGFD_TOKEN);
+        pendingDrains++;
     }
 
     // We need to prevent the race condition where a wakeup event is submitted to a file descriptor that has
@@ -484,37 +473,34 @@ public final class IoUringIoHandler implements IoHandler {
         if (eventPending) {
             // There is an event that has been or will be written by another thread, so we must wait for the event.
             // Make sure we're actually listening for writes to the event fd.
-            while (eventfdReadSubmitted == 0) {
+            if (eventfdReadSubmitted == 0) {
                 submitEventFdRead();
-                submissionQueue.submit();
             }
-            // Drain the eventfd of the pending wakup.
-            class DrainFdEventCallback implements CompletionCallback {
-                boolean eventFdDrained;
+        } else if (eventfdReadSubmitted != 0) {
+            // `eventfdAsyncNotify` will never transition back to false, thus no other thread will write to the
+            // eventfd anymore. Write to it ourselves so the pending read is guaranteed to complete.
+            Native.eventFdWrite(eventfd.intValue(), 1L);
+        }
+        // Wait for the completion of the eventfd read before eventfdReadBuf is freed. Cancelling the read is not
+        // enough: the kernel may run it in an io-wq worker (for example when it was submitted while an
+        // IOSQE_IO_DRAIN request was in flight), which copies into eventfdReadBuf independently of this thread, may
+        // already be executing, and is not stopped by closing the ring.
+        // As eventFdClosing is set, handleEventFdRead() will not submit another read.
+        // See https://github.com/netty/netty/issues/18483
+        while (eventfdReadSubmitted != 0) {
+            submissionQueue.submitAndGet();
+            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
+        }
+    }
 
-                @Override
-                public boolean handle(int res, int flags, long udata, ByteBuffer extraCqeData) {
-                    if (udata == EVENTFD_TOKEN) {
-                        eventFdDrained = true;
-                    }
-                    return IoUringIoHandler.this.handle(res, flags, udata, extraCqeData);
-                }
-            }
-            final DrainFdEventCallback handler = new DrainFdEventCallback();
-            completionQueue.process(handler);
-            while (!handler.eventFdDrained) {
-                submissionQueue.submitAndGet();
-                processCompletionsAndHandleOverflow(submissionQueue, completionQueue, handler);
-            }
-        }
-        // We've consumed any pending eventfd read and `eventfdAsyncNotify` should never
-        // transition back to false, thus we should never have any more events written.
-        // So, if we have a read event pending, we can cancel it.
-        if (eventfdReadSubmitted != 0) {
-            submissionQueue.addCancel(eventfdReadSubmitted, EVENTFD_TOKEN);
-            eventfdReadSubmitted = 0;
-            submissionQueue.submit();
-        }
+    // Visible for testing.
+    boolean isEventFdReadPending() {
+        return eventfdReadSubmitted != 0;
+    }
+
+    // Visible for testing.
+    int pendingDrains() {
+        return pendingDrains;
     }
 
     private void completeRingClose() {
@@ -531,7 +517,6 @@ public final class IoUringIoHandler implements IoHandler {
             logger.warn("Failed to close eventfd", e);
         }
         eventfdReadBufCleanable.clean();
-        timeoutMemoryCleanable.clean();
         iovArray.release();
     }
 
@@ -704,7 +689,7 @@ public final class IoUringIoHandler implements IoHandler {
             event.update(res, flags, op, userData, extraCqeData);
             handle.handle(this, event);
             // Only decrement outstandingCompletions if IORING_CQE_F_MORE is not set as otherwise we know that we will
-            // receive more completions for the intial request.
+            // receive more completions for the initial request.
             if ((flags & Native.IORING_CQE_F_MORE) == 0 && --outstandingCompletions == 0 && removeLater) {
                 // No more outstanding completions, remove the registration now.
                 removeLater = false;

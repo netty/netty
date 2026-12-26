@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import static io.netty.handler.codec.http.HttpResponseStatus.parseLine;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -114,6 +115,43 @@ public class HttpResponseStatusTest {
     }
 
     @Test
+    public void constructorMustRejectControlCharactersAndDelInReasonPhrase() {
+        for (char c = 0; c <= 0x1F; c++) {
+            if (c == '\t') {
+                // HTAB is allowed by the RFC 9110 reason-phrase grammar.
+                continue;
+            }
+            String phrase = "OK" + c + "Injected";
+            assertThatThrownBy(() -> new HttpResponseStatus(200, phrase))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("invalid character");
+        }
+        assertThatThrownBy(() -> new HttpResponseStatus(200, "OK\u007FInjected"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("invalid character");
+    }
+
+    @Test
+    public void parseLineMustRejectControlCharactersAndDelInReasonPhrase() {
+        assertThrows(IllegalArgumentException.class, () -> parseLine("200 OK\u0000Injected"));
+        assertThrows(IllegalArgumentException.class, () -> parseLine("200 OK\u000BInjected"));
+        assertThrows(IllegalArgumentException.class, () -> parseLine("200 OK\fInjected"));
+        assertThrows(IllegalArgumentException.class, () -> parseLine("200 OK\u007FInjected"));
+        assertThrows(IllegalArgumentException.class, () -> parseLine(new AsciiString("200 OK\u0000Injected")));
+        assertThrows(IllegalArgumentException.class, () -> parseLine(new AsciiString("200 OK\u007FInjected")));
+    }
+
+    @Test
+    public void constructorMustAcceptValidReasonPhrases() {
+        assertEquals("OK", new HttpResponseStatus(200, "OK").reasonPhrase());
+        assertEquals("Not Found", new HttpResponseStatus(404, "Not Found").reasonPhrase());
+        // HTAB is allowed by the RFC 9110 reason-phrase grammar.
+        assertEquals("OK\tTabbed", new HttpResponseStatus(200, "OK\tTabbed").reasonPhrase());
+        // obs-text is allowed by the RFC 9110 reason-phrase grammar.
+        assertEquals("OKé", new HttpResponseStatus(200, "OKé").reasonPhrase());
+    }
+
+    @Test
     public void testHttpStatusClassValueOf() {
         // status scope: [100, 600).
         for (int code = 100; code < 600; code ++) {
@@ -133,15 +171,22 @@ public class HttpResponseStatusTest {
                 fail("At least one of the if-branches above must be true");
             }
         }
-        // status scope: [Integer.MIN_VALUE, 100).
-        for (int code = Integer.MIN_VALUE; code < 100; code ++) {
-            HttpStatusClass httpStatusClass = HttpStatusClass.valueOf(code);
-            assertEquals(HttpStatusClass.UNKNOWN, httpStatusClass);
+        // status scope: [Integer.MIN_VALUE, 100) and [600, Integer.MAX_VALUE]. Checking every int takes several
+        // seconds, so check the values around the bounds and a sample of the rest of the range.
+        assertUnknownStatusClass(Integer.MIN_VALUE, Integer.MIN_VALUE + 100_000);
+        assertUnknownStatusClass(-100_000, 99);
+        assertUnknownStatusClass(600, 100_000);
+        assertUnknownStatusClass(Integer.MAX_VALUE - 100_000, Integer.MAX_VALUE);
+        for (long code = Integer.MIN_VALUE; code <= Integer.MAX_VALUE; code += 65_521) {
+            if (code < 100 || code >= 600) {
+                assertEquals(HttpStatusClass.UNKNOWN, HttpStatusClass.valueOf((int) code));
+            }
         }
-        // status scope: [600, Integer.MAX_VALUE].
-        for (int code = 600; code > 0; code ++) {
-            HttpStatusClass httpStatusClass = HttpStatusClass.valueOf(code);
-            assertEquals(HttpStatusClass.UNKNOWN, httpStatusClass);
+    }
+
+    private static void assertUnknownStatusClass(int fromInclusive, int toInclusive) {
+        for (long code = fromInclusive; code <= toInclusive; code++) {
+            assertEquals(HttpStatusClass.UNKNOWN, HttpStatusClass.valueOf((int) code));
         }
     }
 }

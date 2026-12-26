@@ -124,7 +124,7 @@ public final class CertificateBuilder {
 
     Provider provider;
     SecureRandom random;
-    Algorithm algorithm = Algorithm.ecp256;
+    Algorithm algorithm = Algorithm.ecp384;
     Instant notBefore = Instant.now().minus(1, ChronoUnit.DAYS);
     Instant notAfter = Instant.now().plus(1, ChronoUnit.DAYS);
     List<BuilderCallback> modifierCallbacks = new ArrayList<>();
@@ -735,7 +735,12 @@ public final class CertificateBuilder {
             throw new IllegalStateException("Cannot create a self-signed certificate with a " +
                     "key algorithm that does not support signing: " + algorithm);
         }
-        KeyPair keyPair = generateKeyPair(provider);
+        final KeyPair keyPair;
+        if (this.keyPair == null) {
+            keyPair = generateKeyPair(provider);
+        } else {
+            keyPair = this.keyPair;
+        }
 
         V3TBSCertificateGenerator generator = createCertBuilder(subject, subject, keyPair, algorithm.signatureType);
 
@@ -951,7 +956,10 @@ public final class CertificateBuilder {
          * with small keys and signatures, at 128-bits of security strength.
          * <p>
          * This algorithm is older than the Edwards curves, and are more widely supported.
+         *
+         * @deprecated As of November 2026, this algorithm is now considered "weak".
          */
+        @Deprecated
         ecp256("EC", new ECGenParameterSpec("secp256r1"), "SHA256withECDSA"),
         /**
          * The NIST P-384 elliptic curve algorithm, offer fast key generation, signing, and verification,
@@ -965,7 +973,10 @@ public final class CertificateBuilder {
          * and slightly expensive key generation.
          * <p>
          * This algorithm enjoy the widest support and compatibility, though.
+         *
+         * @deprecated As of November 2026, this algorithm is now considered "weak".
          */
+        @Deprecated
         rsa2048("RSA", new RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4), "SHA256withRSA"),
         /**
          * The 3072-bit RSA algorithm offer roughly 128-bits of security strength, at the cost of large keys
@@ -1146,6 +1157,13 @@ public final class CertificateBuilder {
          * SLH-DSA algorithms with the 'f' suffix have larger signatures but are much faster.
          */
         slhDsaShake_256f("SLH-DSA", namedParameterSpec("SLH-DSA-SHAKE-256f"), "SLH-DSA-SHAKE-256f"),
+        /**
+         * The NIST P-521 elliptic curve algorithm, offer fast key generation, signing, and verification,
+         * with small keys and signatures, at 256-bits of security strength.
+         * <p>
+         * This algorithm is older than the Edwards curves, and are more widely supported.
+         */
+        ecp521("EC", new ECGenParameterSpec("secp521r1"), "SHA512withECDSA"),
         ;
 
         final String keyType;

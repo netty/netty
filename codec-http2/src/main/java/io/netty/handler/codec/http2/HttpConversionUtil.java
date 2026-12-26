@@ -58,8 +58,6 @@ import static io.netty.util.AsciiString.EMPTY_STRING;
 import static io.netty.util.AsciiString.contentEqualsIgnoreCase;
 import static io.netty.util.AsciiString.indexOf;
 import static io.netty.util.AsciiString.trim;
-import static io.netty.util.ByteProcessor.FIND_COMMA;
-import static io.netty.util.ByteProcessor.FIND_SEMI_COLON;
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
 import static io.netty.util.internal.StringUtil.isNullOrEmpty;
 import static io.netty.util.internal.StringUtil.unescapeCsvFields;
@@ -251,18 +249,27 @@ public final class HttpConversionUtil {
     public static FullHttpResponse toFullHttpResponse(int streamId, Http2Headers http2Headers, ByteBuf content,
                                                       boolean validateHttpHeaders)
                     throws Http2Exception {
-        HttpResponseStatus status = parseStatus(http2Headers.status());
-        // HTTP/2 does not define a way to carry the version or reason phrase that is included in an
-        // HTTP/1.1 status line.
-        FullHttpResponse msg = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, content,
-                                                           validateHttpHeaders);
+        FullHttpResponse msg = null;
         try {
+            HttpResponseStatus status = parseStatus(http2Headers.status());
+            // HTTP/2 does not define a way to carry the version or reason phrase that is included in an
+            // HTTP/1.1 status line.
+            msg = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status, content,
+                validateHttpHeaders);
             addHttp2ToHttpHeaders(streamId, http2Headers, msg, false);
         } catch (Http2Exception e) {
-            msg.release();
+            if (msg != null) {
+                msg.release();
+            } else {
+                content.release();
+            }
             throw e;
         } catch (Throwable t) {
-            msg.release();
+            if (msg != null) {
+                msg.release();
+            } else {
+                content.release();
+            }
             throw streamError(streamId, PROTOCOL_ERROR, t, "HTTP/2 to HTTP/1.x headers conversion error");
         }
         return msg;
@@ -312,19 +319,29 @@ public final class HttpConversionUtil {
      */
     public static FullHttpRequest toFullHttpRequest(int streamId, Http2Headers http2Headers, ByteBuf content,
                                                 boolean validateHttpHeaders) throws Http2Exception {
-        // HTTP/2 does not define a way to carry the version identifier that is included in the HTTP/1.1 request line.
-        final CharSequence method = checkNotNull(http2Headers.method(),
-                "method header cannot be null in conversion to HTTP/1.x");
-        final CharSequence path = extractPath(method, http2Headers);
-        FullHttpRequest msg = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.valueOf(method
-                        .toString()), path.toString(), content, validateHttpHeaders);
+        FullHttpRequest msg = null;
         try {
+            // HTTP/2 does not define a way to carry the version identifier that is included in the HTTP/1.1 request
+            // line.
+            final CharSequence method = checkNotNull(http2Headers.method(),
+                    "method header cannot be null in conversion to HTTP/1.x");
+            final CharSequence path = extractPath(method, http2Headers);
+            msg = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.valueOf(method
+                            .toString()), path.toString(), content, validateHttpHeaders);
             addHttp2ToHttpHeaders(streamId, http2Headers, msg, false);
         } catch (Http2Exception e) {
-            msg.release();
+            if (msg != null) {
+                msg.release();
+            } else {
+                content.release();
+            }
             throw e;
         } catch (Throwable t) {
-            msg.release();
+            if (msg != null) {
+                msg.release();
+            } else {
+                content.release();
+            }
             throw streamError(streamId, PROTOCOL_ERROR, t, "HTTP/2 to HTTP/1.x headers conversion error");
         }
         return msg;
@@ -344,13 +361,15 @@ public final class HttpConversionUtil {
      */
     public static HttpRequest toHttpRequest(int streamId, Http2Headers http2Headers, boolean validateHttpHeaders)
                     throws Http2Exception {
-        // HTTP/2 does not define a way to carry the version identifier that is included in the HTTP/1.1 request line.
-        final CharSequence method = checkNotNull(http2Headers.method(),
-                "method header cannot be null in conversion to HTTP/1.x");
-        final CharSequence path = extractPath(method, http2Headers);
-        HttpRequest msg = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.valueOf(method.toString()),
-                path.toString(), validateHttpHeaders);
+        final HttpRequest msg;
         try {
+            // HTTP/2 does not define a way to carry the version identifier that is included in the HTTP/1.1 request
+            // line.
+            final CharSequence method = checkNotNull(http2Headers.method(),
+                    "method header cannot be null in conversion to HTTP/1.x");
+            final CharSequence path = extractPath(method, http2Headers);
+            msg = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.valueOf(method.toString()),
+                    path.toString(), validateHttpHeaders);
             addHttp2ToHttpHeaders(streamId, http2Headers, msg.headers(), msg.protocolVersion(), false, true);
         } catch (Http2Exception e) {
             throw e;
@@ -376,11 +395,12 @@ public final class HttpConversionUtil {
     public static HttpResponse toHttpResponse(final int streamId,
                                               final Http2Headers http2Headers,
                                               final boolean validateHttpHeaders) throws Http2Exception {
-        final HttpResponseStatus status = parseStatus(http2Headers.status());
-        // HTTP/2 does not define a way to carry the version or reason phrase that is included in an
-        // HTTP/1.1 status line.
-        final HttpResponse msg = new DefaultHttpResponse(HttpVersion.HTTP_1_1, status, validateHttpHeaders);
+        final HttpResponse msg;
         try {
+            final HttpResponseStatus status = parseStatus(http2Headers.status());
+            // HTTP/2 does not define a way to carry the version or reason phrase that is included in an
+            // HTTP/1.1 status line.
+            msg = new DefaultHttpResponse(HttpVersion.HTTP_1_1, status, validateHttpHeaders);
             addHttp2ToHttpHeaders(streamId, http2Headers, msg.headers(), msg.protocolVersion(), false, false);
         } catch (final Http2Exception e) {
             throw e;
@@ -529,23 +549,17 @@ public final class HttpConversionUtil {
 
         while (valuesIter.hasNext()) {
             AsciiString lowerCased = AsciiString.of(valuesIter.next()).toLowerCase();
-            try {
-                int index = lowerCased.forEachByte(FIND_COMMA);
-                if (index != -1) {
-                    int start = 0;
-                    do {
-                        result.add(lowerCased.subSequence(start, index, false).trim(), EMPTY_STRING);
-                        start = index + 1;
-                    } while (start < lowerCased.length() &&
-                             (index = lowerCased.forEachByte(start, lowerCased.length() - start, FIND_COMMA)) != -1);
-                    result.add(lowerCased.subSequence(start, lowerCased.length(), false).trim(), EMPTY_STRING);
-                } else {
-                    result.add(lowerCased.trim(), EMPTY_STRING);
-                }
-            } catch (Exception e) {
-                // This is not expect to happen because FIND_COMMA never throws but must be caught
-                // because of the ByteProcessor interface.
-                throw new IllegalStateException(e);
+            int index = lowerCased.indexOf(',', 0);
+            if (index != -1) {
+                int start = 0;
+                do {
+                    result.add(lowerCased.subSequence(start, index, false).trim(), EMPTY_STRING);
+                    start = index + 1;
+                } while (start < lowerCased.length() &&
+                         (index = lowerCased.indexOf(',', start)) != -1);
+                result.add(lowerCased.subSequence(start, lowerCased.length(), false).trim(), EMPTY_STRING);
+            } else {
+                result.add(lowerCased.trim(), EMPTY_STRING);
             }
         }
         return result;
@@ -620,30 +634,24 @@ public final class HttpConversionUtil {
     }
 
     private static void splitValidCookieHeader(Http2Headers out, CharSequence valueCs) {
-        try {
-            AsciiString value = AsciiString.of(valueCs);
-            // split up cookies to allow for better compression
-            // https://tools.ietf.org/html/rfc7540#section-8.1.2.5
-            int index = value.forEachByte(FIND_SEMI_COLON);
-            if (index != -1) {
-                int start = 0;
-                do {
-                    out.add(COOKIE, value.subSequence(start, index, false));
-                    assert index + 1 < value.length();
-                    assert value.charAt(index + 1) == ' ';
-                    // skip 2 characters "; " (see https://tools.ietf.org/html/rfc6265#section-4.2.1)
-                    start = index + 2;
-                } while (start < value.length() &&
-                        (index = value.forEachByte(start, value.length() - start, FIND_SEMI_COLON)) != -1);
-                assert start < value.length();
-                out.add(COOKIE, value.subSequence(start, value.length(), false));
-            } else {
-                out.add(COOKIE, value);
-            }
-        } catch (Exception e) {
-            // This is not expect to happen because FIND_SEMI_COLON never throws but must be caught
-            // because of the ByteProcessor interface.
-            throw new IllegalStateException(e);
+        AsciiString value = AsciiString.of(valueCs);
+        // split up cookies to allow for better compression
+        // https://tools.ietf.org/html/rfc7540#section-8.1.2.5
+        int index = value.indexOf(';', 0);
+        if (index != -1) {
+            int start = 0;
+            do {
+                out.add(COOKIE, value.subSequence(start, index, false));
+                assert index + 1 < value.length();
+                assert value.charAt(index + 1) == ' ';
+                // skip 2 characters "; " (see https://tools.ietf.org/html/rfc6265#section-4.2.1)
+                start = index + 2;
+            } while (start < value.length() &&
+                    (index = value.indexOf(';', start)) != -1);
+            assert start < value.length();
+            out.add(COOKIE, value.subSequence(start, value.length(), false));
+        } else {
+            out.add(COOKIE, value);
         }
     }
 
@@ -904,6 +912,7 @@ public final class HttpConversionUtil {
                 AsciiString translatedName = translations.get(name);
                 if (translatedName != null) {
                     if (translatedName.contentEqualsIgnoreCase(HttpHeaderNames.HOST)) {
+                        validateHostHasNoUserInfo(name, value);
                         hostHeaderFound = true;
                     }
                     output.add(translatedName, AsciiString.of(value));
@@ -927,6 +936,7 @@ public final class HttpConversionUtil {
                         }
                         cookies.append(value);
                     } else if (contentEqualsIgnoreCase(HttpHeaderNames.HOST, name)) {
+                        validateHostHasNoUserInfo(name, value);
                         // https://www.rfc-editor.org/rfc/rfc9113#section-8.3.1 requires that intermediaries
                         // translating to HTTP/1.x treat a literal 'host' header that conflicts with ':authority'
                         // as malformed, and RFC 9110 section 7.2 requires 'Host' be sent as a single field-value.
@@ -947,6 +957,22 @@ public final class HttpConversionUtil {
             }
             if (cookies != null) {
                 output.add(COOKIE, cookies.toString());
+            }
+        }
+
+        /**
+         * Both {@code :authority} and a literal {@code host} header become the HTTP/1.x {@code Host} header, whose
+         * value is {@code uri-host [ ":" port ]} and has no userinfo component for any scheme
+         * (<a href="https://www.rfc-editor.org/rfc/rfc9110#section-7.2">RFC 9110, 7.2</a>);
+         * <a href="https://www.rfc-editor.org/rfc/rfc9113#section-8.3.1">RFC 9113, 8.3.1</a> also forbids userinfo
+         * in {@code :authority}. Reject rather than forwarding a value such as
+         * {@code trusted.example@attacker.example} that downstream components may interpret differently.
+         * This is intentionally independent of {@code :scheme}, which is chosen by the peer.
+         */
+        private void validateHostHasNoUserInfo(CharSequence name, CharSequence value) throws Http2Exception {
+            if (indexOf(value, '@', 0) != -1) {
+                throw streamError(streamId, PROTOCOL_ERROR,
+                        "HTTP/2 '%s' header must not contain the userinfo subcomponent", name);
             }
         }
     }

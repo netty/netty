@@ -30,6 +30,7 @@ import io.netty.channel.FileRegion;
 import io.netty.channel.IoRegistration;
 import io.netty.channel.socket.DuplexChannel;
 import io.netty.channel.unix.IovArray;
+import io.netty.channel.unix.UnixChannelUtil;
 import io.netty.util.ReferenceCounted;
 import io.netty.util.internal.SystemPropertyUtil;
 import io.netty.util.internal.logging.InternalLogger;
@@ -38,6 +39,7 @@ import io.netty.util.internal.logging.InternalLoggerFactory;
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.channels.WritableByteChannel;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -246,7 +248,12 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
     @Override
     protected Object filterOutboundMessage(Object msg) {
         if (IoUring.isSpliceSupported() && msg instanceof DefaultFileRegion) {
-            return new IoUringFileRegion((DefaultFileRegion) msg);
+            DefaultFileRegion region = (DefaultFileRegion) msg;
+            FileChannel fileChannel = fileChannel(region);
+            // An unopened region uses RandomAccessFile when opened. Keep opening it deferred until the write.
+            if (fileChannel == null || UnixChannelUtil.isFileChannelImpl(fileChannel)) {
+                return new IoUringFileRegion(region);
+            }
         }
 
         if (msg instanceof FileRegion) {
@@ -326,7 +333,7 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
             int offset = iovArray.count();
 
             try {
-                in.forEachFlushedMessage(filterWriteMultiple(iovArray));
+                in.forEachFlushedMessage(iovArray);
             } catch (Exception e) {
                 // This should never happen, anyway fallback to single write.
                 return scheduleWriteSingle(in.current());
@@ -342,10 +349,6 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
                 return 0;
             }
             return 1;
-        }
-
-        protected ChannelOutboundBuffer.MessageProcessor filterWriteMultiple(IovArray iovArray) {
-            return iovArray;
         }
 
         @Override
@@ -687,7 +690,9 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
 
         private void scheduleNextRead(ChannelPipeline pipeline, IoUringRecvByteAllocatorHandle allocHandle,
                                       boolean rearm, boolean completeRead) {
-            if (allocHandle.continueReading() && !completeRead) {
+            // After POLLRDHUP the last bytes can arrive without IORING_CQE_F_SOCK_NONEMPTY.
+            // We still need another recv to observe the pending reset or EOF.
+            if (allocHandle.continueReading() && (!completeRead || allocHandle.isRdHupReceived())) {
                 if (rearm) {
                     // We only should schedule another read if we need to rearm.
                     // See https://github.com/axboe/liburing/wiki/io_uring-and-networking-in-2023#multi-shot
@@ -713,7 +718,10 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
             allocHandle.readComplete();
             pipeline.fireChannelReadComplete();
             pipeline.fireExceptionCaught(cause);
-            if (allDataRead || cause instanceof IOException) {
+            if (cause instanceof IOException) {
+                // The connection is broken (for example reset), so there is nothing to half-close.
+                closeAfterReadFailure();
+            } else if (allDataRead) {
                 shutdownInput(true);
             }
         }

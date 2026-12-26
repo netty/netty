@@ -18,6 +18,7 @@ package io.netty.resolver.dns;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.NetUtil;
 import org.junit.jupiter.api.Test;
@@ -28,7 +29,6 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 
 
@@ -42,33 +42,25 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 public class DefaultDnsCacheTest {
 
     @Test
-    public void testExpire() throws Throwable {
+    public void testExpire() throws Exception {
         InetAddress addr1 = InetAddress.getByAddress(new byte[] { 10, 0, 0, 1 });
         InetAddress addr2 = InetAddress.getByAddress(new byte[] { 10, 0, 0, 2 });
-        EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
-
+        EmbeddedChannel channel = new EmbeddedChannel();
         try {
-            EventLoop loop = group.next();
-            final DefaultDnsCache cache = new DefaultDnsCache();
-            cache.cache("netty.io", null, addr1, 1, loop);
-            cache.cache("netty.io", null, addr2, 10000, loop);
+            channel.freezeTime();
+            DefaultDnsCache cache = new DefaultDnsCache();
+            cache.cache("netty.io", null, addr1, 1, channel.eventLoop());
+            cache.cache("netty.io", null, addr2, 10000, channel.eventLoop());
 
-            Throwable error = loop.schedule(new Callable<Throwable>() {
-                @Override
-                public Throwable call() {
-                    try {
-                        assertNull(cache.get("netty.io", null));
-                        return null;
-                    } catch (Throwable cause) {
-                        return cause;
-                    }
-                }
-            }, 1, TimeUnit.SECONDS).get();
-            if (error != null) {
-                throw error;
-            }
+            channel.advanceTimeBy(999, TimeUnit.MILLISECONDS);
+            channel.runScheduledPendingTasks();
+            assertEquals(2, cache.get("netty.io", null).size());
+
+            channel.advanceTimeBy(1, TimeUnit.MILLISECONDS);
+            channel.runScheduledPendingTasks();
+            assertNull(cache.get("netty.io", null));
         } finally {
-            group.shutdownGracefully();
+            channel.finish();
         }
     }
 

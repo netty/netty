@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 env:
-  MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.http.retryhandler.count=5 -Dmaven.wagon.httpconnectionManager.ttlSeconds=240
+  MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.connectionMaxTtl=240
 
 # Cancel running jobs when a new push happens to the same branch as otherwise it will
 # tie up too many resources without providing much value.
@@ -40,8 +40,10 @@ jobs:
   # a module results in a full build.
   detect-affected:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       modules: ${{ steps.detect.outputs.modules }}
+      build-changed: ${{ steps.build-changed.outputs.build-changed }}
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -51,9 +53,15 @@ jobs:
 
       - name: Detect affected modules
         id: detect
+        env:
+          # Set to 1 when the run was (re-)started with "Enable debug logging", which maintainers can use to
+          # force a full build of a PR.
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
         run: |
           modules=ALL
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$RUNNER_DEBUG_ENABLED" = "1" ]; then
+            echo "Debug logging is enabled, forcing a full build"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
             modules=$(./.github/scripts/detect_affected_modules.sh HEAD^1) || {
               echo "::warning::Could not detect the affected modules, falling back to a full build"
               modules=ALL
@@ -62,11 +70,33 @@ jobs:
           echo "modules=$modules" >> "$GITHUB_OUTPUT"
           echo "Affected modules: $modules" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Whether the PR changes how the project is built (POMs, Maven configuration or wrapper, this workflow), which
+      # decides if the Maven 4 job has to run.
+      - name: Detect build changes
+        id: build-changed
+        env:
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
+        run: |
+          changed=true
+          if [ "$RUNNER_DEBUG_ENABLED" != "1" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
+            if files=$(git diff --name-only HEAD^1 HEAD); then
+              if ! echo "$files" | grep -qE '(^|/)pom\.xml$|^\.mvn/|^mvnw(\.cmd)?$|^\.github/workflows/ci-pr\.yml$|^\.github/maven-ci-settings\.xml$'; then
+                changed=false
+              fi
+            else
+              echo "::warning::Could not detect the changed files, assuming the build changed"
+            fi
+          fi
+          echo "build-changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "Build changed: $changed" | tee -a "$GITHUB_STEP_SUMMARY"
+
   verify-pr:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
       # Pinned to v5.7.0
       - name: Set up JDK 11
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
@@ -74,20 +104,93 @@ jobs:
           distribution: 'zulu'
           java-version: '11'
 
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
       # Cache .m2/repository
+      #
+      # The caches are seeded from the default branch by ci-maven-cache.yml, all other jobs only restore them.
+      # Letting every PR job save its own copy used to blow through the 10 GB repository quota, which got the
+      # seeds evicted. This job is the one exception: when the PR changes a pom.xml there is no exact match, so it
+      # saves the repository once for the jobs that depend on it instead of each of them downloading the missing
+      # dependencies again. Note that this is a full copy of the repository (not just the difference) and counts
+      # against the quota, but only one is saved per pom.xml change of a PR.
       # Pinned to v5.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Restore local Maven repository
+        id: m2-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         with:
           path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
+            cache-maven-linux-
 
       - name: Verify with Maven
         run: ./mvnw -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true
+
+      # Use the key computed by the restore step: the build writes pom.xml files below target/ (shading, native jars),
+      # so hashFiles('**/pom.xml') evaluated here would differ from the key that is restored and looked up.
+      # Pinned to v5.1.0
+      - name: Save local Maven repository
+        if: ${{ steps.m2-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: ${{ steps.m2-cache.outputs.cache-primary-key }}
+
+      - name: print JVM thread dumps when cancelled
+        uses: ./.github/actions/thread-dump-jvms
+        if: ${{ cancelled() }}
+
+  # The wrapper (and so every other job) uses Maven 3. This job makes sure the build keeps working with Maven 4 too.
+  # Only POMs and the Maven configuration can break that, so on pull requests it only runs when they change.
+  verify-pr-maven4:
+    runs-on: ubuntu-22.04
+    needs: detect-affected
+    if: ${{ needs.detect-affected.outputs.build-changed == 'true' }}
+    timeout-minutes: 30
+    env:
+      # When bumping, take the checksum from the .sha512 file next to the zip on Maven Central.
+      MAVEN4_VERSION: 4.0.0-rc-7
+      MAVEN4_SHA512: 7eda14fa057d673a8866affeecb4296d2f50c2acb91b6a46e8ac993446ebe4d7236d70f418bd4eb5f344dc86ef403bb6d2bb3f02ca4da9261ba3657fd3a12753
+    steps:
+      # Pinned to v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      # Maven 4 needs Java 17 or newer to run, it still compiles for Java 8 like the other jobs.
+      # Pinned to v5.7.0
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      # Restore .m2/repository, it is seeded by ci-maven-cache.yml and never written by this job
+      # Pinned to v5.1.0
+      - name: Restore local Maven repository
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            cache-maven-linux-
+
+      - name: Install Maven ${{ env.MAVEN4_VERSION }}
+        run: |
+          set -eu
+          curl --fail --silent --show-error --location --retry 5 --retry-delay 10 --retry-all-errors \
+            --output "$RUNNER_TEMP/maven4.zip" \
+            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN4_VERSION}/apache-maven-${MAVEN4_VERSION}-bin.zip"
+          echo "${MAVEN4_SHA512}  $RUNNER_TEMP/maven4.zip" | sha512sum --check -
+          unzip -q "$RUNNER_TEMP/maven4.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/apache-maven-${MAVEN4_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Verify with Maven 4
+        run: mvn -V -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true
 
       - name: print JVM thread dumps when cancelled
         uses: ./.github/actions/thread-dump-jvms
@@ -95,6 +198,7 @@ jobs:
 
   build-pr-windows:
     runs-on: windows-2022
+    timeout-minutes: 90
     name: windows-x86_64-java11-boringssl
     needs: [verify-pr, detect-affected]
     env:
@@ -112,10 +216,20 @@ jobs:
           distribution: 'zulu'
           java-version: '11'
 
-      - name: Install stable rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
+      # Pinned to 1.96.1
+      - name: Install rust toolchain 1.100.0
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88
         with:
           targets: x86_64-pc-windows-msvc
+          toolchain: '1.100.0'
+          # boring-sys (built by quiche) needs rustfmt to find the name of the anonymous ERR_LIB enum in the bindgen
+          # output on Windows, otherwise it fails with "unresolved import `_bindgen_ty_1`".
+          components: rustfmt
 
       # Pinned to v3.0.0
       - name: Add msbuild to PATH
@@ -133,10 +247,10 @@ jobs:
         with:
           args: install ninja nasm
 
-      # Cache .m2/repository
+      # Restore .m2/repository, it is seeded by ci-maven-cache.yml and never written by this job
       # Pinned to v5.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Restore local Maven repository
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         with:
           path: ~/.m2/repository
@@ -178,8 +292,9 @@ jobs:
             **/hs_err*.log
 
   build-pr-cross:
-    # The host should always be Linux
-    runs-on: ubuntu-22.04
+    # The host should always be Linux. Use an arm64 host so the aarch64 container runs without emulation.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -190,38 +305,44 @@ jobs:
     name: linux-${{ matrix.arch }}-verify-native
     permissions:
       contents: read  # for actions/checkout to fetch code
-      packages: write  # for uraimo/run-on-arch-action to cache docker images
+      packages: read  # for uraimo/run-on-arch-action to pull the cached docker image, it must not be able to push
     needs: verify-pr
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-      # Cache .m2/repository
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
+      # Restore .m2/repository, it is seeded by ci-maven-cache.yml and never written by this job
       # Pinned to v5.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Restore local Maven repository
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         with:
           path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
+            cache-maven-linux-
 
-      - uses: uraimo/run-on-arch-action@v3
+      # Pinned to v3.2.1
+      - uses: uraimo/run-on-arch-action@fa1f3e7de95534497266c7265950b5188355fbfb
         name: Run commands
         id: runcmd
         with:
           arch: ${{ matrix.arch }}
           distro: ubuntu20.04
 
-          # Not required, but speeds up builds by storing container images in
-          # a GitHub package registry.
+          # Not required, but speeds up builds by using the container image cached in
+          # a GitHub package registry. The token is read-only, so the image is not updated.
           githubToken: ${{ github.token }}
 
           # Mount the .m2/repository
           dockerRunArgs: |
             --volume "/home/runner/.m2/repository/:/root/.m2/repository"
+            --volume "/home/runner/.m2/settings.xml:/root/.m2/settings.xml:ro"
 
           # Install dependencies
           install: |
@@ -237,6 +358,7 @@ jobs:
 
   build-pr:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -295,33 +417,42 @@ jobs:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
+          persist-credentials: false
           path: netty
+
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      # The awslc leg mounts ~/.m2-al2023 as its Maven home, so it needs its own copy of the settings.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: |
+          mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+          mkdir -p ~/.m2-al2023 && cp .github/maven-ci-settings.xml ~/.m2-al2023/settings.xml
 
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         if: ${{ endsWith(matrix.setup, '-awslc') }}
         with:
+          persist-credentials: false
           repository: netty/netty-tcnative
           ref: main
           path: netty-tcnative
           fetch-depth: 0
 
-      # Cache .m2/repository
+      # Restore .m2/repository, it is seeded by ci-maven-cache.yml and never written by this job
       # Pinned to v5.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Restore local Maven repository
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         if: ${{ !endsWith(matrix.setup, '-awslc') }}
         with:
           path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
+            cache-maven-linux-
 
       # Pinned to v5.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Restore local Maven repository
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         if: ${{ endsWith(matrix.setup, '-awslc') }}
         with:
@@ -405,12 +536,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - setup: macos-x86_64-java11-boringssl
-            os: macos-15-intel
-          - setup: macos-aarch64-java11-boringssl
+          - setup: macos-aarch64-java21-boringssl
             os: macos-15
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     name:  ${{ matrix.setup }}  build
     needs: verify-pr
 
@@ -418,24 +548,30 @@ jobs:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
+      # Use JDK 21 and not 11 here: AES-GCM is ~25x slower on aarch64 with JDK 11 / 17 than with JDK 21+, which made the
+      # SSL echo tests of the kqueue transport ~5x slower. The Linux jobs still cover JDK 11.
       # Pinned to v5.7.0
-      - name: Set up JDK 11
+      - name: Set up JDK 21
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: 'zulu'
-          java-version: '11'
+          java-version: '21'
 
-      # Cache .m2/repository
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
+      # Restore .m2/repository, it is seeded by ci-maven-cache.yml and never written by this job
       # Caching of maven dependencies
       # Pinned to v5.1.0
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         with:
           path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          key: cache-maven-macos-${{ matrix.os }}-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
+            cache-maven-macos-${{ matrix.os }}-
 
       - name: Install tools via brew
         run: brew bundle

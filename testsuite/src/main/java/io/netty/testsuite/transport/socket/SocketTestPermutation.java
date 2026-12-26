@@ -162,7 +162,7 @@ public class SocketTestPermutation {
             });
         }
 
-        // Populare the combinations.
+        // Popular the combinations.
         return combo(bfs, bfs);
     }
 
@@ -181,7 +181,8 @@ public class SocketTestPermutation {
                 public ServerBootstrap newInstance() {
                     return new ServerBootstrap().group(OIO_GROUP)
                             .channel(OioServerSocketChannel.class)
-                            .option(ChannelOption.SO_TIMEOUT, OIO_SO_TIMEOUT);
+                            .option(ChannelOption.SO_TIMEOUT, OIO_SO_TIMEOUT)
+                            .childOption(ChannelOption.SO_TIMEOUT, OIO_SO_TIMEOUT);
                 }
             });
         }

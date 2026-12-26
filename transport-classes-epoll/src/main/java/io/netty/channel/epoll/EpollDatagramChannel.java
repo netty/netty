@@ -51,7 +51,6 @@ import java.net.PortUnreachableException;
 import java.net.SocketAddress;
 import java.net.SocketException;
 import java.nio.ByteBuffer;
-import java.nio.channels.UnresolvedAddressException;
 
 import static io.netty.channel.epoll.LinuxSocket.newSocketDgram;
 
@@ -471,13 +470,6 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
         }
     }
 
-    private static void checkUnresolved(AddressedEnvelope<?, ?> envelope) {
-        if (envelope.recipient() instanceof InetSocketAddress
-                && (((InetSocketAddress) envelope.recipient()).isUnresolved())) {
-            throw new UnresolvedAddressException();
-        }
-    }
-
     @Override
     protected Object filterOutboundMessage(Object msg) {
         if (msg instanceof io.netty.channel.unix.SegmentedDatagramPacket) {
@@ -486,7 +478,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
                         "unsupported message type: " + StringUtil.simpleClassName(msg) + EXPECTED_TYPES);
             }
             io.netty.channel.unix.SegmentedDatagramPacket packet = (io.netty.channel.unix.SegmentedDatagramPacket) msg;
-            checkUnresolved(packet);
+            UnixChannelUtil.checkDatagramRecipient(packet.recipient(), socket.family());
 
             ByteBuf content = packet.content();
             return UnixChannelUtil.isBufferCopyNeededForWrite(content) ?
@@ -494,7 +486,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
         }
         if (msg instanceof DatagramPacket) {
             DatagramPacket packet = (DatagramPacket) msg;
-            checkUnresolved(packet);
+            UnixChannelUtil.checkDatagramRecipient(packet.recipient(), socket.family());
 
             ByteBuf content = packet.content();
             return UnixChannelUtil.isBufferCopyNeededForWrite(content) ?
@@ -509,7 +501,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
         if (msg instanceof AddressedEnvelope) {
             @SuppressWarnings("unchecked")
             AddressedEnvelope<Object, SocketAddress> e = (AddressedEnvelope<Object, SocketAddress>) msg;
-            checkUnresolved(e);
+            UnixChannelUtil.checkDatagramRecipient(e.recipient(), socket.family());
 
             if (e.content() instanceof ByteBuf &&
                 (e.recipient() == null || e.recipient() instanceof InetSocketAddress)) {
@@ -599,9 +591,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
                             throw e;
                         }
 
-                        if (read) {
-                            readPending = false;
-                        } else {
+                        if (!read) {
                             break;
                         }
                     // We use the TRUE_SUPPLIER as it is also ok to read less then what we did try to read (as long
@@ -655,6 +645,7 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
             DatagramPacket packet = new DatagramPacket(byteBuf, localAddress(), remoteAddress());
             allocHandle.incMessagesRead(1);
 
+            ((AbstractEpollUnsafe) unsafe()).readPending = false;
             pipeline().fireChannelRead(packet);
             byteBuf = null;
             return true;
@@ -707,19 +698,21 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
         }
     }
 
-    private static void processPacket(ChannelPipeline pipeline, EpollRecvByteAllocatorHandle handle,
-                                      int bytesRead, DatagramPacket packet) {
+    private void processPacket(ChannelPipeline pipeline, EpollRecvByteAllocatorHandle handle,
+                               int bytesRead, DatagramPacket packet) {
         handle.lastBytesRead(Math.max(1, bytesRead)); // Avoid signalling end-of-data for zero-sized datagrams.
         handle.incMessagesRead(1);
+        ((AbstractEpollUnsafe) unsafe()).readPending = false;
         pipeline.fireChannelRead(packet);
     }
 
-    private static void processPacketList(ChannelPipeline pipeline, EpollRecvByteAllocatorHandle handle,
-                                          int bytesRead, RecyclableArrayList packetList) {
+    private void processPacketList(ChannelPipeline pipeline, EpollRecvByteAllocatorHandle handle,
+                                   int bytesRead, RecyclableArrayList packetList) {
         int messagesRead = packetList.size();
         handle.lastBytesRead(Math.max(1, bytesRead)); // Avoid signalling end-of-data for zero-sized datagrams.
         handle.incMessagesRead(messagesRead);
         for (int i = 0; i < messagesRead; i++) {
+            ((AbstractEpollUnsafe) unsafe()).readPending = false;
             pipeline.fireChannelRead(packetList.set(i, Unpooled.EMPTY_BUFFER));
         }
     }

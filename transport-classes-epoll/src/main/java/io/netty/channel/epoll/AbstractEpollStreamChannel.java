@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
+import java.nio.channels.FileChannel;
 import java.nio.channels.WritableByteChannel;
 import java.util.Queue;
 import java.util.concurrent.Executor;
@@ -479,7 +480,13 @@ public abstract class AbstractEpollStreamChannel extends AbstractEpollChannel im
         if (msg instanceof ByteBuf) {
             return writeBytes(in, (ByteBuf) msg);
         } else if (msg instanceof DefaultFileRegion) {
-            return writeDefaultFileRegion(in, (DefaultFileRegion) msg);
+            DefaultFileRegion region = (DefaultFileRegion) msg;
+            FileChannel channel = fileChannel(region);
+            // An unopened region uses RandomAccessFile when opened by sendFile.
+            if (channel == null || UnixChannelUtil.isFileChannelImpl(channel)) {
+                return writeDefaultFileRegion(in, region);
+            }
+            return writeFileRegion(in, region);
         } else if (msg instanceof FileRegion) {
             return writeFileRegion(in, (FileRegion) msg);
         } else if (msg instanceof SpliceOutTask) {
@@ -737,10 +744,12 @@ public abstract class AbstractEpollStreamChannel extends AbstractEpollChannel im
 
             // If oom will close the read event, release connection.
             // See https://github.com/netty/netty/issues/10434
-            if (allDataRead ||
+            if (cause instanceof IOException) {
+                // The connection is broken (for example reset), so there is nothing to half-close.
+                closeAfterReadFailure();
+            } else if (allDataRead ||
                     cause instanceof OutOfMemoryError ||
-                    cause instanceof LeakPresenceDetector.AllocationProhibitedException ||
-                    cause instanceof IOException) {
+                    cause instanceof LeakPresenceDetector.AllocationProhibitedException) {
                 shutdownInput(true);
             }
         }

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Calendar;
 import java.util.Date;
+import java.util.TimeZone;
 
 import static io.netty.handler.codec.DateFormatter.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,6 +32,28 @@ public class DateFormatterTest {
      */
     private static final long TIMESTAMP = 784111777000L;
     private static final Date DATE = new Date(TIMESTAMP);
+
+    @Test
+    public void testParseHttpLeapSecond() {
+        Date expected = new Date(1483228800000L);
+        assertEquals(new Date(1435708800000L), parseHttpDate("Tue, 30 Jun 2015 23:59:60 GMT"));
+        String date = "Sat, 31 Dec 2016 23:59:60 GMT";
+        assertEquals(expected, parseHttpDate(date));
+        assertNull(parseCookieDate(date, 0, date.length()));
+        assertEquals(expected, parseHttpDate("[" + date + "]", 1, date.length() + 1));
+        assertEquals(expected, parseHttpDate("Saturday, 31-Dec-16 23:59:60 GMT"));
+        assertEquals(expected, parseHttpDate("Sat Dec 31 23:59:60 2016"));
+        assertEquals(new Date(1483228799000L), parseHttpDate("Sat, 31 Dec 2016 23:59:59 GMT"));
+        assertEquals(expected, parseHttpDate("Sun, 01 Jan 2017 00:00:00 GMT"));
+    }
+
+    @Test
+    public void testRejectInvalidLeapSecond() {
+        assertNull(parseHttpDate("Sat, 31 Dec 2016 22:59:60 GMT"));
+        assertNull(parseHttpDate("Sat, 31 Dec 2016 23:58:60 GMT"));
+        assertNull(parseHttpDate("Sat, 31 Dec 2016 23:59:61 GMT"));
+        assertNull(parseHttpDate("Wed, 31 Jun 2015 23:59:60 GMT"));
+    }
 
     @Test
     public void testParseWithSingleDigitDay() {
@@ -58,6 +81,25 @@ public class DateFormatterTest {
     @Test
     public void testParseWithDashSeparatorDoubleDigitDay() {
         assertEquals(DATE, parseHttpDate("Sunday, 06-Nov-94 08:49:37 GMT"));
+    }
+
+    @Test
+    public void testParseCookieDateWithFullMonthName() {
+        // RFC 6265, section 5.1.1: month = ( "jan" / ... / "dec" ) *OCTET
+        String rfc1123 = "Sunday, 06 November 1994 08:49:37 GMT";
+        String rfc850 = "Sunday, 06-November-94 08:49:37 GMT";
+        assertEquals(DATE, parseCookieDate(rfc1123, 0, rfc1123.length()));
+        assertEquals(DATE, parseCookieDate(rfc850, 0, rfc850.length()));
+        assertEquals(DATE, parseCookieDate("Sun, 06 Nov 1994 08:49:37 GMT", 0, 29));
+    }
+
+    @Test
+    public void testParseHttpDateRejectsFullMonthName() {
+        assertNull(parseHttpDate("Sunday, 06 November 1994 08:49:37 GMT"));
+        // a cookie date must not leave the formatter accepting long months for the next HTTP date
+        String cookieDate = "Sunday, 06 November 1994 08:49:37 GMT";
+        assertEquals(DATE, parseCookieDate(cookieDate, 0, cookieDate.length()));
+        assertNull(parseHttpDate(cookieDate));
     }
 
     @Test
@@ -115,6 +157,33 @@ public class DateFormatterTest {
         assertNull(parseHttpDate("Sunday, 06 Nov 1994 0:0:000 GMT"));
         assertNull(parseHttpDate("Sunday, 06 Nov 1994 0:000:0 GMT"));
         assertNull(parseHttpDate("Sunday, 06 Nov 1994 000:0:0 GMT"));
+    }
+
+    @Test
+    public void testParseNonExistentDate() {
+        // RFC 6265, section 5.1.1: if no such date exists, fail to parse the cookie-date.
+        assertNull(parseHttpDate("Wed, 31 Feb 2016 08:49:37 GMT"));
+        assertNull(parseHttpDate("Wed, 30 Feb 2016 08:49:37 GMT"));
+        assertNull(parseHttpDate("Sun, 29 Feb 2015 08:49:37 GMT"));
+        assertNull(parseHttpDate("Thu, 31 Apr 2016 08:49:37 GMT"));
+        assertNull(parseHttpDate("Thu, 31-Nov-94 08:49:37 GMT"));
+        // century years are leap years only if divisible by 400
+        assertNull(parseHttpDate("Thu, 29 Feb 1900 08:49:37 GMT"));
+        assertNull(parseHttpDate("Sat, 29 Feb 2100 08:49:37 GMT"));
+    }
+
+    @Test
+    public void testParseLastDayOfMonth() {
+        Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        cal.clear();
+        cal.set(2016, Calendar.FEBRUARY, 29, 8, 49, 37);
+        assertEquals(cal.getTime(), parseHttpDate("Mon, 29 Feb 2016 08:49:37 GMT"));
+        cal.clear();
+        cal.set(2016, Calendar.DECEMBER, 31, 8, 49, 37);
+        assertEquals(cal.getTime(), parseHttpDate("Sat, 31 Dec 2016 08:49:37 GMT"));
+        cal.clear();
+        cal.set(2000, Calendar.FEBRUARY, 29, 8, 49, 37);
+        assertEquals(cal.getTime(), parseHttpDate("Tue, 29 Feb 2000 08:49:37 GMT"));
     }
 
     @Test

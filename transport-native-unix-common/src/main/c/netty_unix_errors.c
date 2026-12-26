@@ -13,6 +13,7 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -63,35 +64,25 @@ static jmethodID closedChannelExceptionMethodId = NULL;
     }
 #endif
 
-/** Notice: every usage of exceptionMessage needs to release the allocated memory for the sequence of char */
-static char* exceptionMessage(char* msg, int error) {
+// Messages are built in stack buffers of this size. No strerror text comes anywhere near it, and the prefix messages
+// passed in are short, so truncating (which snprintf guarantees to do safely) is only a theoretical concern.
+#define EXCEPTION_STRERROR_BUFSIZE 256
+#define EXCEPTION_MESSAGE_BUFSIZE 1024
+
+/** Writes msg followed by the description of the given error into buf, truncating if it does not fit. */
+static void exceptionMessage(char* buf, size_t buflen, const char* msg, int error) {
     if (error < 0) {
         // Error may be negative because some functions return negative values. We should make sure it is always
         // positive when passing to standard library functions.
         error = -error;
     }
 
-    int buflen = 32;
-    char* strerrbuf = NULL;
-    int result = 0;
-    do {
-        buflen = buflen * 2;
-        if (buflen >= 2048) {
-            break; // Limit buffer growth.
-        }
-        if (strerrbuf != NULL) {
-            free(strerrbuf);
-        }
-        strerrbuf = calloc(buflen, sizeof(char));
-        result = strerror_r_xsi(error, strerrbuf, buflen);
-        if (result == -1) {
-            result = errno;
-        }
-    } while (result == ERANGE);
+    // strerror_r_xsi requires the buffer to be zeroed. Also reserve the last byte so the result is always
+    // terminated, even if the description was truncated (ERANGE).
+    char strerrbuf[EXCEPTION_STRERROR_BUFSIZE] = {0};
+    strerror_r_xsi(error, strerrbuf, sizeof(strerrbuf) - 1);
 
-    char* combined = netty_jni_util_prepend(msg, strerrbuf);
-    free(strerrbuf);
-    return combined;
+    snprintf(buf, buflen, "%s%s", msg == NULL ? "" : msg, strerrbuf);
 }
 
 // Exported C methods
@@ -100,28 +91,22 @@ void netty_unix_errors_throwRuntimeException(JNIEnv* env, char* message) {
 }
 
 void netty_unix_errors_throwRuntimeExceptionErrorNo(JNIEnv* env, char* message, int errorNumber) {
-    char* allocatedMessage = exceptionMessage(message, errorNumber);
-    if (allocatedMessage == NULL) {
-        return;
-    }
-    (*env)->ThrowNew(env, runtimeExceptionClass, allocatedMessage);
-    free(allocatedMessage);
+    char fullMessage[EXCEPTION_MESSAGE_BUFSIZE];
+    exceptionMessage(fullMessage, sizeof(fullMessage), message, errorNumber);
+    (*env)->ThrowNew(env, runtimeExceptionClass, fullMessage);
 }
 
 void netty_unix_errors_throwChannelExceptionErrorNo(JNIEnv* env, char* message, int errorNumber) {
     jclass channelExceptionClass = NULL;
-    char* allocatedMessage = exceptionMessage(message, errorNumber);
-    if (allocatedMessage == NULL) {
-        return;
-    }
+    char fullMessage[EXCEPTION_MESSAGE_BUFSIZE];
+    exceptionMessage(fullMessage, sizeof(fullMessage), message, errorNumber);
 
     NETTY_JNI_UTIL_NEW_LOCAL_FROM_WEAK(env, channelExceptionClass, channelExceptionClassWeak, done);
 
-    (*env)->ThrowNew(env, channelExceptionClass, allocatedMessage);
+    (*env)->ThrowNew(env, channelExceptionClass, fullMessage);
 done:
 
     NETTY_JNI_UTIL_DELETE_LOCAL(env, channelExceptionClass);
-    free(allocatedMessage);
 }
 
 void netty_unix_errors_throwIOException(JNIEnv* env, char* message) {
@@ -133,12 +118,9 @@ void netty_unix_errors_throwPortUnreachableException(JNIEnv* env, char* message)
 }
 
 void netty_unix_errors_throwIOExceptionErrorNo(JNIEnv* env, char* message, int errorNumber) {
-    char* allocatedMessage = exceptionMessage(message, errorNumber);
-    if (allocatedMessage == NULL) {
-        return;
-    }
-    (*env)->ThrowNew(env, ioExceptionClass, allocatedMessage);
-    free(allocatedMessage);
+    char fullMessage[EXCEPTION_MESSAGE_BUFSIZE];
+    exceptionMessage(fullMessage, sizeof(fullMessage), message, errorNumber);
+    (*env)->ThrowNew(env, ioExceptionClass, fullMessage);
 }
 
 void netty_unix_errors_throwClosedChannelException(JNIEnv* env) {
@@ -278,6 +260,14 @@ error:
     free(nettyClassName);
 
     NETTY_JNI_UTIL_DELETE_LOCAL(env, channelExceptionClass);
+
+    // Delete the global references we might have created already.
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, oomErrorClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, runtimeExceptionClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS_WEAK(env, channelExceptionClassWeak);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, ioExceptionClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, portUnreachableExceptionClass);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, closedChannelExceptionClass);
 
     return JNI_ERR;
 }

@@ -28,17 +28,19 @@ import static java.lang.Math.min;
 public final class AdaptiveCalculator {
     private static final int INDEX_INCREMENT = 4;
     private static final int INDEX_DECREMENT = 1;
+    private static final int SMALL_SIZE_INCREMENT = 16;
+    private static final int SMALL_SIZE_LIMIT = 512;
 
     private static final int[] SIZE_TABLE;
 
     static {
         List<Integer> sizeTable = new ArrayList<Integer>();
-        for (int i = 16; i < 512; i += 16) {
+        for (int i = SMALL_SIZE_INCREMENT; i < SMALL_SIZE_LIMIT; i += SMALL_SIZE_INCREMENT) {
             sizeTable.add(i);
         }
 
         // Suppress a warning since i becomes negative when an integer overflow happens
-        for (int i = 512; i > 0; i <<= 1) {
+        for (int i = SMALL_SIZE_LIMIT; i > 0; i <<= 1) {
             sizeTable.add(i);
         }
 
@@ -91,42 +93,53 @@ public final class AdaptiveCalculator {
 
         int minIndex = getSizeTableIndex(minimum);
         if (SIZE_TABLE[minIndex] < minimum) {
-            this.minIndex = minIndex + 1;
+            this.minIndex = min(minIndex + 1, SIZE_TABLE.length - 1);
         } else {
             this.minIndex = minIndex;
         }
 
         int maxIndex = getSizeTableIndex(maximum);
         if (SIZE_TABLE[maxIndex] > maximum) {
-            this.maxIndex = maxIndex - 1;
+            this.maxIndex = max(maxIndex - 1, 0);
         } else {
             this.maxIndex = maxIndex;
         }
 
         int initialIndex = getSizeTableIndex(initial);
         if (SIZE_TABLE[initialIndex] > initial) {
-            this.index = initialIndex - 1;
+            this.index = max(initialIndex - 1, 0);
         } else {
             this.index = initialIndex;
         }
         this.minCapacity = minimum;
         this.maxCapacity = maximum;
-        nextSize = max(SIZE_TABLE[index], minCapacity);
+        nextSize = min(max(SIZE_TABLE[index], minCapacity), maxCapacity);
     }
 
     public void record(int size) {
-        if (size <= SIZE_TABLE[max(0, index - INDEX_DECREMENT)]) {
-            if (decreaseNow) {
-                index = max(index - INDEX_DECREMENT, minIndex);
-                nextSize = max(SIZE_TABLE[index], minCapacity);
-                decreaseNow = false;
-            } else {
-                decreaseNow = true;
-            }
-        } else if (size >= nextSize) {
+        if (size >= nextSize) {
             index = min(index + INDEX_INCREMENT, maxIndex);
-            nextSize = min(SIZE_TABLE[index], maxCapacity);
+            nextSize = max(min(SIZE_TABLE[index], maxCapacity), minCapacity);
             decreaseNow = false;
+            return;
+        }
+
+        int smallerIndex = max(index - INDEX_DECREMENT, minIndex);
+        if (smallerIndex >= index) {
+            return;
+        }
+        int smallerSize = SIZE_TABLE[smallerIndex];
+        // Leave 25% headroom in the smaller buffer, with a narrower margin for closely spaced small sizes.
+        int headroom = (smallerSize < SMALL_SIZE_LIMIT ? SMALL_SIZE_INCREMENT : smallerSize) >>> 2;
+        int shrinkThreshold = smallerSize - headroom;
+        if (size > shrinkThreshold) {
+            decreaseNow = false;
+        } else if (decreaseNow) {
+            index = smallerIndex;
+            nextSize = min(max(smallerSize, minCapacity), maxCapacity);
+            decreaseNow = false;
+        } else {
+            decreaseNow = true;
         }
     }
 

@@ -77,8 +77,7 @@
 #define STATICALLY_CLASSNAME "io/netty/channel/uring/NativeStaticallyReferencedJniMethods"
 #define LIBRARYNAME "netty_transport_native_io_uring42"
 
-static jclass longArrayClass = NULL;
-static char* staticPackagePrefix = NULL;
+static const char* staticPackagePrefix = NULL;
 static int register_unix_called = 0;
 
 static jclass fileChannelImplClass = NULL;
@@ -92,9 +91,6 @@ static void netty_io_uring_native_JNI_OnUnLoad(JNIEnv* env, const char* packageP
     netty_unix_filedescriptor_JNI_OnUnLoad(env, packagePrefix);
     netty_unix_socket_JNI_OnUnLoad(env, packagePrefix);
     netty_unix_buffer_JNI_OnUnLoad(env, packagePrefix);
-
-    NETTY_JNI_UTIL_UNLOAD_CLASS(env, longArrayClass);
-    NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
 }
 
 void io_uring_setup_ring_pointers(struct io_uring_params *p,
@@ -139,10 +135,17 @@ static void io_uring_unmap_rings(struct io_uring_sq *sq, struct io_uring_cq *cq)
 
 static int io_uring_mmap(int fd, struct io_uring_params *p, struct io_uring_sq *sq, struct io_uring_cq *cq) {
     size_t size;
+    size_t cqe_size = sizeof(struct io_uring_cqe);
     int ret;
 
+    // When IORING_SETUP_CQE32 is used every CQE is 32 bytes and so twice as large as struct io_uring_cqe.
+    // This matches what the kernel (rings_size(...)) and liburing (io_uring_mmap(...)) do.
+    if ((p->flags & IORING_SETUP_CQE32) != 0) {
+        cqe_size += sizeof(struct io_uring_cqe);
+    }
+
     sq->ring_sz = p->sq_off.array + p->sq_entries * sizeof(unsigned);
-    cq->ring_sz = p->cq_off.cqes + p->cq_entries * sizeof(struct io_uring_cqe);
+    cq->ring_sz = p->cq_off.cqes + p->cq_entries * cqe_size;
 
     if ((p->features & IORING_FEAT_SINGLE_MMAP) != 0) {
         if (cq->ring_sz > sq->ring_sz) {
@@ -191,6 +194,58 @@ static jint netty_io_uring_enter(JNIEnv *env, jclass class1, jint ring_fd, jint 
             return result;
         }
     } while ((err = errno) == EINTR);
+    return -err;
+}
+
+// Same layout as struct __kernel_timespec and struct io_uring_getevents_arg in linux/io_uring.h. We define our own
+// copies so we don't depend on the io_uring.h version we compile against. Both use fixed size fields, so the layout
+// is the same on all architectures.
+struct netty_io_uring_kernel_timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+};
+
+struct netty_io_uring_getevents_arg {
+    uint64_t sigmask;
+    uint32_t sigmask_sz;
+    uint32_t min_wait_usec;
+    uint64_t ts;
+};
+
+static jint netty_io_uring_enter_with_timeout(JNIEnv *env, jclass class1, jint ring_fd, jint to_submit,
+                                              jint min_complete, jint flags, jlong timeout_nanos) {
+    struct netty_io_uring_kernel_timespec ts;
+    struct netty_io_uring_getevents_arg arg;
+    int result;
+    int err;
+
+    if (timeout_nanos < 0) {
+        timeout_nanos = 0;
+    }
+    ts.tv_sec = timeout_nanos / 1000000000LL;
+    // The kernel adds the relative timeout to the current time without checking for overflow. A huge timeout (it is
+    // saturated to KTIME_MAX) would overflow and so expire immediately, which would make the event loop spin. Cap the
+    // seconds to about 68 years, which can't overflow.
+    if (ts.tv_sec > INT32_MAX) {
+        ts.tv_sec = INT32_MAX;
+    }
+    ts.tv_nsec = timeout_nanos % 1000000000LL;
+
+    memset(&arg, 0, sizeof(arg));
+    arg.ts = (uint64_t) (uintptr_t) &ts;
+
+    // The kernel copies the timespec when we enter, so it can live on the stack.
+    result = sys_io_uring_enter2(ring_fd, to_submit, min_complete, flags, &arg, sizeof(arg));
+    if (result >= 0) {
+        return result;
+    }
+    err = errno;
+    // ETIME: the timeout expired before anything was submitted or completed.
+    // EINTR: we were interrupted before anything was submitted. We don't retry, as that would restart the relative
+    //        timeout and so could delay scheduled tasks. The caller treats this like a spurious wakeup.
+    if (err == ETIME || err == EINTR) {
+        return 0;
+    }
     return -err;
 }
 
@@ -448,11 +503,15 @@ static jint netty_io_uring_register_iowq_max_workers(JNIEnv *env, jclass clazz, 
      int values[2];
      values[0] = maxBoundedValue;
      values[1] = maxUnboundedValue;
-     return sys_io_uring_register(ringFd, IORING_REGISTER_IOWQ_MAX_WORKERS, values, 2);
+     int res = sys_io_uring_register(ringFd, IORING_REGISTER_IOWQ_MAX_WORKERS, values, 2);
+     // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+     return res < 0 ? -errno : res;
 }
 
 static jint netty_io_uring_register_enable_rings(JNIEnv *env, jclass clazz, jint ringFd) {
-     return sys_io_uring_register(ringFd, IORING_REGISTER_ENABLE_RINGS, NULL, 0);
+     int res = sys_io_uring_register(ringFd, IORING_REGISTER_ENABLE_RINGS, NULL, 0);
+     // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+     return res < 0 ? -errno : res;
 }
 
 static jint netty_io_uring_register_ring_fds(JNIEnv *env, jclass clazz, jint ringFd) {
@@ -464,7 +523,9 @@ static jint netty_io_uring_register_ring_fds(JNIEnv *env, jclass clazz, jint rin
     if (ret == 1) {
         return up.offset;
     }
-    return -1;
+    // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+    // On success the number of registered ring fds is returned, which must be 1 as we only registered one.
+    return ret < 0 ? -errno : -EINVAL;
 }
 
 static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
@@ -488,8 +549,11 @@ static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
 
     int registerRes = sys_io_uring_register(ringFd, IORING_REGISTER_PBUF_RING, &reg, 1);
     if (registerRes < 0) {
+        // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+        // Capture errno before calling munmap(...) as it might change it.
+        int err = errno;
         munmap(br, ring_size);
-        return registerRes;
+        return -err;
     }
     br->tail = 0;
     return (jlong) br;
@@ -505,7 +569,8 @@ static jint netty_io_uring_unregister_buf_ring(JNIEnv* env, jclass clazz,
     struct io_uring_buf_reg reg = { .bgid = (__u16) bgid };
     int registerRes = sys_io_uring_register(ringFd, IORING_UNREGISTER_PBUF_RING, &reg, 1);
     if (registerRes < 0) {
-        return registerRes;
+        // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+        return -errno;
     }
     size_t ring_size = nentries * sizeof(struct io_uring_buf);
 
@@ -742,6 +807,10 @@ static jint netty_io_uring_ecanceled(JNIEnv* env, jclass clazz) {
     return ECANCELED;
 }
 
+static jint netty_io_uring_econnaborted(JNIEnv* env, jclass clazz) {
+    return ECONNABORTED;
+}
+
 static jint netty_io_uring_enobufs(JNIEnv* env, jclass clazz) {
     return ENOBUFS;
 }
@@ -876,6 +945,7 @@ static const JNINativeMethod statically_referenced_fixed_method_table[] = {
   { "msghdrOffsetofMsgFlags", "()I", (void *) netty_io_uring_msghdrOffsetofMsgFlags },
   { "etime", "()I", (void *) netty_io_uring_etime },
   { "ecanceled", "()I", (void *) netty_io_uring_ecanceled },
+  { "econnaborted", "()I", (void *) netty_io_uring_econnaborted },
   { "enobufs", "()I", (void*) netty_io_uring_enobufs},
   { "pollin", "()I", (void *) netty_io_uring_pollin },
   { "pollout", "()I", (void *) netty_io_uring_pollout },
@@ -918,6 +988,7 @@ static const JNINativeMethod method_table[] = {
     {"ioUringExit", "(JIJIJIII)V", (void *) netty_io_uring_ring_buffer_exit},
     {"createFile", "(Ljava/lang/String;)I", (void *) netty_create_file},
     {"ioUringEnter", "(IIII)I", (void *) netty_io_uring_enter},
+    {"ioUringEnterWithTimeout", "(IIIIJ)I", (void *) netty_io_uring_enter_with_timeout},
     {"blockingEventFd", "()I", (void *) netty_epoll_native_blocking_event_fd},
     {"eventFdWrite", "(IJ)V", (void *) netty_io_uring_eventFdWrite },
     {"close", "(I)I", (void *) netty_io_uring_close },
@@ -964,12 +1035,6 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
     }
     linuxsocketOnLoadCalled = 1;
 
-    NETTY_JNI_UTIL_LOAD_CLASS(env, longArrayClass, "[J", done);
-
-    if (packagePrefix != NULL) {
-        staticPackagePrefix = strdup(packagePrefix);
-    }
-
     NETTY_JNI_UTIL_PREPEND(packagePrefix, "io/netty/channel/DefaultFileRegion", nettyClassName, done);
     NETTY_JNI_UTIL_FIND_CLASS(env, fileRegionCls, nettyClassName, done);
     netty_jni_util_free_dynamic_name(&nettyClassName);
@@ -986,6 +1051,8 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
          NETTY_JNI_UTIL_GET_FIELD(env, fileDescriptorCls, fdFieldId, "descriptor", "I", done);
     }
     ret = NETTY_JNI_UTIL_JNI_VERSION;
+    // We take ownership of packagePrefix, it will be freed in netty_iouring_native_JNI_OnUnload.
+    staticPackagePrefix = packagePrefix;
 done:
     if (ret == JNI_ERR) {
         if (staticallyRegistered == 1) {
@@ -998,7 +1065,10 @@ done:
             netty_io_uring_linuxsocket_JNI_OnUnLoad(env, packagePrefix);
         }
         NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
+        // We own packagePrefix but will never be unloaded, so free it now.
+        free((void *) packagePrefix);
     }
+    free(nettyClassName);
     return ret;
 }
 
@@ -1007,6 +1077,7 @@ static void netty_iouring_native_JNI_OnUnload(JNIEnv* env) {
     netty_jni_util_unregister_natives(env, staticPackagePrefix, STATICALLY_CLASSNAME);
     netty_io_uring_linuxsocket_JNI_OnUnLoad(env, staticPackagePrefix);
     netty_io_uring_native_JNI_OnUnLoad(env, staticPackagePrefix);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
 
     if (register_unix_called == 1) {
         register_unix_called = 0;
