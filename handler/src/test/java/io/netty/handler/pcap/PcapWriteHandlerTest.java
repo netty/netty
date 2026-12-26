@@ -21,6 +21,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufOutputStream;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
@@ -932,6 +933,9 @@ public class PcapWriteHandlerTest {
                                 .build(outputStream),
                 new DiscardingReadsHandler() //Discard reads
         );
+        // The handler allocates 4 buffers for each of the about 130000 messages per direction. Don't track them for
+        // leaks, as that makes this test very slow with paranoid leak detection. The other tests cover the leaks.
+        embeddedChannel.config().setAllocator(new UnpooledByteBufAllocator(false, true));
 
         int chunkSize = 0xFFFF - 40; // 40 bytes for header data
         String payloadString = new String(new char[chunkSize]).replace('\0', 'X');
