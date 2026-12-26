@@ -109,6 +109,69 @@ public class SmtpRequestEncoderTest {
     }
 
     @Test
+    public void testEncodeDataAndContentWithEscapedDotLine() {
+        EmbeddedChannel channel = new EmbeddedChannel(new SmtpRequestEncoder());
+        assertTrue(channel.writeOutbound(SmtpRequests.data()));
+        assertTrue(channel.writeOutbound(
+                new DefaultLastSmtpContent(Unpooled.copiedBuffer("Test\r\n..\r\nTest\r\n", CharsetUtil.US_ASCII))));
+        assertTrue(channel.finish());
+
+        assertEquals("DATA\r\nTest\r\n..\r\nTest\r\n.\r\n", getWrittenString(channel));
+    }
+
+    @Test
+    public void testThrowsIfContentHoldsDotLine() {
+        testContentIsRejected(new String[] { "Subject: Test\r\n\r\n.\r\nMAIL FROM:<spoofed@netty.io>\r\n" });
+    }
+
+    @Test
+    public void testThrowsIfContentStartsWithDotLine() {
+        testContentIsRejected(new String[] { ".\r\nMAIL FROM:<spoofed@netty.io>\r\n" });
+    }
+
+    @Test
+    public void testThrowsIfDotLineSpansTwoContents() {
+        testContentIsRejected(new String[] { "Test\r\n.", "\r\nMAIL FROM:<spoofed@netty.io>\r\n" });
+    }
+
+    @Test
+    public void testThrowsIfContentHoldsBareLf() {
+        testContentIsRejected(new String[] { "Test\n.\n MAIL FROM:<spoofed@netty.io>\n" });
+    }
+
+    @Test
+    public void testThrowsIfContentHoldsBareCr() {
+        testContentIsRejected(new String[] { "Test\r.\r MAIL FROM:<spoofed@netty.io>\r" });
+    }
+
+    @Test
+    public void testThrowsIfContentEndsWithCr() {
+        testContentIsRejected(new String[] { "Test\r\nTest\r" });
+    }
+
+    private static void testContentIsRejected(final String[] contents) {
+        final EmbeddedChannel channel = new EmbeddedChannel(new SmtpRequestEncoder());
+        try {
+            assertTrue(channel.writeOutbound(SmtpRequests.data()));
+            assertThrows(EncoderException.class, new Executable() {
+                @Override
+                public void execute() {
+                    for (int i = 0; i < contents.length; i++) {
+                        ByteBuf buffer = Unpooled.copiedBuffer(contents[i], CharsetUtil.US_ASCII);
+                        if (i == contents.length - 1) {
+                            channel.writeOutbound(new DefaultLastSmtpContent(buffer));
+                        } else {
+                            channel.writeOutbound(new DefaultSmtpContent(buffer));
+                        }
+                    }
+                }
+            });
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void testThrowsIfContentExpected() {
         final EmbeddedChannel channel = new EmbeddedChannel(new SmtpRequestEncoder());
         try {

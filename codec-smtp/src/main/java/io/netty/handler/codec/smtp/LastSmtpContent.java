@@ -23,7 +23,8 @@ import io.netty.util.internal.UnstableApi;
  * The last part of a sequence of {@link SmtpContent}s that are sent after a {@code DATA} request.
  * Be aware that a {@link SmtpContent} / {@link LastSmtpContent} sequence must always use CRLF as line delimiter
  * and the lines that start with a DOT must be escaped with an extra DOT as
- * specified by <a href="https://www.ietf.org/rfc/rfc2821.txt">RFC2821</a>.
+ * specified by <a href="https://www.ietf.org/rfc/rfc2821.txt">RFC2821</a>, as {@link SmtpRequestEncoder} rejects
+ * content that does not.
  */
 @UnstableApi
 public interface LastSmtpContent extends SmtpContent {
