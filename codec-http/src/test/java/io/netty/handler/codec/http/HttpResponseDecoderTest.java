@@ -1282,7 +1282,6 @@ public class HttpResponseDecoderTest {
     @ParameterizedTest(name = "[{index}] '{arguments}'")
     @ValueSource(strings = {
         "",
-        "5 ",
         " 5",
         "5 c",
         "5 x",
@@ -1320,6 +1319,38 @@ public class HttpResponseDecoderTest {
 
         // Nothing after the failed chunk may be surfaced as a second, smuggled response.
         assertFalse(channel.finish());
+    }
+
+    @ParameterizedTest(name = "[{index}] '{arguments}'")
+    @ValueSource(strings = {
+        "5 ",
+        "5\t",
+        "5  ",
+    })
+    public void acceptsChunkSizeWithTrailingWhitespace(String chunkSizeLine) {
+        String responseStr = "HTTP/1.1 200 OK\r\n" +
+            "Transfer-Encoding: chunked\r\n" +
+            "\r\n" +
+            chunkSizeLine + "\r\n" +
+            "hello\r\n" +
+            "0\r\n" +
+            "\r\n";
+
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpResponseDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(responseStr, CharsetUtil.US_ASCII)));
+
+        HttpResponse response = channel.readInbound();
+        assertTrue(response.decoderResult().isSuccess());
+
+        HttpContent content = channel.readInbound();
+        assertTrue(content.decoderResult().isSuccess());
+        assertThat(content.content().toString(CharsetUtil.US_ASCII)).isEqualTo("hello");
+        content.release();
+
+        HttpContent last = channel.readInbound();
+        assertTrue(last.decoderResult().isSuccess());
+        assertInstanceOf(LastHttpContent.class, last);
+        last.release();
     }
 
     @Test
