@@ -442,8 +442,10 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                 // If an exception happened during delivery, the listener may have returned part
                 // of the bytes before the error occurred. If that's the case, subtract that from
                 // the total processed bytes so that we don't return too many bytes.
+                // The listener may also have returned bytes of earlier frames, so this can be more than the size of
+                // this frame. Never return a negative number of bytes, as that would replace the original error.
                 int delta = unconsumedBytes - unconsumedBytes(stream);
-                bytesToReturn -= delta;
+                bytesToReturn = Math.max(0, bytesToReturn - delta);
                 throw e;
             } finally {
                 // If appropriate, return the processed bytes to the flow controller.
