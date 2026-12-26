@@ -60,7 +60,7 @@ import java.util.Set;
  *        If you extend io_uring-related file operations based on Netty,
  *        it is recommended to properly configure this option.
  *        For more details, refer to the
- *        <a href="https://man7.org/linux/man-pages/man3/io_uring_register_iowq_max_workers.3.html>
+ *        <a href="https://man7.org/linux/man-pages/man3/io_uring_register_iowq_max_workers.3.html">
  *            manual.
  *        </a>
  *       </td>
@@ -69,9 +69,16 @@ import java.util.Set;
  *       <td>{@link IoUringIoHandlerConfig#setMaxUnboundedWorker}</td>
  *       <td>Defines the maximum number of unbounded io_uring worker threads.
  *        <br>
- *        If you use FileRegion to perform `sendfile` operations in io_uring,
+ *        If you use {@link io.netty.channel.FileRegion} for {@code sendfile}-style transfers in io_uring,
  *        it is recommended to properly configure this option as otherwise you might
- *        end up with an <a href="https://github.com/netty/netty/issues/15125>unexpected number of kernel threads</a>.
+ *        end up with an <a href="https://github.com/netty/netty/issues/15125">unexpected number of kernel threads</a>.
+ *        <p>When the io_uring transport uses {@code splice(2)} to transfer a
+ *        {@link io.netty.channel.DefaultFileRegion} backed by a file opened with {@code O_DIRECT}, support
+ *        and the alignment requirements for the file offset and transfer length depend on the kernel and filesystem.
+ *        The operation can fail with {@code EINVAL} or the kernel may use buffered I/O instead.
+ *        Netty does not retry a failed splice with buffered I/O. Open the file without {@code O_DIRECT}
+ *        to avoid direct-I/O restrictions, or read the file explicitly and write the resulting buffers to
+ *        the channel to bypass splice.</p>
  *       </td>
  *     </tr>
  *     <tr>
