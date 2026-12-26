@@ -191,11 +191,11 @@ public class HttpResponseStatusTest {
         }
         // status scope: [Integer.MIN_VALUE, 100) and [600, Integer.MAX_VALUE]. Checking every int takes several
         // seconds, so check the values around the bounds and a sample of the rest of the range.
-        assertUnknownStatusClass(Integer.MIN_VALUE, Integer.MIN_VALUE + 100_000);
-        assertUnknownStatusClass(-100_000, 99);
-        assertUnknownStatusClass(600, 100_000);
-        assertUnknownStatusClass(Integer.MAX_VALUE - 100_000, Integer.MAX_VALUE);
-        for (long code = Integer.MIN_VALUE; code <= Integer.MAX_VALUE; code += 65_521) {
+        assertUnknownStatusClass(Integer.MIN_VALUE, Integer.MIN_VALUE + 100000);
+        assertUnknownStatusClass(-100000, 99);
+        assertUnknownStatusClass(600, 100000);
+        assertUnknownStatusClass(Integer.MAX_VALUE - 100000, Integer.MAX_VALUE);
+        for (long code = Integer.MIN_VALUE; code <= Integer.MAX_VALUE; code += 65521) {
             if (code < 100 || code >= 600) {
                 assertEquals(HttpStatusClass.UNKNOWN, HttpStatusClass.valueOf((int) code));
             }
