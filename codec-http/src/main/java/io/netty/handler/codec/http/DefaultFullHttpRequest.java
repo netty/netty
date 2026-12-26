@@ -84,7 +84,7 @@ public class DefaultFullHttpRequest extends DefaultHttpRequest implements FullHt
      */
     public DefaultFullHttpRequest(HttpVersion httpVersion, HttpMethod method, String uri,
             ByteBuf content, HttpHeadersFactory headersFactory, HttpHeadersFactory trailersFactory) {
-        this(httpVersion, method, uri, content, headersFactory.newHeaders(), trailersFactory.newHeaders());
+        this(httpVersion, method, uri, content, headersFactory.newHeaders(), trailersFactory.newEmptyHeaders());
     }
 
     /**

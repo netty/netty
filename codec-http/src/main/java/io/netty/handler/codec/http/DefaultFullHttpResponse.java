@@ -117,7 +117,7 @@ public class DefaultFullHttpResponse extends DefaultHttpResponse implements Full
      */
     public DefaultFullHttpResponse(HttpVersion version, HttpResponseStatus status, ByteBuf content,
                                    HttpHeadersFactory headersFactory, HttpHeadersFactory trailersFactory) {
-        this(version, status, content, headersFactory.newHeaders(), trailersFactory.newHeaders());
+        this(version, status, content, headersFactory.newHeaders(), trailersFactory.newEmptyHeaders());
     }
 
     /**

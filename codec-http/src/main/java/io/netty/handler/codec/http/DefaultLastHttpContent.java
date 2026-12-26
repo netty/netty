@@ -69,7 +69,7 @@ public class DefaultLastHttpContent extends DefaultHttpContent implements LastHt
      */
     public DefaultLastHttpContent(ByteBuf content, HttpHeadersFactory trailersFactory) {
         super(content);
-        trailingHeaders = trailersFactory.newHeaders();
+        trailingHeaders = trailersFactory.newEmptyHeaders();
     }
 
     /**
