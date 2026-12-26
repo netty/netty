@@ -40,6 +40,7 @@ jobs:
   # a module results in a full build.
   detect-affected:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       modules: ${{ steps.detect.outputs.modules }}
       build-changed: ${{ steps.build-changed.outputs.build-changed }}
@@ -91,6 +92,7 @@ jobs:
 
   verify-pr:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
       # Pinned to v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -153,6 +155,7 @@ jobs:
     runs-on: ubuntu-22.04
     needs: detect-affected
     if: ${{ needs.detect-affected.outputs.build-changed == 'true' }}
+    timeout-minutes: 30
     env:
       # When bumping, take the checksum from the .sha512 file next to the zip on Maven Central.
       MAVEN4_VERSION: 4.0.0-rc-7
@@ -203,6 +206,7 @@ jobs:
 
   build-pr-windows:
     runs-on: windows-2022
+    timeout-minutes: 90
     name: windows-x86_64-java25-boringssl
     needs: [verify-pr, detect-affected]
     env:
@@ -298,6 +302,7 @@ jobs:
     name: linux-aarch64-verify-native
     # The host should always be Linux. Use an arm64 host so the aarch64 container runs without emulation.
     runs-on: ubuntu-22.04-arm
+    timeout-minutes: 60
     permissions:
       contents: read  # for actions/checkout to fetch code
       packages: write  # for uraimo/run-on-arch-action to cache docker images
@@ -357,6 +362,7 @@ jobs:
 
   build-pr:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -518,6 +524,7 @@ jobs:
             os: macos-26
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     name:  ${{ matrix.setup }}  build
     needs: verify-pr
 

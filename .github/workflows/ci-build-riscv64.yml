@@ -36,6 +36,7 @@ jobs:
   build-riscv64:
     # The host should always be Linux
     runs-on: ubuntu-latest
+    timeout-minutes: 240
 
     name: linux-riscv64-verify-native
     permissions:
