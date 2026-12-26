@@ -37,9 +37,10 @@ final class DelayingExecutor implements Executor {
 
     @Override
     public void execute(Runnable command) {
-        // Let's add some jitter in terms of when the task is actual run
+        // Let's add some jitter in terms of when the task is actual run. Keep it small, as the SSLEngineTest
+        // matrix runs thousands of handshakes with delegated tasks and each of them waits for this delay.
         service.schedule(command,
-                PlatformDependent.threadLocalRandom().nextInt(100), TimeUnit.MILLISECONDS);
+                PlatformDependent.threadLocalRandom().nextInt(10), TimeUnit.MILLISECONDS);
     }
 
     boolean shutdownAndAwaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
