@@ -1183,6 +1183,15 @@ public class DnsNameResolver extends InetNameResolver {
         }
     }
 
+    /**
+     * Returns {@code true} if the search domains are used to resolve the hostname. A cached failure for the hostname
+     * says nothing about the search domains, so the resolution must not be failed because of it in this case. The
+     * {@link DnsAddressResolveContext} consults the cache again for the hostname and each search domain.
+     */
+    boolean usesSearchDomains(String hostname) {
+        return searchDomains.length != 0 && ndots != 0 && !StringUtil.endsWith(hostname, '.');
+    }
+
     private boolean doResolveCached(String hostname,
                                     DnsRecord[] additionals,
                                     Promise<InetAddress> promise,
@@ -1206,6 +1215,8 @@ public class DnsNameResolver extends InetNameResolver {
                     }
                 }
             }
+            return false;
+        } else if (usesSearchDomains(hostname)) {
             return false;
         } else {
             tryFailure(promise, cause);
@@ -1295,7 +1306,7 @@ public class DnsNameResolver extends InetNameResolver {
         }
 
         if (!doResolveAllCached(hostname, additionals, promise, resolveCache, this.searchDomains(),
-                ndots(), resolvedInternetProtocolFamilies)) {
+                ndots(), resolvedInternetProtocolFamilies, usesSearchDomains(hostname))) {
             ChannelFuture f = resolveChannelProvider.nextResolveChannel(promise);
             if (f.isDone()) {
                 doResolveAllNow(f, hostname, additionals, promise, resolveCache);
@@ -1329,6 +1340,18 @@ public class DnsNameResolver extends InetNameResolver {
                                       String[] searchDomains,
                                       int ndots,
                                       SocketProtocolFamily[] resolvedInternetProtocolFamilies) {
+        return doResolveAllCached(hostname, additionals, promise, resolveCache, searchDomains, ndots,
+                resolvedInternetProtocolFamilies, false);
+    }
+
+    static boolean doResolveAllCached(String hostname,
+                                      DnsRecord[] additionals,
+                                      Promise<List<InetAddress>> promise,
+                                      DnsCache resolveCache,
+                                      String[] searchDomains,
+                                      int ndots,
+                                      SocketProtocolFamily[] resolvedInternetProtocolFamilies,
+                                      boolean ignoreCachedFailure) {
         List<? extends DnsCacheEntry> cachedEntries = resolveCache.get(hostname, additionals);
         boolean resolvedWithSearchDomains = searchDomains != null && ndots > 0 && !StringUtil.endsWith(hostname, '.');
         if (!hasEntries(cachedEntries) && resolvedWithSearchDomains) {
@@ -1368,6 +1391,8 @@ public class DnsNameResolver extends InetNameResolver {
                 trySuccess(promise, result);
                 return true;
             }
+            return false;
+        } else if (ignoreCachedFailure) {
             return false;
         } else {
             tryFailure(promise, cause);
