@@ -136,19 +136,23 @@ public final class UnixResolverDnsServerAddressStreamProvider implements DnsServ
 
     @Override
     public DnsServerAddressStream nameServerAddressStream(String hostname) {
-        for (;;) {
-            int i = hostname.indexOf('.', 1);
-            if (i < 0 || i == hostname.length() - 1) {
-                return defaultNameServerAddresses.stream();
+        // Only names with a dot are matched. DnsResolveContext queries the search-domain expansions of a name on the
+        // stream returned for the name itself, so a bare name must stay on the default name servers.
+        int i = hostname.indexOf('.', 1);
+        if (i >= 0 && i != hostname.length() - 1) {
+            for (;;) {
+                DnsServerAddresses addresses = domainToNameServerStreamMap.get(hostname);
+                if (addresses != null) {
+                    return addresses.stream();
+                }
+                if (i < 0 || i == hostname.length() - 1) {
+                    break;
+                }
+                hostname = hostname.substring(i + 1);
+                i = hostname.indexOf('.', 1);
             }
-
-            DnsServerAddresses addresses = domainToNameServerStreamMap.get(hostname);
-            if (addresses != null) {
-                return addresses.stream();
-            }
-
-            hostname = hostname.substring(i + 1);
         }
+        return defaultNameServerAddresses.stream();
     }
 
     private boolean mayOverrideNameServers() {
