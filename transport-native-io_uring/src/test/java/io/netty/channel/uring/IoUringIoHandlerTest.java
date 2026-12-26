@@ -214,8 +214,12 @@ public class IoUringIoHandlerTest {
             // ManualIoEventLoop calls prepareToDestroy() several times in a row before destroy(). With the eventfd
             // read we used before, the kernel could still write to its buffer after destroy() returned. The eventfd
             // poll must not hold back the drains, or the second call would block forever.
+            // The poll must not be submitted while a drain is pending: since Linux 6.16 it would then hold back every
+            // request that is submitted later, including its own cancel.
             handler.prepareToDestroy();
+            assertFalse(handler.isEventFdPollArmed() && handler.pendingDrains() > 0);
             handler.prepareToDestroy();
+            assertFalse(handler.isEventFdPollArmed() && handler.pendingDrains() > 0);
             handler.destroy();
             assertThat(handler.pendingDrains()).isZero();
         }

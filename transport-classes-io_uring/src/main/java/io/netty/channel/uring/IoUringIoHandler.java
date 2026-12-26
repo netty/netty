@@ -185,7 +185,7 @@ public final class IoUringIoHandler implements IoHandler {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
         if (!completionQueue.hasCompletions() && context.canBlockUntilNextDeadline()) {
-            if (!msgRingWakeup && !eventfdPollArmed) {
+            if (!msgRingWakeup && !eventfdPollArmed && canSubmitEventFdPoll()) {
                 submitEventFdPoll();
             }
             long timeoutNanos = context.deadlineNanos() == -1 ? -1 : context.delayNanos(System.nanoTime());
@@ -431,9 +431,20 @@ public final class IoUringIoHandler implements IoHandler {
         // so -EAGAIN just means that there was nothing to read.
         Native.eventFdRead(eventfd.intValue());
         wakeupPending.set(false);
-        if (!eventfdPollArmed) {
+        if (!eventfdPollArmed && canSubmitEventFdPoll()) {
             submitEventFdPoll();
         }
+    }
+
+    // A request that is submitted while a drain is pending is held back until everything before the drain completed.
+    // Since Linux 6.16 the kernel then also holds back every request that is submitted after it until no other request
+    // is in flight anymore. As the eventfd poll never completes on its own, this would hold back every later request
+    // for good, including the cancel for the poll itself and so the drains of prepareToDestroy() and destroy().
+    // So only submit the poll once all our drains completed. As prepareToDestroy() closed all registrations before it
+    // submitted the drain, nothing else is in flight by then. run() submits the poll before it blocks, and a wakeup
+    // that happens in the meantime is not lost, as the poll completes right away if the eventfd is readable.
+    private boolean canSubmitEventFdPoll() {
+        return pendingDrains == 0;
     }
 
     private void submitEventFdPoll() {
@@ -472,7 +483,7 @@ public final class IoUringIoHandler implements IoHandler {
         }
 
         // The eventfd poll never completes on its own, so it would hold back the drain below and so all requests that
-        // are submitted after it. Cancel it, its completion then submits a new poll behind the drain.
+        // are submitted after it. Cancel it, run() submits a new one once the drain completed.
         cancelEventFdPoll(submissionQueue);
 
         // Make sure that submitAndGet() below returns even if nothing else completes. This must be submitted
@@ -538,9 +549,8 @@ public final class IoUringIoHandler implements IoHandler {
 
     private void cancelEventFdPoll(SubmissionQueue submissionQueue) {
         if (eventfdPollArmed) {
-            // We don't care about the result of the cancel itself. If the poll is still held back by an earlier drain
-            // the kernel can't find it, and the drain we submit next has to wait for it, up to the time destroy() waits
-            // for the drains.
+            // We don't care about the result of the cancel itself. We only submit the poll if no drain is pending, see
+            // canSubmitEventFdPoll(), so the poll is not held back and the kernel can find it.
             submissionQueue.addCancel(WAKEUP_TOKEN, NOP_TOKEN);
         }
     }
