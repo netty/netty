@@ -17,27 +17,78 @@ package io.netty.handler.codec.http;
 
 import org.junit.jupiter.api.Test;
 
+import java.net.URL;
+import java.net.URLClassLoader;
+
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 
 /**
- * A test to validate that either order of initialization of the {@link EmptyHttpHeaders#INSTANCE} and
- * {@link HttpHeaders#EMPTY_HEADERS} field results in both fields being non-null.
+ * A test to validate that any order of initialization of {@link EmptyHttpHeaders}, {@link HttpHeaders} and
+ * {@link HttpUtil} results in {@link EmptyHttpHeaders#INSTANCE} and {@link HttpHeaders#EMPTY_HEADERS} being non-null.
  *
- * Since this is testing static initialization, the tests might not actually test anything, except
- * when run in isolation.
+ * Since this is testing static initialization, and {@link HttpHeadersInitializer} has already initialized the header
+ * classes, each test method loads its own copy of the classes in a new class loader.
  */
 public class EmptyHttpHeadersInitializationTest {
 
     @Test
-    public void testEmptyHttpHeadersFirst() {
-        assertNotNull(EmptyHttpHeaders.INSTANCE);
-        assertNotNull(HttpHeaders.EMPTY_HEADERS);
+    public void testEmptyHttpHeadersFirst() throws Exception {
+        try (CodecHttpClassLoader loader = new CodecHttpClassLoader()) {
+            assertNotNull(loader.staticField(EmptyHttpHeaders.class, "INSTANCE"));
+            assertNotNull(loader.staticField(HttpHeaders.class, "EMPTY_HEADERS"));
+        }
     }
 
     @Test
-    public void testHttpHeadersFirst() {
-        assertNotNull(HttpHeaders.EMPTY_HEADERS);
-        assertNotNull(EmptyHttpHeaders.INSTANCE);
+    public void testHttpHeadersFirst() throws Exception {
+        try (CodecHttpClassLoader loader = new CodecHttpClassLoader()) {
+            assertNotNull(loader.staticField(HttpHeaders.class, "EMPTY_HEADERS"));
+            assertNotNull(loader.staticField(EmptyHttpHeaders.class, "INSTANCE"));
+        }
     }
 
+    @Test
+    public void testHttpUtilFirst() throws Exception {
+        try (CodecHttpClassLoader loader = new CodecHttpClassLoader()) {
+            Class.forName(HttpUtil.class.getName(), true, loader);
+            assertNotNull(loader.staticField(EmptyHttpHeaders.class, "INSTANCE"));
+            assertNotNull(loader.staticField(HttpHeaders.class, "EMPTY_HEADERS"));
+        }
+    }
+
+    /**
+     * Defines the classes of this package itself instead of delegating to its parent.
+     */
+    private static final class CodecHttpClassLoader extends URLClassLoader {
+        private static final String PACKAGE_PREFIX = HttpHeaders.class.getPackage().getName() + '.';
+
+        CodecHttpClassLoader() {
+            super(new URL[] { HttpHeaders.class.getProtectionDomain().getCodeSource().getLocation() },
+                    HttpHeaders.class.getClassLoader());
+        }
+
+        Object staticField(Class<?> type, String name) throws Exception {
+            Class<?> copy = loadClass(type.getName());
+            assertNotSame(type, copy);
+            return copy.getField(name).get(null);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (!name.startsWith(PACKAGE_PREFIX)) {
+                return super.loadClass(name, resolve);
+            }
+            synchronized (getClassLoadingLock(name)) {
+                Class<?> type = findLoadedClass(name);
+                if (type == null) {
+                    type = findClass(name);
+                }
+                if (resolve) {
+                    resolveClass(type);
+                }
+                return type;
+            }
+        }
+    }
 }
