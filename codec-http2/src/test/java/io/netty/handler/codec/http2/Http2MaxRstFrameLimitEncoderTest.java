@@ -120,6 +120,7 @@ public class Http2MaxRstFrameLimitEncoderTest {
         Http2Connection connection = new DefaultHttp2Connection(false);
         connection.remote().flowController(new DefaultHttp2RemoteFlowController(connection));
         connection.local().flowController(new DefaultHttp2LocalFlowController(connection).frameWriter(writer));
+        connection.local().createStream(1, false).close();
 
         DefaultHttp2ConnectionEncoder defaultEncoder =
                 new DefaultHttp2ConnectionEncoder(connection, writer);
@@ -182,6 +183,7 @@ public class Http2MaxRstFrameLimitEncoderTest {
         assertTrue(encoder.writeRstStream(ctx, 1, error.code(), newPromise()).isSuccess());
         verifyFlushAndClose(0, false);
         assertTrue(encoder.writeRstStream(ctx, 1, error.code(), newPromise()).isSuccess());
+        verify(writer, times(3)).writeRstStream(eq(ctx), eq(1), eq(error.code()), any(ChannelPromise.class));
         if (error == CANCEL || error == NO_ERROR) {
             // CANCEL and NO_ERROR are ignored as these will not be caused by a stream error.
             verifyFlushAndClose(0, false);
@@ -198,6 +200,7 @@ public class Http2MaxRstFrameLimitEncoderTest {
         verifyFlushAndClose(0, false);
         ticker.advance(1, TimeUnit.SECONDS);
         assertTrue(encoder.writeRstStream(ctx, 1, error.code(), newPromise()).isSuccess());
+        verify(writer, times(3)).writeRstStream(eq(ctx), eq(1), eq(error.code()), any(ChannelPromise.class));
         verifyFlushAndClose(0, false);
     }
 
