@@ -398,4 +398,18 @@ public class WebSocketServerExtensionHandlerTest {
 
         assertFalse(ch.finishAndReleaseAll());
     }
+
+    @Test
+    public void testRequestReleasedWhenExtensionHeaderIsMalformed() {
+        EmbeddedChannel ch = new EmbeddedChannel(new WebSocketServerExtensionHandler(mainHandshakerMock));
+
+        FullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/chat",
+                Unpooled.copiedBuffer(new byte[16]));
+        addUpgradeHeaders(req, ";");
+
+        assertThrows(RuntimeException.class, () -> ch.writeInbound(req));
+        assertEquals(0, req.refCnt());
+
+        assertFalse(ch.finishAndReleaseAll());
+    }
 }

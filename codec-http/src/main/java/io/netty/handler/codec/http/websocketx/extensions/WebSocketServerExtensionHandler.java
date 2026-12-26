@@ -141,15 +141,16 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
             throw new HttpPipelineDepthExceededException(maxPipelineDepth);
         }
 
-        List<WebSocketServerExtension> validExtensionsList;
+        boolean release = true;
         try {
-            validExtensionsList = negotiateExtensions(request);
-        } catch (Throwable cause) {
-            // The request was not passed on, so nobody else will release it.
-            ReferenceCountUtil.release(request);
-            throw cause;
+            validExtensions.offer(negotiateExtensions(request));
+            release = false;
+        } finally {
+            if (release) {
+                // The request was not passed on, so nobody else will release it.
+                ReferenceCountUtil.release(request);
+            }
         }
-        validExtensions.offer(validExtensionsList);
 
         super.channelRead(ctx, request);
     }
