@@ -109,6 +109,10 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
     private short numOutstandingReads;
 
     private boolean readPending;
+    // Set if read() was called while handling a completion that was not the last one of the outstanding reads (which
+    // is possible if reads are batched, like for datagrams). In this case readPending is still set for the reads that
+    // are in flight, so the request would be lost once the last completion resets readPending.
+    private boolean readRequestedDuringRead;
     private boolean inReadComplete;
     private boolean socketHasMoreData;
 
@@ -199,6 +203,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
     private void clearRead() {
         assert executor().inEventLoop();
         readPending = false;
+        readRequestedDuringRead = false;
         IoRegistration registration = this.registration;
         if (registration == null || !registration.isValid()) {
             return;
@@ -418,6 +423,15 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         }
         if (readPending) {
             // We already have a read pending.
+            if (inReadComplete && numOutstandingReads > 0) {
+                // We are handling one of multiple outstanding completions (the last one has numOutstandingReads == 0
+                // and multi-shot uses -1), so the read is still pending for the remaining ones. Remember that the
+                // user wants to read again, as the user may have requested this read in a channelRead(...) call and
+                // we reset readPending once the last completion is handled.
+                // This must not be done while the last completion is handled: the flag was consumed already and it
+                // would stay set, which triggers a read the user did not request once the next batch is done.
+                readRequestedDuringRead = true;
+            }
             return;
         }
         readPending = true;
@@ -913,8 +927,11 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             // not.
             readPending = false;
         } else if (--numOutstandingReads == 0) {
-            // We received all outstanding completions.
-            readPending = false;
+            // We received all outstanding completions. Only keep readPending if the user did request another read
+            // while an earlier completion was handled, as we can't tell this apart from the read which triggered
+            // the completions otherwise.
+            readPending = readRequestedDuringRead;
+            readRequestedDuringRead = false;
             ioState &= ~READ_SCHEDULED;
         }
         inReadComplete = true;
