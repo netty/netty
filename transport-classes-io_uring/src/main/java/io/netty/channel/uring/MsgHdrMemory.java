@@ -27,8 +27,11 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 final class MsgHdrMemory {
+    // Big enough for the UDP_SEGMENT control message we send (uint16_t), and the UDP_GRO control message we receive
+    // (int).
+    private static final int CMSG_BUFFER_SIZE = Math.max(Native.CMSG_SPACE, Native.CMSG_SPACE_FOR_FD);
     public static final int MSG_HDR_SIZE =
-            Native.SIZEOF_MSGHDR + Native.SIZEOF_SOCKADDR_STORAGE + Native.SIZEOF_IOVEC + Native.CMSG_SPACE;
+            Native.SIZEOF_MSGHDR + Native.SIZEOF_SOCKADDR_STORAGE + Native.SIZEOF_IOVEC + CMSG_BUFFER_SIZE;
     private static final byte[] EMPTY_SOCKADDR_STORAGE = new byte[Native.SIZEOF_SOCKADDR_STORAGE];
     // It is not possible to have a zero length buffer in sendFd,
     // so we use a 1 byte buffer here.
@@ -70,7 +73,7 @@ final class MsgHdrMemory {
         ).order(ByteOrder.nativeOrder());
         offset += Native.SIZEOF_IOVEC;
         this.cmsgDataMemory = PlatformDependent.offsetSlice(
-                msgHdrMemoryArray, offset, Native.CMSG_SPACE
+                msgHdrMemoryArray, offset, CMSG_BUFFER_SIZE
         ).order(ByteOrder.nativeOrder());
 
         msgHdrMemoryAddress = Buffer.memoryAddress(msgHdrMemory);
@@ -108,6 +111,65 @@ final class MsgHdrMemory {
         Iov.set(iovMemory, bufferAddress, length);
         MsgHdr.set(msgHdrMemory, socketAddrMemory, addressLength, iovMemory, 1, cmsgDataMemory,
                 cmsgDataOffset, segmentSize);
+    }
+
+    /**
+     * Prepares this {@code msghdr} to receive a datagram into the given buffer. We always give the kernel a buffer
+     * for control messages, so we see the segment size of {@code UDP_GRO} even if it was enabled while this receive
+     * was in flight. The kernel only adds control messages for the features that are enabled, so this costs nothing
+     * otherwise.
+     */
+    void setForReceive(LinuxSocket socket, long bufferAddress, int length) {
+        set(socket, null, bufferAddress, length, (short) 0);
+        MsgHdr.setControlForReceive(msgHdrMemory, Buffer.memoryAddress(cmsgDataMemory), CMSG_BUFFER_SIZE);
+    }
+
+    /**
+     * Returns the segment size of the {@code UDP_GRO} control message that the kernel returned with the datagram, or
+     * {@code 0} if the kernel did not coalesce multiple datagrams. Only valid after a receive that was prepared with
+     * {@link #setForReceive(LinuxSocket, long, int)}.
+     */
+    int udpGroSegmentSize() {
+        return CmsgHdr.readUdpGroSegmentSize(cmsgDataMemory, cmsgDataOffset, MsgHdr.controlLength(msgHdrMemory));
+    }
+
+    /**
+     * Prepares this {@code msghdr} for a multishot receive with a buffer ring. The kernel only uses it to know how
+     * large the name and control areas in each selected buffer are, see {@link RecvmsgOut}, and copies it when we
+     * submit the request.
+     */
+    void setForMultishotReceive(LinuxSocket socket) {
+        MsgHdr.set(msgHdrMemory, socketAddrMemory, multishotNameAreaLength(socket), 0, 0, null, 0, (short) 0);
+        MsgHdr.setControlForReceive(msgHdrMemory, Buffer.memoryAddress(cmsgDataMemory), CMSG_BUFFER_SIZE);
+    }
+
+    /**
+     * The length of the name area in each buffer that the kernel selects for a multishot receive.
+     */
+    static int multishotNameAreaLength(LinuxSocket socket) {
+        return socket.isIpv6() ? Native.SIZEOF_SOCKADDR_IN6 : Native.SIZEOF_SOCKADDR_IN;
+    }
+
+    /**
+     * The length of the control area in each buffer that the kernel selects for a multishot receive.
+     */
+    static int multishotControlAreaLength() {
+        return CMSG_BUFFER_SIZE;
+    }
+
+    /**
+     * {@code CMSG_DATA(cmsg) - cmsg}, the offset of the data in a control message.
+     */
+    int cmsgDataOffset() {
+        return cmsgDataOffset;
+    }
+
+    /**
+     * Returns {@code true} if the datagram did not fit into the buffer and so was truncated. Only valid after a
+     * receive that was prepared with {@link #setForReceive(LinuxSocket, long, int)}.
+     */
+    boolean isTruncated() {
+        return (MsgHdr.flags(msgHdrMemory) & Native.MSG_TRUNC) != 0;
     }
 
     int iovLength() {

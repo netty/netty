@@ -450,6 +450,23 @@ public final class IoUringIoOps implements IoOps {
     }
 
     /**
+     * Returns a new multishot {@code OP_RECVMSG} {@link IoUringIoOps}, which receives into buffers of the given buffer
+     * ring.
+     *
+     * @param fd                                    the filedescriptor
+     * @param memoryAddress                         the memory address of the msghdr struct
+     * @param data                                  the data
+     * @param bufferGroupId                         the id of the buffer ring.
+     * @return                                      ops.
+     */
+    static IoUringIoOps newRecvmsgMultishot(int fd, long memoryAddress, short data, short bufferGroupId) {
+        // See https://github.com/axboe/liburing/blob/liburing-2.8/src/include/liburing.h#L523
+        return new IoUringIoOps(
+                Native.IORING_OP_RECVMSG, (byte) Native.IOSQE_BUFFER_SELECT, Native.IORING_RECV_MULTISHOT, fd, 0L,
+                memoryAddress, 1, 0, data, bufferGroupId, (short) 0, 0, 0);
+    }
+
+    /**
      * Returns a new {@code OP_SEND} {@link IoUringIoOps}.
      *
      * @param fd                                    the filedescriptor

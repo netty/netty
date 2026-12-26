@@ -68,6 +68,10 @@ final class IoUringBufferRing {
         this.exhaustedEvent = new IoUringBufferRingExhaustedEvent(bufferGroupId);
     }
 
+    boolean isIncremental() {
+        return incremental;
+    }
+
     boolean isUsable() {
         return !closed && !corrupted;
     }

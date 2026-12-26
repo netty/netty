@@ -51,6 +51,8 @@ import java.net.NetworkInterface;
 import java.net.PortUnreachableException;
 import java.net.SocketAddress;
 import java.net.SocketException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -69,6 +71,10 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
             StringUtil.simpleClassName(ByteBuf.class) + ')';
 
     private final IoUringDatagramChannelConfig config;
+    // Set if IoUringChannelOption.IO_URING_BUFFER_GROUP_ID is configured, only accessed from the event loop.
+    private IoUringBufferRing bufferRing;
+    // Set if we can't use a multishot recvmsg with the buffer ring, only accessed from the event loop.
+    private boolean multishotRecvmsgDisabled;
     private volatile boolean connected;
 
     static {
@@ -378,6 +384,34 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
     }
 
     @Override
+    protected void doRegister(ChannelPromise promise) {
+        short bgid = config.getBufferGroupId();
+        if (bgid < 0) {
+            super.doRegister(promise);
+            return;
+        }
+        ChannelPromise registerPromise = newPromise();
+        // Ensure that the buffer ring is resolved before the first read.
+        registerPromise.addListener(f -> {
+            if (f.isSuccess()) {
+                try {
+                    IoUringIoHandler ioUringIoHandler = registration().attachment();
+                    bufferRing = ioUringIoHandler.findBufferRing(bgid);
+                    if (bufferRing.isIncremental() && logger.isDebugEnabled()) {
+                        logger.debug("{} Not using the incremental buffer ring {} for receiving datagrams",
+                                this, bgid);
+                    }
+                } finally {
+                    promise.setSuccess();
+                }
+            } else {
+                promise.setFailure(f.cause());
+            }
+        });
+        super.doRegister(registerPromise);
+    }
+
+    @Override
     protected void doClose() throws Exception {
         super.doClose();
         connected = false;
@@ -413,7 +447,10 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
 
         @Override
         protected void readComplete0(byte op, int res, int flags, short data, int outstanding) {
-            assert outstanding != -1 : "multi-shot not implemented yet";
+            if (outstanding == -1) {
+                readCompleteMultishot(res, flags, data);
+                return;
+            }
 
             final IoUringRecvByteAllocatorHandle allocHandle = recvBufAllocHandle();
             final ChannelPipeline pipeline = pipeline();
@@ -433,10 +470,11 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
                 } else {
                     allocHandle.lastBytesRead(res);
                     if (hdr.hasPort(IoUringDatagramChannel.this)) {
-                        allocHandle.incMessagesRead(1);
                         DatagramPacket packet = hdr.get(
                                 IoUringDatagramChannel.this, registration().attachment(), byteBuf, res);
-                        pipeline.fireChannelRead(packet);
+                        // If UDP_GRO is enabled, the kernel may have coalesced multiple datagrams into this one. We
+                        // don't check if it's enabled, as it might have been changed while this receive was in flight.
+                        fireDatagram(pipeline, allocHandle, packet, hdr.udpGroSegmentSize(), hdr.isTruncated(), res);
                     }
                 }
             } catch (Throwable t) {
@@ -472,8 +510,201 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
             }
         }
 
+        // Pass the received datagram on. If segmentSize is not 0, the kernel coalesced multiple datagrams into this one
+        // because of UDP_GRO, which we split up again.
+        private void fireDatagram(ChannelPipeline pipeline, IoUringRecvByteAllocatorHandle allocHandle,
+                                  DatagramPacket packet, int segmentSize, boolean truncated, int length) {
+            if (segmentSize > 0 && segmentSize < length) {
+                fireSegments(pipeline, allocHandle, packet, segmentSize, truncated);
+            } else if (segmentSize > 0 && length < segmentSize && truncated) {
+                // Not even the first of the coalesced datagrams did fit into our buffer, drop it instead of passing on
+                // a partial datagram.
+                if (logger.isDebugEnabled()) {
+                    logger.debug("{} Dropped {} bytes of a truncated UDP_GRO datagram, the receive buffer is too small",
+                            IoUringDatagramChannel.this, length);
+                }
+                packet.release();
+            } else {
+                allocHandle.incMessagesRead(1);
+                pipeline.fireChannelRead(packet);
+            }
+        }
+
+        // Split up the datagrams that the kernel coalesced because of UDP_GRO. All but the last one have the given
+        // segment size.
+        private void fireSegments(ChannelPipeline pipeline, IoUringRecvByteAllocatorHandle allocHandle,
+                                  DatagramPacket packet, int segmentSize, boolean truncated) {
+            ByteBuf content = packet.content();
+            InetSocketAddress recipient = packet.recipient();
+            InetSocketAddress sender = packet.sender();
+            try {
+                do {
+                    int length = Math.min(content.readableBytes(), segmentSize);
+                    if (truncated && length < segmentSize) {
+                        // The coalesced datagrams did not fit into our buffer, so the kernel dropped what did not
+                        // fit. The last one is cut off, so drop it instead of passing on a partial datagram.
+                        if (logger.isDebugEnabled()) {
+                            logger.debug("{} Dropped {} bytes of a truncated UDP_GRO datagram, the receive buffer " +
+                                    "is too small", IoUringDatagramChannel.this, length);
+                        }
+                        break;
+                    }
+                    allocHandle.incMessagesRead(1);
+                    pipeline.fireChannelRead(new DatagramPacket(content.readRetainedSlice(length), recipient, sender));
+                } while (content.isReadable());
+            } finally {
+                packet.release();
+            }
+        }
+
+        private void readCompleteMultishot(int res, int flags, short data) {
+            if ((flags & Native.IORING_CQE_F_MORE) == 0) {
+                // The multishot receive was terminated, AbstractIoUringChannel submits a new one if needed. The kernel
+                // also does this after an error, and after a zero-sized datagram.
+                recvmsgHdrs.setId(data, MsgHdrMemoryArray.NO_ID);
+                recvmsgHdrs.clear();
+            }
+            if (res == Native.ERRNO_ECANCELED_NEGATIVE) {
+                return;
+            }
+            if (res == Native.ERRNO_EFAULT_NEGATIVE) {
+                // Most likely the buffer the kernel selected is too small for the header, the sender address and the
+                // control messages. The kernel puts it back into the buffer ring, so it would just fail again. Stop
+                // using the buffer ring and receive like we do without one.
+                multishotRecvmsgDisabled = true;
+                logger.warn("{} The buffers of buffer ring {} are too small to receive datagrams, not using it",
+                        IoUringDatagramChannel.this, bufferRing.bufferGroupId());
+                return;
+            }
+            final IoUringRecvByteAllocatorHandle allocHandle = recvBufAllocHandle();
+            final ChannelPipeline pipeline = pipeline();
+            boolean failed = false;
+            try {
+                if (res < 0) {
+                    if (res == Native.ERRNO_NOBUFS_NEGATIVE) {
+                        // All buffers are in use. Try to expand the buffer ring if there is any space left, and let the
+                        // user know otherwise. If this happens to often the buffer ring should be larger. The multishot
+                        // receive was terminated, AbstractIoUringChannel submits a new one.
+                        if (!bufferRing.expand()) {
+                            pipeline.fireUserEventTriggered(bufferRing.getExhaustedEvent());
+                        }
+                        return;
+                    }
+                    // If res is negative we should pass it to ioResult(...) which will either throw
+                    // or convert it to 0 if we could not read because the socket was not readable.
+                    allocHandle.lastBytesRead(ioResult("io_uring recvmsg", res));
+                } else if (res > 0 && (flags & Native.IORING_CQE_F_BUFFER) != 0) {
+                    short bid = (short) (flags >> Native.IORING_CQE_BUFFER_SHIFT);
+                    allocHandle.attemptedBytesRead(bufferRing.attemptedBytesRead(bid));
+                    ByteBuf buffer = bufferRing.useBuffer(bid, res, false);
+                    try {
+                        fireMultishotBuffer(pipeline, allocHandle, buffer, recvmsgHdrs.hdr(data));
+                    } finally {
+                        buffer.release();
+                    }
+                } else {
+                    allocHandle.lastBytesRead(0);
+                }
+            } catch (Throwable t) {
+                failed = true;
+                Throwable e = (connected && t instanceof NativeIoException) ?
+                        translateForConnected((NativeIoException) t) : t;
+                pipeline.fireExceptionCaught(e);
+            }
+            if (failed || socketIsEmpty(flags) ||
+                    !allocHandle.continueReading(UncheckedBooleanSupplier.TRUE_SUPPLIER)) {
+                // Mimic the end of a read loop. AbstractIoUringChannel cancels the multishot receive if the user does
+                // not want to read more.
+                allocHandle.readComplete();
+                pipeline.fireChannelReadComplete();
+            }
+        }
+
+        // Pass on the datagram in a buffer that the kernel selected for a multishot receive, see RecvmsgOut. Everything
+        // in the buffer was written by the kernel and is validated before we use it.
+        private void fireMultishotBuffer(ChannelPipeline pipeline, IoUringRecvByteAllocatorHandle allocHandle,
+                                         ByteBuf buffer, MsgHdrMemory hdr) {
+            int length = buffer.readableBytes();
+            int nameAreaLength = MsgHdrMemory.multishotNameAreaLength(socket);
+            int controlAreaLength = MsgHdrMemory.multishotControlAreaLength();
+            int payloadLength = length < RecvmsgOut.SIZE ? -1 : RecvmsgOut.usablePayloadLength(
+                    length, nameAreaLength, controlAreaLength, RecvmsgOut.payloadLength(buffer));
+            if (payloadLength < 0) {
+                // This should never happen, as the kernel always reserves space for the header, name and control
+                // areas. We can't use the buffer.
+                allocHandle.lastBytesRead(0);
+                logger.debug("{} Dropped malformed buffer of a multishot recvmsg (length: {})",
+                        IoUringDatagramChannel.this, length);
+                return;
+            }
+            // Avoid signalling the end of the read loop for zero-sized datagrams.
+            allocHandle.lastBytesRead(Math.max(1, payloadLength));
+
+            int readerIndex = buffer.readerIndex();
+            long nameLength = RecvmsgOut.nameLength(buffer);
+            ByteBuffer name = buffer.nioBuffer(readerIndex + RecvmsgOut.SIZE, nameAreaLength)
+                    .order(ByteOrder.nativeOrder());
+            boolean ipv6 = socket.isIpv6();
+            if (nameLength == 0 || nameLength > nameAreaLength ||
+                    !(ipv6 ? SockaddrIn.hasPortIpv6(name) : SockaddrIn.hasPortIpv4(name))) {
+                // No (or no complete) sender address, so we can't pass it on.
+                return;
+            }
+            IoUringIoHandler handler = registration().attachment();
+            InetSocketAddress sender = ipv6 ?
+                    SockaddrIn.getIPv6(name, handler.inet6AddressArray(), handler.inet4AddressArray()) :
+                    SockaddrIn.getIPv4(name, handler.inet4AddressArray());
+
+            int segmentSize = 0;
+            long controlLength = RecvmsgOut.controlLength(buffer);
+            if (controlLength > 0) {
+                ByteBuffer control = buffer.nioBuffer(readerIndex + RecvmsgOut.SIZE + nameAreaLength,
+                        controlAreaLength).order(ByteOrder.nativeOrder());
+                segmentSize = CmsgHdr.readUdpGroSegmentSize(control, hdr.cmsgDataOffset(), controlLength);
+            }
+            boolean truncated = (RecvmsgOut.flags(buffer) & Native.MSG_TRUNC) != 0;
+            ByteBuf content = buffer.retainedSlice(
+                    readerIndex + RecvmsgOut.payloadOffset(nameAreaLength, controlAreaLength), payloadLength);
+            DatagramPacket packet;
+            try {
+                packet = new DatagramPacket(content, IoUringDatagramChannel.this.localAddress(), sender);
+            } catch (Throwable cause) {
+                content.release();
+                throw cause;
+            }
+            fireDatagram(pipeline, allocHandle, packet, segmentSize, truncated, payloadLength);
+        }
+
+        // Use a multishot recvmsg with a buffer ring if one is configured. We don't use incremental buffer rings, as
+        // each datagram needs to start with the header the kernel writes, see RecvmsgOut.
+        private boolean useMultishotRecvmsg() {
+            return bufferRing != null && !multishotRecvmsgDisabled && bufferRing.isUsable() &&
+                    !bufferRing.isIncremental() && IoUring.isRecvMultishotEnabled();
+        }
+
+        private int scheduleRecvmsgMultishot() {
+            MsgHdrMemory hdr = recvmsgHdrs.nextHdr();
+            if (hdr == null) {
+                return 0;
+            }
+            hdr.setForMultishotReceive(socket);
+            IoUringIoOps ops = IoUringIoOps.newRecvmsgMultishot(
+                    fd().intValue(), hdr.address(), hdr.idx(), bufferRing.bufferGroupId());
+            long id = registration().submit(ops);
+            if (id == 0) {
+                recvmsgHdrs.restoreNextHdr(hdr);
+                return 0;
+            }
+            recvmsgHdrs.setId(hdr.idx(), id);
+            // Signal that we used multishot and so expect multiple readComplete0(...) calls.
+            return -1;
+        }
+
         @Override
         protected int scheduleRead0(boolean first, boolean socketIsEmpty) {
+            if (useMultishotRecvmsg()) {
+                return scheduleRecvmsgMultishot();
+            }
             final IoUringRecvByteAllocatorHandle allocHandle = recvBufAllocHandle();
             IoUringIoHandler ioUringIoHandler = registration().attachment();
             int submissionQueueRemaining = ioUringIoHandler.submitIfFullAndGetRemaining();
@@ -521,7 +752,7 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
                 // We can not continue reading before we did not submit the recvmsg(s) and received the results.
                 return false;
             }
-            msgHdrMemory.set(socket, null, bufferAddress, bufferLength, (short) 0);
+            msgHdrMemory.setForReceive(socket, bufferAddress, bufferLength);
 
             int fd = fd().intValue();
             int msgFlags = first ? 0 : Native.MSG_DONTWAIT;
@@ -716,6 +947,10 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
         if (numOutstandingReads > 0) {
             int canceled = cancel(registration, Native.IORING_OP_RECVMSG, recvmsgHdrs);
             assert canceled == numOutstandingReads;
+        } else if (numOutstandingReads == -1) {
+            // A multishot receive, which might also have been terminated already.
+            int canceled = cancel(registration, Native.IORING_OP_RECVMSG, recvmsgHdrs);
+            assert canceled <= 1;
         }
     }
 

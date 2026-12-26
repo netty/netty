@@ -337,6 +337,12 @@ final class Native {
     static final int SOL_UDP = NativeStaticallyReferencedJniMethods.solUdp();
     static final int SOL_SOCKET = NativeStaticallyReferencedJniMethods.solSocket();
     static final int UDP_SEGMENT = NativeStaticallyReferencedJniMethods.udpSegment();
+    // Specified in include/uapi/linux/udp.h, supported since Linux 5.0.
+    static final int UDP_GRO = 104;
+    // Specified in include/linux/socket.h, the same on all architectures.
+    static final int MSG_TRUNC = 0x20;
+    // Specified in include/uapi/asm-generic/errno-base.h, the same on all architectures.
+    static final int ERRNO_EFAULT_NEGATIVE = -14;
     static final int SCM_RIGHTS = NativeStaticallyReferencedJniMethods.scmRights();
     private static final int TFO_ENABLED_CLIENT_MASK = 0x1;
     private static final int TFO_ENABLED_SERVER_MASK = 0x2;

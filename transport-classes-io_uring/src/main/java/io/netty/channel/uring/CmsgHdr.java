@@ -110,6 +110,55 @@ final class CmsgHdr {
     }
 
     /**
+     * Returns the segment size of the {@code UDP_GRO} control message, or {@code 0} if there is none. The kernel only
+     * adds this control message if it coalesced multiple datagrams into the one we received. We only look at the first
+     * control message: the kernel adds the {@code UDP_GRO} one before the {@code IP} / {@code IPV6} ones, and only the
+     * socket level ones (like timestamps) come before it, which we don't enable.
+     *
+     * @param cmsghdr           the buffer that holds the control messages, starting at its position.
+     * @param cmsgHdrDataOffset the offset of the data in a control message, {@code CMSG_DATA(cmsg) - cmsg}.
+     * @param controlLength     the length of the control messages, as returned by the kernel in
+     *                          {@code msg_controllen}.
+     */
+    static int readUdpGroSegmentSize(ByteBuffer cmsghdr, int cmsgHdrDataOffset, long controlLength) {
+        int cmsghdrPosition = cmsghdr.position();
+        // Never read more than the kernel told us it wrote, or than our buffer can hold.
+        long available = Math.min(controlLength, cmsghdr.capacity() - cmsghdrPosition);
+        if (!isUdpGroCmsgInBounds(available, cmsgHdrDataOffset, Native.SIZEOF_INT)) {
+            return 0;
+        }
+        long cmsgLen = Native.SIZEOF_SIZE_T == 4
+                ? cmsghdr.getInt(cmsghdrPosition + Native.CMSG_OFFSETOF_CMSG_LEN) & 0xFFFFFFFFL
+                : cmsghdr.getLong(cmsghdrPosition + Native.CMSG_OFFSETOF_CMSG_LEN);
+        int cmsgLevel = cmsghdr.getInt(cmsghdrPosition + Native.CMSG_OFFSETOF_CMSG_LEVEL);
+        int cmsgType = cmsghdr.getInt(cmsghdrPosition + Native.CMSG_OFFSETOF_CMSG_TYPE);
+        if (cmsgLevel != Native.SOL_UDP || cmsgType != Native.UDP_GRO ||
+                cmsgLen < (long) cmsgHdrDataOffset + Native.SIZEOF_INT || cmsgLen > available) {
+            return 0;
+        }
+        return validUdpGroSegmentSize(cmsghdr.getInt(cmsghdrPosition + cmsgHdrDataOffset));
+    }
+
+    /**
+     * Returns {@code true} if a control message with an {@code int} of data fits into {@code available} bytes.
+     * <p>
+     * Pure function of primitives so it can be unit tested in isolation.
+     */
+    static boolean isUdpGroCmsgInBounds(long available, int cmsgHdrDataOffset, int sizeofInt) {
+        return available >= (long) cmsgHdrDataOffset + sizeofInt;
+    }
+
+    /**
+     * Returns the given segment size if it's valid, which means it fits into the 16 bit length of a UDP datagram,
+     * or {@code 0} otherwise.
+     * <p>
+     * Pure function of primitives so it can be unit tested in isolation.
+     */
+    static int validUdpGroSegmentSize(int segmentSize) {
+        return segmentSize > 0 && segmentSize <= 0xFFFF ? segmentSize : 0;
+    }
+
+    /**
      * Computes how many file descriptors a {@code SCM_RIGHTS} cmsg of the given {@code cmsgLen} carries, given
      * {@code cmsgLenForFd}, the platform's {@code CMSG_LEN(sizeof(int))} (the length of a cmsg holding exactly
      * one fd), and {@code sizeofInt}, the platform's {@code sizeof(int)}. Returns {@code -1} if {@code cmsgLen}
