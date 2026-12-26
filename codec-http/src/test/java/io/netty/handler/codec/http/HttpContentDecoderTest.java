@@ -49,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public class HttpContentDecoderTest {
     private static final String HELLO_WORLD = "hello, world";
@@ -184,9 +185,75 @@ public class HttpContentDecoderTest {
             if (o == null) {
                 break;
             }
-            assertFalse(o instanceof LastHttpContent);
+            if (o instanceof LastHttpContent) {
+                assertInstanceOf(DecompressionException.class, ((LastHttpContent) o).decoderResult().cause());
+            }
             ReferenceCountUtil.release(o);
         }
+    }
+
+    @Test
+    public void testDecompressionFailureEndsMessageAndNextResponseOnConnectionIsDecoded() {
+        EmbeddedChannel channel = new EmbeddedChannel(
+                new HttpResponseDecoder(), new HttpContentDecompressor(0), new HttpObjectAggregator(1024));
+
+        // Content-Encoding: gzip, but the body is not gzip (or the gzip stream is truncated or corrupt).
+        String first = "HTTP/1.1 200 OK\r\n" +
+                "Content-Encoding: gzip\r\n" +
+                "Content-Length: 11\r\n" +
+                "\r\n" +
+                "hello world";
+        try {
+            channel.writeInbound(Unpooled.copiedBuffer(first, CharsetUtil.US_ASCII));
+            fail("expected DecompressionException");
+        } catch (DecompressionException expected) {
+            // expected
+        }
+        FullHttpResponse failed = channel.readInbound();
+        assertNotNull(failed);
+        assertInstanceOf(DecompressionException.class, failed.decoderResult().cause());
+        failed.release();
+
+        // The connection is still usable, the next response must not be affected.
+        String second = "HTTP/1.1 200 OK\r\n" +
+                "Content-Length: 6\r\n" +
+                "\r\n" +
+                "SECOND";
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(second, CharsetUtil.US_ASCII)));
+        FullHttpResponse ok = channel.readInbound();
+        assertTrue(ok.decoderResult().isSuccess());
+        assertEquals("SECOND", ok.content().toString(CharsetUtil.US_ASCII));
+        ok.release();
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void testDecompressionFailureMidBodyDiscardsRestOfMessage() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpContentDecompressor(0));
+
+        HttpResponse first = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+        first.headers().set(HttpHeaderNames.CONTENT_ENCODING, HttpHeaderValues.GZIP);
+        first.headers().set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
+        assertTrue(channel.writeInbound(first));
+        HttpResponse response = channel.readInbound();
+        assertNotNull(response);
+        int failures = 0;
+        for (int i = 0; i < 3; i++) {
+            try {
+                channel.writeInbound(new DefaultHttpContent(
+                        Unpooled.copiedBuffer("not gzip at all " + i, CharsetUtil.US_ASCII)));
+            } catch (DecompressionException e) {
+                failures++;
+            }
+        }
+        channel.writeInbound(LastHttpContent.EMPTY_LAST_CONTENT);
+        // reported once, and the message is ended exactly once with the failure
+        assertEquals(1, failures);
+        LastHttpContent last = channel.readInbound();
+        assertInstanceOf(DecompressionException.class, last.decoderResult().cause());
+        last.release();
+        assertNull(channel.readInbound());
+        assertFalse(channel.finish());
     }
 
     @Test
