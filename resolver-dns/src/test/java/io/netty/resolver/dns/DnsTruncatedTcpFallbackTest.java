@@ -23,6 +23,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ConnectTimeoutException;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -54,6 +55,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -64,7 +66,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A query must only fall back to TCP once, even if the nameserver's truncated UDP response is received more than
- * once, or is received after a timeout already started the fallback.
+ * once, or is received after a timeout already started the fallback. It must also complete if the fallback fails.
  */
 public class DnsTruncatedTcpFallbackTest {
 
@@ -208,10 +210,12 @@ public class DnsTruncatedTcpFallbackTest {
             TcpQuery tcpQuery = tcpQueries.poll(10, TimeUnit.SECONDS);
             assertThat(tcpQuery).isNotNull();
             tcpQuery.query.release();
-            future.awaitUninterruptibly();
-            if (future.isSuccess()) {
-                // The TCP fallback failed, so the truncated response is used.
-                future.getNow().release();
+            // The TCP fallback failed, so the truncated response is used.
+            AddressedEnvelope<DnsResponse, InetSocketAddress> envelope = future.sync().getNow();
+            try {
+                assertThat(envelope.content().isTruncated()).isTrue();
+            } finally {
+                envelope.release();
             }
             assertThat(tcpConnections.get()).isEqualTo(1);
         } finally {
@@ -219,9 +223,142 @@ public class DnsTruncatedTcpFallbackTest {
         }
     }
 
+    @Test
+    @Timeout(30)
+    public void testRejectedTruncatedResponseFailsQueryIfTcpFallbackFails() throws Exception {
+        DnsNameResolver resolver = newResolver(new CountDownLatch(1), 10000, true);
+        try {
+            Future<AddressedEnvelope<DnsResponse, InetSocketAddress>> future = resolver.query(QUESTION);
+            sendTruncatedWithoutQuestion();
+            failTcpFallback();
+
+            // Must not be a DnsNameResolverTimeoutException, as nothing timed out.
+            assertThat(awaitFailure(future)).isExactlyInstanceOf(DnsNameResolverException.class);
+        } finally {
+            resolver.close();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testNameserverNotPreservingCaseFailsQuery() throws Exception {
+        DnsNameResolver resolver = newResolverBuilder(new CountDownLatch(1), 2000, true)
+                .caseRandomizationEnabled(true).build();
+        try {
+            Future<AddressedEnvelope<DnsResponse, InetSocketAddress>> future = resolver.query(QUESTION);
+            DatagramDnsQuery udpQuery = udpQueries.poll(10, TimeUnit.SECONDS);
+            assertThat(udpQuery).isNotNull();
+            try {
+                udpServer.writeAndFlush(changeCase(truncated(udpQuery)));
+            } finally {
+                udpQuery.release();
+            }
+
+            // The response is rejected via TCP as well, so both the UDP and the TCP query time out.
+            TcpQuery tcpQuery = tcpQueries.poll(10, TimeUnit.SECONDS);
+            assertThat(tcpQuery).isNotNull();
+            try {
+                tcpQuery.channel.writeAndFlush(changeCase(answer(tcpQuery.query)));
+            } finally {
+                tcpQuery.query.release();
+            }
+
+            assertThat(awaitFailure(future)).isInstanceOf(DnsNameResolverTimeoutException.class)
+                    .hasMessageContaining("via TCP");
+        } finally {
+            resolver.close();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testRejectedTruncatedResponseFailsQueryIfTcpConnectTimesOut() throws Exception {
+        DnsNameResolver resolver = newResolverBuilder(new CountDownLatch(1), 2000, true)
+                .socketChannelFactory(() -> {
+                    tcpConnections.incrementAndGet();
+                    return new NioSocketChannel() {
+                        @Override
+                        protected boolean doConnect(SocketAddress remoteAddress, SocketAddress localAddress) {
+                            // Never complete the connect.
+                            return false;
+                        }
+                    };
+                }, true).build();
+        try {
+            Future<AddressedEnvelope<DnsResponse, InetSocketAddress>> future = resolver.query(QUESTION);
+            sendTruncatedWithoutQuestion();
+
+            assertThat(awaitFailure(future)).isInstanceOf(DnsNameResolverTimeoutException.class)
+                    .hasCauseInstanceOf(ConnectTimeoutException.class);
+        } finally {
+            resolver.close();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testValidResponseAcceptedAfterFailedTcpFallbackWithoutRetryOnTimeout() throws Exception {
+        DnsNameResolver resolver = newResolver(new CountDownLatch(1), 10000, false);
+        try {
+            Future<AddressedEnvelope<DnsResponse, InetSocketAddress>> future = resolver.query(QUESTION);
+            DatagramDnsQuery udpQuery = sendTruncatedWithoutQuestion();
+            failTcpFallback();
+            assertThat(future.isDone()).isFalse();
+
+            udpServer.writeAndFlush(truncated(udpQuery).setTruncated(false));
+
+            AddressedEnvelope<DnsResponse, InetSocketAddress> envelope = future.sync().getNow();
+            try {
+                assertThat(envelope.content().isTruncated()).isFalse();
+            } finally {
+                envelope.release();
+            }
+        } finally {
+            resolver.close();
+        }
+    }
+
+    /**
+     * Answers the next UDP query with a truncated response that starts the TCP fallback, but is rejected as a result.
+     */
+    private DatagramDnsQuery sendTruncatedWithoutQuestion() throws Exception {
+        DatagramDnsQuery udpQuery = udpQueries.poll(10, TimeUnit.SECONDS);
+        assertThat(udpQuery).isNotNull();
+        // Released by tearDown().
+        udpQueries.add(udpQuery);
+        udpServer.writeAndFlush(truncated(udpQuery).clear(DnsSection.QUESTION));
+        return udpQuery;
+    }
+
+    private void failTcpFallback() throws Exception {
+        TcpQuery tcpQuery = tcpQueries.poll(10, TimeUnit.SECONDS);
+        assertThat(tcpQuery).isNotNull();
+        try {
+            // The unexpected ID fails the fallback.
+            tcpQuery.channel.writeAndFlush(new DefaultDnsResponse(tcpQuery.query.id() + 1));
+        } finally {
+            tcpQuery.query.release();
+        }
+        // The resolver closes the connection once it handled the failure.
+        assertThat(tcpQuery.channel.closeFuture().await(10, TimeUnit.SECONDS)).isTrue();
+    }
+
+    private Throwable awaitFailure(Future<AddressedEnvelope<DnsResponse, InetSocketAddress>> future) throws Exception {
+        assertThat(future.await(10, TimeUnit.SECONDS)).as("query completed").isTrue();
+        assertThat(tcpConnections.get()).isEqualTo(1);
+        return future.cause();
+    }
+
     private DnsNameResolver newResolver(final CountDownLatch udpResponsesRead, long queryTimeoutMillis,
                                         boolean retryOnTimeout) {
+        return newResolverBuilder(udpResponsesRead, queryTimeoutMillis, retryOnTimeout).build();
+    }
+
+    private DnsNameResolverBuilder newResolverBuilder(final CountDownLatch udpResponsesRead, long queryTimeoutMillis,
+                                                      boolean retryOnTimeout) {
         return new DnsNameResolverBuilder(group.next())
+                // Ensure no other socket that is bound to the same port of the loopback address receives the responses.
+                .localAddress(new InetSocketAddress(NetUtil.LOCALHOST4, 0))
                 .datagramChannelFactory(() -> {
                     NioDatagramChannel ch = new NioDatagramChannel();
                     // Counts the responses once the resolver has processed them.
@@ -240,8 +377,7 @@ public class DnsTruncatedTcpFallbackTest {
                 }, retryOnTimeout)
                 .queryTimeoutMillis(queryTimeoutMillis)
                 .nameServerProvider(new SingletonDnsServerAddressStreamProvider(
-                        (InetSocketAddress) udpServer.localAddress()))
-                .build();
+                        (InetSocketAddress) udpServer.localAddress()));
     }
 
     private void answerTcpQueryAndCheckResult(Future<AddressedEnvelope<DnsResponse, InetSocketAddress>> future)
@@ -281,6 +417,14 @@ public class DnsTruncatedTcpFallbackTest {
         response.addRecord(DnsSection.ANSWER, new DefaultDnsRawRecord(question.name(), DnsRecordType.A, 60,
                 Unpooled.wrappedBuffer(new byte[] { 1, 2, 3, 4 })));
         return response;
+    }
+
+    private static DnsResponse changeCase(DnsResponse response) {
+        DnsQuestion question = response.recordAt(DnsSection.QUESTION);
+        char first = question.name().charAt(0);
+        String name = (Character.isLowerCase(first) ? Character.toUpperCase(first) : Character.toLowerCase(first)) +
+                question.name().substring(1);
+        return response.setRecord(DnsSection.QUESTION, new DefaultDnsQuestion(name, question.type()));
     }
 
     private static final class TcpQuery {
