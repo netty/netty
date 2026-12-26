@@ -141,6 +141,21 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
             throw new HttpPipelineDepthExceededException(maxPipelineDepth);
         }
 
+        boolean release = true;
+        try {
+            validExtensions.offer(negotiateExtensions(request));
+            release = false;
+        } finally {
+            if (release) {
+                // The request was not passed on, so nobody else will release it.
+                ReferenceCountUtil.release(request);
+            }
+        }
+
+        super.channelRead(ctx, request);
+    }
+
+    private List<WebSocketServerExtension> negotiateExtensions(HttpRequest request) {
         List<WebSocketServerExtension> validExtensionsList = null;
 
         if (WebSocketExtensionUtil.isWebsocketUpgrade(request.headers())) {
@@ -176,9 +191,7 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
         if (validExtensionsList == null) {
             validExtensionsList = Collections.emptyList();
         }
-        validExtensions.offer(validExtensionsList);
-
-        super.channelRead(ctx, request);
+        return validExtensionsList;
     }
 
     @Override
