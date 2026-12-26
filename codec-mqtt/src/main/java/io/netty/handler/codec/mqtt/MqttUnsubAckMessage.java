@@ -38,6 +38,37 @@ public final class MqttUnsubAckMessage extends MqttMessage {
         this(mqttFixedHeader, variableHeader, null);
     }
 
+    public MqttUnsubAckMessage(MqttMessageType messageType,
+                               boolean isDup,
+                               MqttQoS qosLevel,
+                               boolean isRetain,
+                               int remainingLength,
+                               MqttMessageIdAndPropertiesVariableHeader variableHeader,
+                               MqttUnsubAckPayload payload) {
+        super(messageType, isDup, qosLevel, isRetain, remainingLength,
+                variableHeader, MqttUnsubAckPayload.withEmptyDefaults(payload));
+    }
+
+    public MqttUnsubAckMessage(MqttMessageType messageType,
+                               boolean isDup,
+                               MqttQoS qosLevel,
+                               boolean isRetain,
+                               int remainingLength,
+                               MqttMessageIdVariableHeader variableHeader,
+                               MqttUnsubAckPayload payload) {
+        this(messageType, isDup, qosLevel, isRetain, remainingLength,
+                fallbackVariableHeader(variableHeader), payload);
+    }
+
+    public MqttUnsubAckMessage(MqttMessageType messageType,
+                               boolean isDup,
+                               MqttQoS qosLevel,
+                               boolean isRetain,
+                               int remainingLength,
+                               MqttMessageIdVariableHeader variableHeader) {
+        this(messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader, null);
+    }
+
     private static MqttMessageIdAndPropertiesVariableHeader fallbackVariableHeader(
             MqttMessageIdVariableHeader variableHeader) {
         if (variableHeader instanceof MqttMessageIdAndPropertiesVariableHeader) {

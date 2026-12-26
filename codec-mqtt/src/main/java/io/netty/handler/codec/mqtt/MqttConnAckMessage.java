@@ -25,6 +25,16 @@ public final class MqttConnAckMessage extends MqttMessage {
         super(mqttFixedHeader, variableHeader);
     }
 
+    public MqttConnAckMessage(
+            MqttMessageType messageType,
+            boolean isDup,
+            MqttQoS qosLevel,
+            boolean isRetain,
+            int remainingLength,
+            MqttConnAckVariableHeader variableHeader) {
+        super(messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader);
+    }
+
     @Override
     public MqttConnAckVariableHeader variableHeader() {
         return (MqttConnAckVariableHeader) super.variableHeader();

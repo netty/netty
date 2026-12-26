@@ -15,6 +15,7 @@
  */
 package io.netty.handler.codec.mqtt;
 
+import static io.netty.util.internal.ObjectUtil.checkNotNull;
 import static io.netty.util.internal.ObjectUtil.checkPositive;
 
 import io.netty.buffer.ByteBuf;
@@ -69,10 +70,11 @@ public final class MqttMessageBuilders {
         }
 
         public MqttPublishMessage build() {
-            MqttFixedHeader mqttFixedHeader = new MqttFixedHeader(MqttMessageType.PUBLISH, false, qos, retained, 0);
+            checkNotNull(qos, "qosLevel");
             MqttPublishVariableHeader mqttVariableHeader =
                     new MqttPublishVariableHeader(topic, messageId, mqttProperties);
-            return new MqttPublishMessage(mqttFixedHeader, mqttVariableHeader, Unpooled.buffer().writeBytes(payload));
+            return new MqttPublishMessage(MqttMessageType.PUBLISH, false, qos, retained, 0,
+                    mqttVariableHeader, Unpooled.buffer().writeBytes(payload));
         }
     }
 
@@ -193,8 +195,6 @@ public final class MqttMessageBuilders {
         }
 
         public MqttConnectMessage build() {
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.CONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttConnectVariableHeader mqttConnectVariableHeader =
                     new MqttConnectVariableHeader(
                             version.protocolName(),
@@ -209,7 +209,8 @@ public final class MqttMessageBuilders {
                             properties);
             MqttConnectPayload mqttConnectPayload =
                     new MqttConnectPayload(clientId, willProperties, willTopic, willMessage, username, password);
-            return new MqttConnectMessage(mqttFixedHeader, mqttConnectVariableHeader, mqttConnectPayload);
+            return new MqttConnectMessage(MqttMessageType.CONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0,
+                    mqttConnectVariableHeader, mqttConnectPayload);
         }
     }
 
@@ -245,12 +246,11 @@ public final class MqttMessageBuilders {
         }
 
         public MqttSubscribeMessage build() {
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.SUBSCRIBE, false, MqttQoS.AT_LEAST_ONCE, false, 0);
             MqttMessageIdAndPropertiesVariableHeader mqttVariableHeader =
                     new MqttMessageIdAndPropertiesVariableHeader(messageId, properties);
             MqttSubscribePayload mqttSubscribePayload = new MqttSubscribePayload(subscriptions);
-            return new MqttSubscribeMessage(mqttFixedHeader, mqttVariableHeader, mqttSubscribePayload);
+            return new MqttSubscribeMessage(MqttMessageType.SUBSCRIBE, false, MqttQoS.AT_LEAST_ONCE, false, 0,
+                    mqttVariableHeader, mqttSubscribePayload);
         }
 
         private void ensureSubscriptionsExist() {
@@ -288,12 +288,11 @@ public final class MqttMessageBuilders {
         }
 
         public MqttUnsubscribeMessage build() {
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.UNSUBSCRIBE, false, MqttQoS.AT_LEAST_ONCE, false, 0);
             MqttMessageIdAndPropertiesVariableHeader mqttVariableHeader =
                     new MqttMessageIdAndPropertiesVariableHeader(messageId, properties);
             MqttUnsubscribePayload mqttSubscribePayload = new MqttUnsubscribePayload(topicFilters);
-            return new MqttUnsubscribeMessage(mqttFixedHeader, mqttVariableHeader, mqttSubscribePayload);
+            return new MqttUnsubscribeMessage(MqttMessageType.UNSUBSCRIBE, false, MqttQoS.AT_LEAST_ONCE, false, 0,
+                    mqttVariableHeader, mqttSubscribePayload);
         }
     }
 
@@ -338,11 +337,10 @@ public final class MqttMessageBuilders {
             if (propsBuilder != null) {
                 properties = propsBuilder.build();
             }
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.CONNACK, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttConnAckVariableHeader mqttConnAckVariableHeader =
                     new MqttConnAckVariableHeader(returnCode, sessionPresent, properties);
-            return new MqttConnAckMessage(mqttFixedHeader, mqttConnAckVariableHeader);
+            return new MqttConnAckMessage(MqttMessageType.CONNACK, false, MqttQoS.AT_MOST_ONCE, false, 0,
+                    mqttConnAckVariableHeader);
         }
     }
 
@@ -551,11 +549,10 @@ public final class MqttMessageBuilders {
         }
 
         public MqttMessage build() {
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.PUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttPubReplyMessageVariableHeader mqttPubAckVariableHeader =
                     new MqttPubReplyMessageVariableHeader(packetId, reasonCode, properties);
-            return new MqttMessage(mqttFixedHeader, mqttPubAckVariableHeader);
+            return new MqttMessage(MqttMessageType.PUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0,
+                    mqttPubAckVariableHeader);
         }
     }
 
@@ -597,8 +594,6 @@ public final class MqttMessageBuilders {
         }
 
         public MqttSubAckMessage build() {
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.SUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttMessageIdAndPropertiesVariableHeader mqttSubAckVariableHeader =
                     new MqttMessageIdAndPropertiesVariableHeader(packetId, properties);
 
@@ -610,7 +605,8 @@ public final class MqttMessageBuilders {
             }
 
             MqttSubAckPayload subAckPayload = new MqttSubAckPayload(grantedQoses);
-            return new MqttSubAckMessage(mqttFixedHeader, mqttSubAckVariableHeader, subAckPayload);
+            return new MqttSubAckMessage(MqttMessageType.SUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0,
+                    mqttSubAckVariableHeader, subAckPayload);
         }
     }
 
@@ -652,13 +648,12 @@ public final class MqttMessageBuilders {
         }
 
         public MqttUnsubAckMessage build() {
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.UNSUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttMessageIdAndPropertiesVariableHeader mqttSubAckVariableHeader =
                     new MqttMessageIdAndPropertiesVariableHeader(packetId, properties);
 
             MqttUnsubAckPayload subAckPayload = new MqttUnsubAckPayload(reasonCodes);
-            return new MqttUnsubAckMessage(mqttFixedHeader, mqttSubAckVariableHeader, subAckPayload);
+            return new MqttUnsubAckMessage(MqttMessageType.UNSUBACK, false, MqttQoS.AT_MOST_ONCE, false, 0,
+                    mqttSubAckVariableHeader, subAckPayload);
         }
     }
 
@@ -681,12 +676,11 @@ public final class MqttMessageBuilders {
         }
 
         public MqttMessage build() {
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.DISCONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttReasonCodeAndPropertiesVariableHeader mqttDisconnectVariableHeader =
                     new MqttReasonCodeAndPropertiesVariableHeader(reasonCode, properties);
 
-            return new MqttMessage(mqttFixedHeader, mqttDisconnectVariableHeader);
+            return new MqttMessage(MqttMessageType.DISCONNECT, false, MqttQoS.AT_MOST_ONCE, false, 0,
+                    mqttDisconnectVariableHeader);
         }
     }
 
@@ -709,12 +703,11 @@ public final class MqttMessageBuilders {
         }
 
         public MqttMessage build() {
-            MqttFixedHeader mqttFixedHeader =
-                    new MqttFixedHeader(MqttMessageType.AUTH, false, MqttQoS.AT_MOST_ONCE, false, 0);
             MqttReasonCodeAndPropertiesVariableHeader mqttAuthVariableHeader =
                     new MqttReasonCodeAndPropertiesVariableHeader(reasonCode, properties);
 
-            return new MqttMessage(mqttFixedHeader, mqttAuthVariableHeader);
+            return new MqttMessage(MqttMessageType.AUTH, false, MqttQoS.AT_MOST_ONCE, false, 0,
+                    mqttAuthVariableHeader);
         }
     }
 

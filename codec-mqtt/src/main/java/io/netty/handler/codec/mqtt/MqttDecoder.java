@@ -37,7 +37,6 @@ import java.util.List;
 import static io.netty.handler.codec.mqtt.MqttCodecUtil.isValidClientId;
 import static io.netty.handler.codec.mqtt.MqttCodecUtil.isValidMessageId;
 import static io.netty.handler.codec.mqtt.MqttCodecUtil.isValidPublishTopicName;
-import static io.netty.handler.codec.mqtt.MqttCodecUtil.resetUnusedFields;
 import static io.netty.handler.codec.mqtt.MqttCodecUtil.validateFixedHeader;
 import static io.netty.handler.codec.mqtt.MqttConstant.DEFAULT_MAX_BYTES_IN_MESSAGE;
 import static io.netty.handler.codec.mqtt.MqttConstant.DEFAULT_MAX_CLIENT_ID_LENGTH;
@@ -92,7 +91,11 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
         BAD_MESSAGE,
     }
 
-    private MqttFixedHeader mqttFixedHeader;
+    private MqttMessageType messageType;
+    private boolean isDup;
+    private MqttQoS qosLevel;
+    private boolean isRetain;
+    private int remainingLength;
     private Object variableHeader;
     private int bytesRemainingInVariablePart;
 
@@ -163,9 +166,9 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
                 currentMaxBytesInMessage = maxBytesInMessage;
                 maxAllowedRemainingBytes = currentMaxBytesInMessage;
                 int startOfFixed = buffer.readerIndex();
-                mqttFixedHeader = decodeFixedHeader(ctx, buffer, maxAllowedRemainingBytes);
+                decodeFixedHeader(ctx, buffer, maxAllowedRemainingBytes);
                 maxAllowedRemainingBytes -= buffer.readerIndex() - startOfFixed;
-                bytesRemainingInVariablePart = mqttFixedHeader.remainingLength();
+                bytesRemainingInVariablePart = remainingLength;
                 checkpoint(DecoderState.READ_VARIABLE_HEADER);
                 // fall through
             } catch (Exception cause) {
@@ -177,7 +180,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
                 int bytesRemainingBeforeVariableHeader = bytesRemainingInVariablePart;
                 boolean bailOut = false;
                 try {
-                    variableHeader = decodeVariableHeader(ctx, buffer, mqttFixedHeader, maxAllowedRemainingBytes);
+                    variableHeader = decodeVariableHeader(ctx, buffer, maxAllowedRemainingBytes);
                 } catch (Signal signal) {
                     if (bytesRemainingBeforeVariableHeader > currentMaxBytesInMessage) {
                         // We couldn't parse the complete message, and it's already too large.
@@ -205,14 +208,18 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
                 final Object decodedPayload =
                     decodePayload(
                         buffer,
-                        mqttFixedHeader.messageType(),
+                        messageType,
                         maxClientIdLength,
                         variableHeader,
                         maxAllowedRemainingBytes);
                 checkpoint(DecoderState.READ_FIXED_HEADER);
                 MqttMessage message = MqttMessageFactory.newMessage(
-                    mqttFixedHeader, variableHeader, decodedPayload);
-                mqttFixedHeader = null;
+                    messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader, decodedPayload);
+                messageType = null;
+                isDup = false;
+                qosLevel = null;
+                isRetain = false;
+                remainingLength = 0;
                 variableHeader = null;
                 out.add(message);
                 break;
@@ -233,8 +240,12 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
     }
 
     private MqttMessage invalidMessage(Throwable cause) {
-      checkpoint(DecoderState.BAD_MESSAGE);
-      return MqttMessageFactory.newInvalidMessage(mqttFixedHeader, variableHeader, cause);
+        checkpoint(DecoderState.BAD_MESSAGE);
+        if (messageType == null) {
+            return MqttMessageFactory.newInvalidMessage(null, variableHeader, cause);
+        }
+        return MqttMessageFactory.newInvalidMessage(
+                messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader, cause);
     }
 
     private void checkMaxMessageLengthRemaining(int maxAllowedRemainingBytes) {
@@ -251,10 +262,9 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
      * https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/errata01/os/mqtt-v3.1.1-errata01-os-complete.html#_Toc442180841
      *
      * @param buffer the buffer to decode from
-     * @return the fixed header
      */
-    private MqttFixedHeader decodeFixedHeader(ChannelHandlerContext ctx, ByteBuf buffer,
-                                                     int maxAllowedRemainingBytes) {
+    private void decodeFixedHeader(ChannelHandlerContext ctx, ByteBuf buffer,
+                                   int maxAllowedRemainingBytes) {
         checkMaxMessageLengthRemaining(maxAllowedRemainingBytes - 1);
         short b1 = buffer.readUnsignedByte();
         maxAllowedRemainingBytes--;
@@ -318,9 +328,14 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
         }
 
         int remainingLength = parseRemainingLength(buffer, messageType, maxAllowedRemainingBytes);
-        MqttFixedHeader decodedFixedHeader =
-                new MqttFixedHeader(messageType, dupFlag, MqttQoS.valueOf(qosLevel), retain, remainingLength);
-        return validateFixedHeader(ctx, resetUnusedFields(decodedFixedHeader));
+        MqttQoS qos = MqttQoS.valueOf(qosLevel);
+        validateFixedHeader(ctx, messageType, qos);
+
+        this.messageType = messageType;
+        this.isDup = dupFlag;
+        this.qosLevel = qos;
+        this.isRetain = retain;
+        this.remainingLength = remainingLength;
     }
 
     private int parseRemainingLength(ByteBuf buffer, MqttMessageType messageType, int maxAllowedRemainingBytes) {
@@ -347,13 +362,12 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
      * Decodes the variable header (if any)
      *
      * @param buffer                   the buffer to decode from
-     * @param mqttFixedHeader          MqttFixedHeader of the same message
      * @param maxAllowedRemainingBytes the maximum number of bytes permitted to remain
      * @return the variable header
      */
-    private Object decodeVariableHeader(ChannelHandlerContext ctx, ByteBuf buffer, MqttFixedHeader mqttFixedHeader,
+    private Object decodeVariableHeader(ChannelHandlerContext ctx, ByteBuf buffer,
                                         int maxAllowedRemainingBytes) {
-        switch (mqttFixedHeader.messageType()) {
+        switch (messageType) {
             case CONNECT:
                 return decodeConnectionVariableHeader(ctx, buffer, maxAllowedRemainingBytes);
 
@@ -373,7 +387,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
                 return decodePubReplyMessage(buffer, maxAllowedRemainingBytes);
 
             case PUBLISH:
-                return decodePublishVariableHeader(ctx, buffer, mqttFixedHeader, maxAllowedRemainingBytes);
+                return decodePublishVariableHeader(ctx, buffer, maxAllowedRemainingBytes);
 
             case DISCONNECT:
             case AUTH:
@@ -385,7 +399,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
                 return null;
             default:
                 //shouldn't reach here
-                throw new DecoderException("Unknown message type: " + mqttFixedHeader.messageType());
+                throw new DecoderException("Unknown message type: " + messageType);
         }
     }
 
@@ -552,7 +566,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
     private MqttPublishVariableHeader decodePublishVariableHeader(
             ChannelHandlerContext ctx,
             ByteBuf buffer,
-            MqttFixedHeader mqttFixedHeader, int maxAllowedRemainingBytes) {
+            int maxAllowedRemainingBytes) {
         final MqttVersion mqttVersion = MqttCodecUtil.getMqttVersion(ctx);
         final Result<String> decodedTopic = decodeString(buffer, maxAllowedRemainingBytes);
         if (!isValidPublishTopicName(decodedTopic.value)) {
@@ -562,7 +576,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
         maxAllowedRemainingBytes -= decodedTopic.numberOfBytesConsumed;
 
         int messageId = -1;
-        if (mqttFixedHeader.qosLevel().value() > 0) {
+        if (qosLevel.value() > 0) {
             checkMaxMessageLengthRemaining(maxAllowedRemainingBytes -= 2);
             messageId = decodeMessageId(buffer);
             numberOfBytesConsumed += 2;
@@ -796,7 +810,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
         if (bytesRemainingInVariablePart != 0) {
             throw new DecoderException(
                     "non-zero remaining payload bytes: " +
-                    bytesRemainingInVariablePart + " (" + mqttFixedHeader.messageType() + ')');
+                    bytesRemainingInVariablePart + " (" + messageType + ')');
         }
     }
 
