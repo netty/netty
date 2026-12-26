@@ -42,6 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       modules: ${{ steps.detect.outputs.modules }}
+      build-changed: ${{ steps.build-changed.outputs.build-changed }}
     steps:
       # Pinned to v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -67,6 +68,26 @@ jobs:
           fi
           echo "modules=$modules" >> "$GITHUB_OUTPUT"
           echo "Affected modules: $modules" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Whether the PR changes how the project is built (POMs, Maven configuration or wrapper, this workflow), which
+      # decides if the Maven 4 job has to run.
+      - name: Detect build changes
+        id: build-changed
+        env:
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
+        run: |
+          changed=true
+          if [ "$RUNNER_DEBUG_ENABLED" != "1" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
+            if files=$(git diff --name-only HEAD^1 HEAD); then
+              if ! echo "$files" | grep -qE '(^|/)pom\.xml$|^\.mvn/|^mvnw(\.cmd)?$|^\.github/workflows/ci-pr\.yml$|^\.github/maven-ci-settings\.xml$'; then
+                changed=false
+              fi
+            else
+              echo "::warning::Could not detect the changed files, assuming the build changed"
+            fi
+          fi
+          echo "build-changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "Build changed: $changed" | tee -a "$GITHUB_STEP_SUMMARY"
 
   verify-pr:
     runs-on: ubuntu-22.04
@@ -127,8 +148,11 @@ jobs:
         if: ${{ cancelled() }}
 
   # The wrapper (and so every other job) uses Maven 3. This job makes sure the build keeps working with Maven 4 too.
+  # Only POMs and the Maven configuration can break that, so on pull requests it only runs when they change.
   verify-pr-maven4:
     runs-on: ubuntu-22.04
+    needs: detect-affected
+    if: ${{ needs.detect-affected.outputs.build-changed == 'true' }}
     env:
       # When bumping, take the checksum from the .sha512 file next to the zip on Maven Central.
       MAVEN4_VERSION: 4.0.0-rc-7
