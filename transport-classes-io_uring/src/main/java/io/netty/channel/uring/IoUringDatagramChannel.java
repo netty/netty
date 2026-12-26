@@ -433,10 +433,25 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
                 } else {
                     allocHandle.lastBytesRead(res);
                     if (hdr.hasPort(IoUringDatagramChannel.this)) {
-                        allocHandle.incMessagesRead(1);
                         DatagramPacket packet = hdr.get(
                                 IoUringDatagramChannel.this, registration().attachment(), byteBuf, res);
-                        pipeline.fireChannelRead(packet);
+                        // If UDP_GRO is enabled, the kernel may have coalesced multiple datagrams into this one. We
+                        // don't check if it's enabled, as it might have been changed while this receive was in flight.
+                        int segmentSize = hdr.udpGroSegmentSize();
+                        if (segmentSize > 0 && segmentSize < res) {
+                            fireSegments(pipeline, allocHandle, packet, segmentSize, hdr.isTruncated());
+                        } else if (segmentSize > 0 && res < segmentSize && hdr.isTruncated()) {
+                            // Not even the first of the coalesced datagrams did fit into our buffer, drop it instead
+                            // of passing on a partial datagram.
+                            if (logger.isDebugEnabled()) {
+                                logger.debug("{} Dropped {} bytes of a truncated UDP_GRO datagram, the receive " +
+                                        "buffer is too small", IoUringDatagramChannel.this, res);
+                            }
+                            packet.release();
+                        } else {
+                            allocHandle.incMessagesRead(1);
+                            pipeline.fireChannelRead(packet);
+                        }
                     }
                 }
             } catch (Throwable t) {
@@ -469,6 +484,33 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
                         pipeline.fireChannelReadComplete();
                     }
                 }
+            }
+        }
+
+        // Split up the datagrams that the kernel coalesced because of UDP_GRO. All but the last one have the given
+        // segment size.
+        private void fireSegments(ChannelPipeline pipeline, IoUringRecvByteAllocatorHandle allocHandle,
+                                  DatagramPacket packet, int segmentSize, boolean truncated) {
+            ByteBuf content = packet.content();
+            InetSocketAddress recipient = packet.recipient();
+            InetSocketAddress sender = packet.sender();
+            try {
+                do {
+                    int length = Math.min(content.readableBytes(), segmentSize);
+                    if (truncated && length < segmentSize) {
+                        // The coalesced datagrams did not fit into our buffer, so the kernel dropped what did not
+                        // fit. The last one is cut off, so drop it instead of passing on a partial datagram.
+                        if (logger.isDebugEnabled()) {
+                            logger.debug("{} Dropped {} bytes of a truncated UDP_GRO datagram, the receive buffer " +
+                                    "is too small", IoUringDatagramChannel.this, length);
+                        }
+                        break;
+                    }
+                    allocHandle.incMessagesRead(1);
+                    pipeline.fireChannelRead(new DatagramPacket(content.readRetainedSlice(length), recipient, sender));
+                } while (content.isReadable());
+            } finally {
+                packet.release();
             }
         }
 
@@ -521,7 +563,7 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
                 // We can not continue reading before we did not submit the recvmsg(s) and received the results.
                 return false;
             }
-            msgHdrMemory.set(socket, null, bufferAddress, bufferLength, (short) 0);
+            msgHdrMemory.setForReceive(socket, bufferAddress, bufferLength);
 
             int fd = fd().intValue();
             int msgFlags = first ? 0 : Native.MSG_DONTWAIT;

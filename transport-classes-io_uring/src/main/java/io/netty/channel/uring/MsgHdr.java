@@ -95,6 +95,40 @@ final class MsgHdr {
         // No flags (we assume the memory was memset before)
     }
 
+    /**
+     * Sets the control buffer of the {@code msghdr} so the kernel can return control messages to us, and clears the
+     * flags. The kernel updates {@code msg_controllen} and {@code msg_flags} once the message was received.
+     */
+    static void setControlForReceive(ByteBuffer memory, long controlAddress, int controlLength) {
+        int memoryPosition = memory.position();
+        if (Native.SIZEOF_SIZE_T == 4) {
+            memory.putInt(memoryPosition + Native.MSGHDR_OFFSETOF_MSG_CONTROL, (int) controlAddress);
+            memory.putInt(memoryPosition + Native.MSGHDR_OFFSETOF_MSG_CONTROLLEN, controlLength);
+        } else {
+            assert Native.SIZEOF_SIZE_T == 8;
+            memory.putLong(memoryPosition + Native.MSGHDR_OFFSETOF_MSG_CONTROL, controlAddress);
+            memory.putLong(memoryPosition + Native.MSGHDR_OFFSETOF_MSG_CONTROLLEN, controlLength);
+        }
+        memory.putInt(memoryPosition + Native.MSGHDR_OFFSETOF_MSG_FLAGS, 0);
+    }
+
+    /**
+     * Returns {@code msg_flags}, which the kernel set once the message was received.
+     */
+    static int flags(ByteBuffer memory) {
+        return memory.getInt(memory.position() + Native.MSGHDR_OFFSETOF_MSG_FLAGS);
+    }
+
+    /**
+     * Returns {@code msg_controllen}, which the kernel set to the length of the control messages it returned.
+     */
+    static long controlLength(ByteBuffer memory) {
+        int memoryPosition = memory.position();
+        return Native.SIZEOF_SIZE_T == 4
+                ? memory.getInt(memoryPosition + Native.MSGHDR_OFFSETOF_MSG_CONTROLLEN) & 0xFFFFFFFFL
+                : memory.getLong(memoryPosition + Native.MSGHDR_OFFSETOF_MSG_CONTROLLEN);
+    }
+
     static void set(ByteBuffer memory, ByteBuffer sockAddrMemory, int addressSize, ByteBuffer iovMemory, int iovLength,
                     ByteBuffer msgControl, int cmsgHdrDataOffset, short segmentSize) {
         set(memory, sockAddrMemory, addressSize, Buffer.memoryAddress(iovMemory), iovLength,
