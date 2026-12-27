@@ -257,6 +257,49 @@ public class StompSubframeDecoderTest {
         assertTrue(contentSubFrame.release());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\uD83D\uDE00", // U+1F600
+            "/queue/\uD83D\uDE00/next",
+            "\uD800\uDC00\uDBFF\uDFFF", // U+10000 and U+10FFFF
+            "a\u00E9\u2116\uD83D\uDE00\u2116\u00E9z" // 1 to 4 bytes per character
+    })
+    void testFourByteUtf8InHeader(String text) {
+        EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(true));
+        try {
+            String frame = "SEND\n" + text + ':' + text + "\nnext:value\n\n\0";
+            channel.writeInbound(Unpooled.copiedBuffer(frame, UTF_8));
+
+            StompHeadersSubframe headers = channel.readInbound();
+            assertThat(headers.decoderResult().isSuccess()).isTrue();
+            assertThat(headers.headers().getAsString(text)).isEqualTo(text);
+            assertThat(headers.headers().getAsString("next")).isEqualTo("value");
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void testInvalidFourByteUtf8InHeader() {
+        EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(true));
+        try {
+            ByteBuf incoming = Unpooled.buffer();
+            incoming.writeCharSequence("SEND\noverlong:", UTF_8);
+            incoming.writeInt(0xF08080AF); // '/' in 4 bytes
+            incoming.writeCharSequence("a\ntoo-large:", UTF_8);
+            incoming.writeInt(0xF4908080); // U+110000
+            incoming.writeCharSequence("b\n\n\0", UTF_8);
+            channel.writeInbound(incoming);
+
+            StompHeadersSubframe headers = channel.readInbound();
+            assertThat(headers.decoderResult().isSuccess()).isTrue();
+            assertThat(headers.headers().getAsString("overlong")).isEqualTo("\uFFFDa");
+            assertThat(headers.headers().getAsString("too-large")).isEqualTo("\uFFFDb");
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
     @Test
     void testFrameWithContentLengthAndWithoutNullEnding() {
         channel = new EmbeddedChannel(new StompSubframeDecoder(true));
