@@ -652,14 +652,15 @@ public class FixedCompositeByteBufTest {
                 buffer(3).writeBytes(new byte[] { 'y', 5, 6 }),
                 directBuffer(2).writeBytes(new byte[] { 7, 8 }));
         buf2.readerIndex(1);
-        ByteBuf buf3 = directBuffer(7).writeBytes(new byte[] { 'z', 'z', 'z', 9, 10, 11, 12 });
+        // Has more than 8 readable bytes so that the multi-byte getters also read from within a single component.
+        ByteBuf buf3 = directBuffer(12).writeBytes(new byte[] { 'z', 'z', 'z', 9, 10, 11, 12, 13, 14, 15, 16, 17 });
         buf3.readerIndex(3);
         ByteBuf buf = newBuffer(buf1, buf2, buf3);
-        byte[] expected = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+        byte[] expected = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17 };
+        ByteBuf expectedBuf = wrappedBuffer(expected);
         try {
             assertThat(buf2.nioBufferCount()).isGreaterThan(1);
             assertThat(buf.capacity()).isEqualTo(expected.length);
-            ByteBuf expectedBuf = wrappedBuffer(expected);
             for (int index = 0; index < expected.length; index++) {
                 assertThat(buf.getByte(index)).isEqualTo(expected[index]);
                 if (index + 2 <= expected.length) {
@@ -709,6 +710,7 @@ public class FixedCompositeByteBufTest {
             }
         } finally {
             buf.release();
+            expectedBuf.release();
         }
     }
 }
