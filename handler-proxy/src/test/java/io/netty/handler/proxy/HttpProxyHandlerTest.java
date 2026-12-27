@@ -366,4 +366,30 @@ public class HttpProxyHandlerTest {
         msg.release();
         assertThat(channel.finishAndReleaseAll()).isFalse();
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "200 OK", "201 Created", "204 No Content" })
+    public void testSuccessfulConnectResponse(String status) {
+        HttpProxyHandler handler = new HttpProxyHandler(new InetSocketAddress(NetUtil.LOCALHOST, 8080));
+        final AtomicBoolean active = new AtomicBoolean();
+        EmbeddedChannel channel = new EmbeddedChannel(handler) {
+            @Override
+            public boolean isActive() {
+                return active.get();
+            }
+        };
+        channel.connect(new InetSocketAddress(NetUtil.LOCALHOST, 443));
+        active.set(true);
+        channel.pipeline().fireChannelActive();
+        ByteBuf connectRequest = channel.readOutbound();
+        connectRequest.release();
+
+        channel.writeInbound(Unpooled.copiedBuffer("HTTP/1.1 " + status + "\r\n\r\nhello", CharsetUtil.US_ASCII));
+
+        assertThat(handler.connectFuture().isSuccess()).isTrue();
+        ByteBuf tunneled = channel.readInbound();
+        assertThat(tunneled.toString(CharsetUtil.US_ASCII)).isEqualTo("hello");
+        tunneled.release();
+        assertThat(channel.finishAndReleaseAll()).isFalse();
+    }
 }

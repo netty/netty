@@ -34,6 +34,7 @@ import io.netty.handler.codec.http.HttpHeadersFactory;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
@@ -228,7 +229,7 @@ public final class HttpProxyHandler extends ProxyHandler {
             if (status == null) {
                 throw new HttpProxyConnectException(exceptionMessage("missing response"), inboundHeaders);
             }
-            if (status.code() != 200) {
+            if (status.codeClass() != HttpStatusClass.SUCCESS) {
                 throw new HttpProxyConnectException(exceptionMessage("status: " + status), inboundHeaders);
             }
         }

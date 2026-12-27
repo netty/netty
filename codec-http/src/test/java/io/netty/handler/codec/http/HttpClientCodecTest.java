@@ -36,6 +36,8 @@ import io.netty.handler.codec.PrematureChannelClosureException;
 import io.netty.util.CharsetUtil;
 import io.netty.util.NetUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.util.concurrent.CountDownLatch;
@@ -480,5 +482,41 @@ public class HttpClientCodecTest {
         assertEquals(1, buffer.refCnt());
 
         buffer.release();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "200 OK", "201 Created", "204 No Content", "299 Custom" })
+    public void testPassThroughAfterSuccessfulConnect(String status) {
+        EmbeddedChannel ch = new EmbeddedChannel(new HttpClientCodec());
+        assertTrue(ch.writeOutbound(new DefaultFullHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.CONNECT, "example.com:443")));
+        assertTrue(ch.writeInbound(Unpooled.copiedBuffer(
+                "HTTP/1.1 " + status + "\r\nContent-Length: 2\r\n\r\nhello", CharsetUtil.US_ASCII)));
+
+        assertInstanceOf(HttpResponse.class, ch.readInbound());
+        LastHttpContent last = assertInstanceOf(LastHttpContent.class, ch.readInbound());
+        assertEquals(0, last.content().readableBytes());
+        last.release();
+        ByteBuf tunneled = assertInstanceOf(ByteBuf.class, ch.readInbound());
+        assertEquals("hello", tunneled.toString(CharsetUtil.US_ASCII));
+        tunneled.release();
+        assertTrue(ch.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testNoPassThroughAfterFailedConnect() {
+        EmbeddedChannel ch = new EmbeddedChannel(new HttpClientCodec());
+        assertTrue(ch.writeOutbound(new DefaultFullHttpRequest(
+                HttpVersion.HTTP_1_1, HttpMethod.CONNECT, "example.com:443")));
+        assertTrue(ch.writeInbound(Unpooled.copiedBuffer(
+                "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 5\r\n\r\nhello",
+                CharsetUtil.US_ASCII)));
+
+        assertInstanceOf(HttpResponse.class, ch.readInbound());
+        LastHttpContent last = assertInstanceOf(LastHttpContent.class, ch.readInbound());
+        assertEquals("hello", last.content().toString(CharsetUtil.US_ASCII));
+        last.release();
+        assertNull(ch.readInbound());
+        assertTrue(ch.finishAndReleaseAll());
     }
 }
