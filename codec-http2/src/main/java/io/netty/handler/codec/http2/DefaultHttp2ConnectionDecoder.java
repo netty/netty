@@ -512,6 +512,14 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                     validateRequiredPseudoHeaders(connection.isServer(), stream.id(), headers);
                 }
                 if (validateHeaders) {
+                    if (connection.isServer() && headers.contains(PseudoHeaderName.PROTOCOL.value()) &&
+                            !connection.local().connectProtocolEnabled()) {
+                        // RFC 8441, Section 3: Extended CONNECT is only valid after the server enabled it via
+                        // SETTINGS_ENABLE_CONNECT_PROTOCOL=1. Treat it as a malformed request otherwise.
+                        throw streamError(stream.id(), PROTOCOL_ERROR,
+                                "Extended CONNECT with :protocol received without " +
+                                        "SETTINGS_ENABLE_CONNECT_PROTOCOL enabled by the server");
+                    }
                     //Enforce RFC 9113 section 8.3: Reject wrong direction pseudo-headers
                     //https://github.com/netty/netty/issues/17449
                     validatePseudoHeadersDirection(connection.isServer(), streamId, headers);

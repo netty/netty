@@ -1127,4 +1127,46 @@ public class DefaultHttp2ConnectionEncoderTest {
         }
         assertFalse(encoder.writeSettingsAck(ctx, newPromise()).isSuccess());
     }
+
+    @Test
+    public void extendedConnectRequiresServerConnectProtocolSetting() throws Exception {
+        connection = new DefaultHttp2Connection(false);
+        connection.remote().flowController(remoteFlow);
+        encoder = new DefaultHttp2ConnectionEncoder(connection, writer);
+        encoder.lifecycleManager(lifecycleManager);
+
+        Http2Headers headers = new DefaultHttp2Headers().method("CONNECT").scheme("https")
+                .authority("example.org").path("/chat");
+        headers.add(Http2Headers.PseudoHeaderName.PROTOCOL.value(), "websocket");
+        int streamId = connection.local().incrementAndGetNextStreamId();
+
+        ChannelPromise rejected = newPromise();
+        encoder.writeHeaders(ctx, streamId, headers, 0, false, rejected);
+        assertFalse(rejected.isSuccess());
+        assertInstanceOf(Http2Exception.StreamException.class, rejected.cause());
+        assertEquals(PROTOCOL_ERROR, ((Http2Exception) rejected.cause()).error());
+        verify(writer, never()).writeHeaders(eq(ctx), eq(streamId), eq(headers), anyInt(), anyBoolean(),
+                any(ChannelPromise.class));
+
+        encoder.remoteSettings(new Http2Settings().connectProtocolEnabled(true));
+
+        ChannelPromise accepted = newPromise();
+        encoder.writeHeaders(ctx, streamId, headers, 0, false, accepted);
+        assertTrue(accepted.isSuccess());
+        verify(writer).writeHeaders(eq(ctx), eq(streamId), eq(headers), eq(0), eq(false), eq(accepted));
+    }
+
+    @Test
+    public void connectProtocolSettingCannotBeDisabledAfterEnabled() {
+        ChannelPromise enabled = newPromise();
+        encoder.writeSettings(ctx, new Http2Settings().connectProtocolEnabled(true), enabled);
+        assertTrue(enabled.isSuccess());
+
+        ChannelPromise disabled = newPromise();
+        encoder.writeSettings(ctx, new Http2Settings().connectProtocolEnabled(false), disabled);
+        assertFalse(disabled.isSuccess());
+        assertInstanceOf(Http2Exception.class, disabled.cause());
+        assertEquals(PROTOCOL_ERROR, ((Http2Exception) disabled.cause()).error());
+        verify(writer, times(1)).writeSettings(eq(ctx), any(Http2Settings.class), any(ChannelPromise.class));
+    }
 }

@@ -85,6 +85,14 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
 
     @Override
     public void remoteSettings(Http2Settings settings) throws Http2Exception {
+        Boolean connectProtocolEnabled = settings.connectProtocolEnabled();
+        if (connectProtocolEnabled != null) {
+            validateConnectProtocolEnabled(connection.remote(), connectProtocolEnabled);
+            if (connectProtocolEnabled) {
+                connection.remote().connectProtocolEnabled(true);
+            }
+        }
+
         Boolean pushEnabled = settings.pushEnabled();
         Http2FrameWriter.Configuration config = configuration();
         Http2HeadersEncoder.Configuration outboundHeaderConfig = config.headersConfiguration();
@@ -198,6 +206,13 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
                                         final boolean exclusive, final int padding,
                                         final boolean endOfStream, ChannelPromise promise) {
         try {
+            if (!connection.isServer() && headers.contains(Http2Headers.PseudoHeaderName.PROTOCOL.value()) &&
+                    !connection.remote().connectProtocolEnabled()) {
+                // RFC 8441, Section 3: a client may only use Extended CONNECT after the server enabled it.
+                throw streamError(streamId, PROTOCOL_ERROR,
+                        "Extended CONNECT requires SETTINGS_ENABLE_CONNECT_PROTOCOL=1 from the server");
+            }
+
             Http2Stream stream = connection.stream(streamId);
             if (stream == null) {
                 try {
@@ -297,19 +312,27 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
     @Override
     public ChannelFuture writeSettings(ChannelHandlerContext ctx, Http2Settings settings,
             ChannelPromise promise) {
+        final Boolean connectProtocolEnabled = settings.connectProtocolEnabled();
         try {
             Boolean pushEnabled = settings.pushEnabled();
             if (pushEnabled != null && connection.isServer()) {
                 throw connectionError(PROTOCOL_ERROR, "Server sending SETTINGS frame with ENABLE_PUSH specified");
             }
+            if (connectProtocolEnabled != null) {
+                validateConnectProtocolEnabled(connection.local(), connectProtocolEnabled);
+            }
         } catch (Throwable e) {
             return promise.setFailure(e);
         }
-
         final OutstandingLocalSettings outstandingLocalSettings = new OutstandingLocalSettings(settings);
         outstandingLocalSettingsQueue.add(outstandingLocalSettings);
         final ChannelPromise writePromise = promise.unvoid();
         final ChannelFuture future = frameWriter.writeSettings(ctx, settings, writePromise);
+        if (connectProtocolEnabled != null && connectProtocolEnabled && future.cause() == null) {
+            // RFC 8441, Section 3: remember that we enabled Extended CONNECT so we can accept it on the server
+            // side as soon as the peer could have received our SETTINGS.
+            connection.local().connectProtocolEnabled(true);
+        }
         if (future.isDone()) {
             outstandingLocalSettings.operationComplete(future);
         } else {
@@ -437,6 +460,15 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
             throw new IllegalArgumentException(message);
         }
         return stream;
+    }
+
+    private static void validateConnectProtocolEnabled(Http2Connection.Endpoint<?> endpoint, boolean enabled)
+            throws Http2Exception {
+        if (!enabled && endpoint.connectProtocolEnabled()) {
+            // RFC 8441, Section 3: a sender MUST NOT send SETTINGS_ENABLE_CONNECT_PROTOCOL=0 after sending 1.
+            throw connectionError(PROTOCOL_ERROR,
+                    "Endpoint sent SETTINGS_ENABLE_CONNECT_PROTOCOL=0 after previously sending 1");
+        }
     }
 
     private final class OutstandingLocalSettings implements ChannelFutureListener {

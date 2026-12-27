@@ -189,6 +189,27 @@ public interface Http2Connection {
         boolean allowPushTo();
 
         /**
+         * Returns the <a href="https://www.rfc-editor.org/rfc/rfc8441.html#section-3">
+         * SETTINGS_ENABLE_CONNECT_PROTOCOL</a> value sent by this endpoint. The initial value must be {@code false}.
+         * <p>
+         * This method should only be called by Netty (not users) as a result of sending or receiving a
+         * {@code SETTINGS} frame.
+         */
+        default boolean connectProtocolEnabled() {
+            return false;
+        }
+
+        /**
+         * Sets the <a href="https://www.rfc-editor.org/rfc/rfc8441.html#section-3">
+         * SETTINGS_ENABLE_CONNECT_PROTOCOL</a> value sent by this endpoint.
+         * <p>
+         * This method should only be called by Netty (not users) as a result of sending or receiving a
+         * {@code SETTINGS} frame.
+         */
+        default void connectProtocolEnabled(boolean enabled) {
+        }
+
+        /**
          * Gets the number of active streams (i.e. {@code OPEN} or {@code HALF CLOSED}) that were created by this
          * endpoint.
          */

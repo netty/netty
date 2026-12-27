@@ -484,6 +484,71 @@ public class Http2FrameCodecTest {
     }
 
     @Test
+    public void extendedConnectRejectedWithoutServerConnectProtocolSetting() throws Exception {
+        setUp(Http2FrameCodecBuilder.forServer(), new Http2Settings());
+        frameInboundWriter.writeInboundHeaders(3, extendedConnectHeaders(), 0, false);
+
+        Http2FrameStreamException e = assertThrows(Http2FrameStreamException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                inboundHandler.checkException();
+            }
+        });
+        assertEquals(Http2Error.PROTOCOL_ERROR, e.error());
+        Object msg;
+        while ((msg = inboundHandler.readInboundMessageOrUserEvent()) != null) {
+            assertFalse(msg instanceof Http2HeadersFrame);
+            ReferenceCountUtil.release(msg);
+        }
+    }
+
+    @Test
+    public void extendedConnectAcceptedWithServerConnectProtocolSetting() throws Exception {
+        setUp(Http2FrameCodecBuilder.forServer(), new Http2Settings().connectProtocolEnabled(true));
+        frameInboundWriter.writeInboundHeaders(3, extendedConnectHeaders(), 0, false);
+
+        Http2HeadersFrame headersFrame = null;
+        Object msg;
+        while ((msg = inboundHandler.readInboundMessageOrUserEvent()) != null) {
+            if (msg instanceof Http2HeadersFrame) {
+                headersFrame = (Http2HeadersFrame) msg;
+            } else {
+                ReferenceCountUtil.release(msg);
+            }
+        }
+        assertNotNull(headersFrame);
+        assertEquals("websocket", headersFrame.headers().get(Http2Headers.PseudoHeaderName.PROTOCOL.value())
+                .toString());
+    }
+
+    @Test
+    public void clientRejectsExtendedConnectUntilServerEnablesConnectProtocol() throws Exception {
+        setUp(Http2FrameCodecBuilder.forClient(), new Http2Settings(), false);
+
+        Http2Headers headers = extendedConnectHeaders();
+        Http2FrameStream stream = frameCodec.newStream();
+        ChannelFuture rejectedFuture = channel.writeAndFlush(
+                new DefaultHttp2HeadersFrame(headers, false).stream(stream));
+        assertTrue(rejectedFuture.isDone());
+        assertFalse(rejectedFuture.isSuccess());
+        assertInstanceOf(Http2Exception.StreamException.class, rejectedFuture.cause());
+        assertEquals(Http2Error.PROTOCOL_ERROR, ((Http2Exception) rejectedFuture.cause()).error());
+
+        frameInboundWriter.writeInboundSettings(new Http2Settings().connectProtocolEnabled(true));
+
+        Http2FrameStream stream2 = frameCodec.newStream();
+        ChannelFuture accepted = channel.writeAndFlush(new DefaultHttp2HeadersFrame(headers, false).stream(stream2));
+        assertTrue(accepted.isSuccess());
+    }
+
+    private static Http2Headers extendedConnectHeaders() {
+        Http2Headers headers = new DefaultHttp2Headers().method(HttpMethod.CONNECT.asciiName())
+                .scheme(HttpScheme.HTTPS.name()).authority("example.org").path("/chat");
+        headers.add(Http2Headers.PseudoHeaderName.PROTOCOL.value(), "websocket");
+        return headers;
+    }
+
+    @Test
     public void receiveRstStream() throws Exception {
         frameInboundWriter.writeInboundHeaders(3, request, 31, false);
 
