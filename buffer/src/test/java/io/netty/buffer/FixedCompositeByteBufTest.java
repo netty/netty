@@ -28,6 +28,7 @@ import java.nio.ByteBuffer;
 import java.nio.ReadOnlyBufferException;
 import java.nio.channels.ScatteringByteChannel;
 import java.nio.charset.Charset;
+import java.util.Arrays;
 
 import static io.netty.buffer.Unpooled.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -636,6 +637,76 @@ public class FixedCompositeByteBufTest {
         ByteBuf buf = wrappedUnmodifiableBuffer(buf1, buf2);
         try {
             assertThat(buf.toString(CharsetUtil.US_ASCII)).isEqualTo("AAAABBBB");
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testRespectsReaderIndexOfComponentsForAllRanges() {
+        ByteBuf buf1 = buffer(6).writeBytes(new byte[] { 'x', 'x', 1, 2, 3, 4 });
+        buf1.readerIndex(2);
+        // A component that itself consists of more than one NIO buffer.
+        CompositeByteBuf buf2 = compositeBuffer();
+        buf2.addComponents(true,
+                buffer(3).writeBytes(new byte[] { 'y', 5, 6 }),
+                directBuffer(2).writeBytes(new byte[] { 7, 8 }));
+        buf2.readerIndex(1);
+        ByteBuf buf3 = directBuffer(7).writeBytes(new byte[] { 'z', 'z', 'z', 9, 10, 11, 12 });
+        buf3.readerIndex(3);
+        ByteBuf buf = newBuffer(buf1, buf2, buf3);
+        byte[] expected = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+        try {
+            assertThat(buf2.nioBufferCount()).isGreaterThan(1);
+            assertThat(buf.capacity()).isEqualTo(expected.length);
+            ByteBuf expectedBuf = wrappedBuffer(expected);
+            for (int index = 0; index < expected.length; index++) {
+                assertThat(buf.getByte(index)).isEqualTo(expected[index]);
+                if (index + 2 <= expected.length) {
+                    assertThat(buf.getShort(index)).isEqualTo(expectedBuf.getShort(index));
+                    assertThat(buf.getShortLE(index)).isEqualTo(expectedBuf.getShortLE(index));
+                }
+                if (index + 3 <= expected.length) {
+                    assertThat(buf.getUnsignedMedium(index)).isEqualTo(expectedBuf.getUnsignedMedium(index));
+                    assertThat(buf.getUnsignedMediumLE(index)).isEqualTo(expectedBuf.getUnsignedMediumLE(index));
+                }
+                if (index + 4 <= expected.length) {
+                    assertThat(buf.getInt(index)).isEqualTo(expectedBuf.getInt(index));
+                    assertThat(buf.getIntLE(index)).isEqualTo(expectedBuf.getIntLE(index));
+                }
+                if (index + 8 <= expected.length) {
+                    assertThat(buf.getLong(index)).isEqualTo(expectedBuf.getLong(index));
+                    assertThat(buf.getLongLE(index)).isEqualTo(expectedBuf.getLongLE(index));
+                }
+            }
+
+            for (int index = 0; index < expected.length; index++) {
+                for (int length = 0; length <= expected.length - index; length++) {
+                    byte[] expectedRange = Arrays.copyOfRange(expected, index, index + length);
+
+                    byte[] array = new byte[length];
+                    buf.getBytes(index, array);
+                    assertThat(array).containsExactly(expectedRange);
+
+                    ByteBuffer nioBuffer = ByteBuffer.allocate(length);
+                    buf.getBytes(index, nioBuffer);
+                    assertThat(nioBuffer.array()).containsExactly(expectedRange);
+
+                    ByteBuf dst = buffer(length);
+                    try {
+                        buf.getBytes(index, dst, length);
+                        assertThat(ByteBufUtil.getBytes(dst)).containsExactly(expectedRange);
+                    } finally {
+                        dst.release();
+                    }
+
+                    ByteBuffer merged = ByteBuffer.allocate(length);
+                    for (ByteBuffer b : buf.nioBuffers(index, length)) {
+                        merged.put(b);
+                    }
+                    assertThat(merged.array()).containsExactly(expectedRange);
+                }
+            }
         } finally {
             buf.release();
         }
