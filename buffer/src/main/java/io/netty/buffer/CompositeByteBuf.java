@@ -702,7 +702,8 @@ public class CompositeByteBuf extends AbstractReferenceCountedByteBuf implements
             }
             ByteBuf s = c.buf;
             int localRStart = c.idx(length + rEnd);
-            int localLength = Math.min(length, localRStart), localIndex = localRStart - localLength;
+            // Only the bytes of this component between its offset and the end of the range may be visited.
+            int localLength = Math.min(length, length + rEnd - c.offset), localIndex = localRStart - localLength;
             // avoid additional checks in AbstractByteBuf case
             int result = s instanceof AbstractByteBuf
                 ? ((AbstractByteBuf) s).forEachByteDesc0(localRStart - 1, localIndex, processor)
