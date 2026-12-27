@@ -22,7 +22,9 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.FixedRecvByteBufAllocator;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.socket.DatagramPacket;
@@ -106,6 +108,8 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
                         .bufferGroupId(bgid)
                         .bufferRingSize((short) 16)
                         .batchSize(8)
+                        // We only use a multishot recvmsg with buffer rings that are not incremental.
+                        .incremental(false)
                         .allocator(new IoUringFixedBufferRingAllocator(32))
                         .build());
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, IoUringIoHandler.newFactory(config));
@@ -156,6 +160,8 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
                         .bufferGroupId(bgid)
                         .bufferRingSize((short) 16)
                         .batchSize(8)
+                        // We only use a multishot recvmsg with buffer rings that are not incremental.
+                        .incremental(false)
                         .allocator(new IoUringFixedBufferRingAllocator(bufferSize))
                         .build());
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, IoUringIoHandler.newFactory(config));
@@ -166,6 +172,9 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
             List<Integer> received = Collections.synchronizedList(new ArrayList<>());
             sc = new Bootstrap().group(group).channel(IoUringDatagramChannel.class)
                     .option(IoUringChannelOption.UDP_GRO, true)
+                    // Only used if we don't receive with the buffer ring. It is too small for even one datagram, so we
+                    // would receive nothing at all and so notice.
+                    .option(ChannelOption.RECVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(256))
                     .option(IoUringChannelOption.IO_URING_BUFFER_GROUP_ID, bgid)
                     .handler(new SimpleChannelInboundHandler<DatagramPacket>() {
                         @Override
