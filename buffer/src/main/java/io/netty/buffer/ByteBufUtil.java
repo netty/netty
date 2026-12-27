@@ -860,12 +860,16 @@ public final class ByteBufUtil {
      * Encode a {@link CharSequence} in <a href="https://en.wikipedia.org/wiki/UTF-8">UTF-8</a> and write
      * it into {@code reserveBytes} of a {@link ByteBuf}.
      * <p>
-     * The {@code reserveBytes} must be computed (ie eagerly using {@link #utf8MaxBytes(CharSequence)}
-     * or exactly with {@link #utf8Bytes(CharSequence)}) to ensure this method to not fail: for performance reasons
-     * the index checks will be performed using just {@code reserveBytes}.<br>
+     * The {@code reserveBytes} should be computed (ie eagerly using {@link #utf8MaxBytes(CharSequence)}
+     * or exactly with {@link #utf8Bytes(CharSequence)}): for performance reasons the buffer is made writable for
+     * {@code reserveBytes} first. If the encoded bytes may not fit, they are counted and the buffer is expanded
+     * further if {@code reserveBytes} is too small.<br>
      * This method returns the actual number of bytes written.
+     *
+     * @throws IllegalArgumentException if {@code reserveBytes} is negative
      */
     public static int reserveAndWriteUtf8(ByteBuf buf, CharSequence seq, int reserveBytes) {
+        checkPositiveOrZero(reserveBytes, "reserveBytes");
         return reserveAndWriteUtf8Seq(buf, seq, 0, seq.length(), reserveBytes);
     }
 
@@ -875,8 +879,10 @@ public final class ByteBufUtil {
      * subsequence object allocation if possible.
      *
      * @return actual number of bytes written
+     * @throws IllegalArgumentException if {@code reserveBytes} is negative
      */
     public static int reserveAndWriteUtf8(ByteBuf buf, CharSequence seq, int start, int end, int reserveBytes) {
+        checkPositiveOrZero(reserveBytes, "reserveBytes");
         return reserveAndWriteUtf8Seq(buf, checkCharSequenceBounds(seq, start, end), start, end, reserveBytes);
     }
 
@@ -888,6 +894,15 @@ public final class ByteBufUtil {
             } else if (buf instanceof AbstractByteBuf) {
                 AbstractByteBuf byteBuf = (AbstractByteBuf) buf;
                 byteBuf.ensureWritable0(reserveBytes);
+                // The fast-path writers do not check bounds, so the encoded bytes must fit even if reserveBytes is
+                // too small. Only count the bytes if the worst case does not fit already.
+                if ((long) byteBuf.capacity() - byteBuf.writerIndex < (long) (end - start) * MAX_BYTES_PER_CHAR_UTF8) {
+                    int bytes = utf8ByteCount(seq, start, end);
+                    if (bytes > reserveBytes) {
+                        byteBuf.ensureWritable0(bytes);
+                        reserveBytes = bytes;
+                    }
+                }
                 int written = writeUtf8(byteBuf, byteBuf.writerIndex, reserveBytes, seq, start, end);
                 byteBuf.writerIndex += written;
                 return written;
