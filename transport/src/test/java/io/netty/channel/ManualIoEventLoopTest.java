@@ -18,6 +18,7 @@ package io.netty.channel;
 import io.netty.channel.local.LocalIoHandler;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.MockTicker;
 import io.netty.util.concurrent.Ticker;
 import io.netty.util.internal.ThreadExecutorMap;
@@ -29,6 +30,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -102,6 +104,66 @@ public class ManualIoEventLoopTest {
         assertTrue(eventLoop.isShuttingDown());
         // we expect wakeup to be called!
         assertEquals(1, semaphore.availablePermits());
+    }
+
+    @ParameterizedTest
+    @EnumSource(RealHandler.class)
+    public void testRegisterIsRejectedOnceShuttingDown(RealHandler realHandler) throws Exception {
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(), realHandler.factory);
+        NoopIoHandle duringShutdown = new NoopIoHandle();
+        NoopIoHandle afterTermination = new NoopIoHandle();
+        try {
+            eventLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+
+            Future<IoRegistration> future = eventLoop.register(duringShutdown);
+            assertTrue(future.isDone());
+            assertThat(future.cause()).isInstanceOf(RejectedExecutionException.class);
+            assertFalse(duringShutdown.registered);
+
+            while (!eventLoop.isTerminated()) {
+                eventLoop.runNow();
+            }
+
+            future = eventLoop.register(afterTermination);
+            assertTrue(future.isDone());
+            assertThat(future.cause()).isInstanceOf(RejectedExecutionException.class);
+            assertFalse(afterTermination.registered);
+        } finally {
+            eventLoop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+            while (!eventLoop.isTerminated()) {
+                eventLoop.runNow();
+            }
+        }
+    }
+
+    private enum RealHandler {
+        NIO(NioIoHandler.newFactory()),
+        LOCAL(LocalIoHandler.newFactory());
+
+        final IoHandlerFactory factory;
+
+        RealHandler(IoHandlerFactory factory) {
+            this.factory = factory;
+        }
+    }
+
+    private static final class NoopIoHandle implements IoHandle {
+        boolean registered;
+
+        @Override
+        public void handle(IoRegistration registration, IoEvent ioEvent) {
+            // NOOP
+        }
+
+        @Override
+        public void registered() {
+            registered = true;
+        }
+
+        @Override
+        public void close() {
+            // NOOP
+        }
     }
 
     @Test
