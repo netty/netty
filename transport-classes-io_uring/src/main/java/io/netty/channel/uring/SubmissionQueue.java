@@ -209,8 +209,40 @@ final class SubmissionQueue {
     }
 
     long addEventFdRead(int fd, long bufferAddress, int pos, int limit, long udata) {
-        return enqueueSqe(Native.IORING_OP_READ, (byte) 0, (short) 0, fd, 0, bufferAddress + pos, limit - pos,
+        return addEventFdRead((byte) 0, fd, bufferAddress, pos, limit, udata);
+    }
+
+    private long addEventFdRead(byte flags, int fd, long bufferAddress, int pos, int limit, long udata) {
+        return enqueueSqe(Native.IORING_OP_READ, flags, (short) 0, fd, 0, bufferAddress + pos, limit - pos,
                 0, udata, (short) 0, (short) 0, 0, 0);
+    }
+
+    /**
+     * Add a read of the eventfd, and link an {@code IORING_OP_TIMEOUT} to it that uses the
+     * {@code __kernel_timespec} at {@code timespecAddress}. The timeout is only started once the read completed.
+     * Both are always submitted together, as otherwise the link would be lost.
+     *
+     * @return the {@code udata} of the read.
+     */
+    long addEventFdReadWithLinkedTimeout(int fd, long bufferAddress, int pos, int limit, long udata,
+                                         long timespecAddress, long timeoutUdata) {
+        // Make room for both, so they end up in the same submission.
+        while (remaining() < 2) {
+            if (submit() == 0) {
+                throw new RuntimeException("SQ ring full and no submissions accepted");
+            }
+        }
+        addEventFdRead((byte) Native.IOSQE_LINK, fd, bufferAddress, pos, limit, udata);
+        addTimeout(timespecAddress, timeoutUdata);
+        return udata;
+    }
+
+    // Mimic what liburing does:
+    // https://github.com/axboe/liburing/blob/liburing-2.8/src/include/liburing.h#L654
+    private long addTimeout(long timespecAddress, long udata) {
+        // A count (off) of 0 means it only completes once the timer expired.
+        return enqueueSqe(Native.IORING_OP_TIMEOUT, (byte) 0, (short) 0, -1, 0, timespecAddress, 1, 0,
+                udata, (short) 0, (short) 0, 0, 0);
     }
 
     // Mimic what liburing does:

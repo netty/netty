@@ -83,6 +83,10 @@ public final class IoUringIoHandler implements IoHandler {
     private static final long INVALID_ID = 0;
     private static final long EVENTFD_TOKEN = PendingOpMap.token(1);
     private static final long RINGFD_TOKEN = PendingOpMap.token(2);
+    // Used for the IORING_OP_TIMEOUT that we link to the eventfd read if the minimum wait time is used.
+    private static final long WAKEUP_TIMEOUT_TOKEN = PendingOpMap.token(3);
+    // A __kernel_timespec is two 64-bit fields.
+    private static final int KERNEL_TIMESPEC_SIZE = 16;
     private static final long DESTROY_DRAIN_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final ThreadAwareExecutor executor;
@@ -138,8 +142,12 @@ public final class IoUringIoHandler implements IoHandler {
         registrations = new IntObjectHashMap<>();
         pendingOps = new PendingOpMap(IoUring.DEFAULT_PENDING_OPS_INITIAL_CAPACITY);
         eventfd = Native.newBlockingEventFd();
-        eventfdReadBufCleanable = Buffer.allocateDirectBufferWithNativeOrder(Long.BYTES);
+        // The 8 bytes for the eventfd read are followed by a zeroed __kernel_timespec for the IORING_OP_TIMEOUT that
+        // we link to the read if the minimum wait time is used, see submitEventFdRead().
+        eventfdReadBufCleanable = Buffer.allocateDirectBufferWithNativeOrder(Long.BYTES + KERNEL_TIMESPEC_SIZE);
         eventfdReadBuf = eventfdReadBufCleanable.buffer();
+        // The memory may not be zeroed, so set tv_sec and tv_nsec of the __kernel_timespec explicitly.
+        eventfdReadBuf.putLong(Long.BYTES, 0).putLong(Long.BYTES * 2, 0);
         eventfdReadBufAddress = Buffer.memoryAddress(eventfdReadBuf);
         iovArray = new IoUringSharedIovArray(IoUring.NUM_ELEMENTS_IOVEC);
         minWaitTimeoutMicros = config.minWaitTimeoutMicros();
@@ -295,6 +303,10 @@ public final class IoUringIoHandler implements IoHandler {
                 pendingDrains--;
                 return false;
             }
+            if (udata == WAKEUP_TIMEOUT_TOKEN) {
+                // Only there to wake us up, see submitEventFdRead(). res is -ETIME, or -ECANCELED if the read failed.
+                return false;
+            }
             if (udata >= 0) {
                 handleFastPath(res, flags, udata, extraCqeData);
                 return true;
@@ -382,8 +394,29 @@ public final class IoUringIoHandler implements IoHandler {
 
     private void submitEventFdRead() {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
-        eventfdReadSubmitted = submissionQueue.addEventFdRead(
-                eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN);
+        if (minWaitTimeoutMicros > 0) {
+            // While we wait for a batch of completions, the completion of the eventfd read alone does not wake us up
+            // before the minimum wait time expired. As wakeup() must make us return as soon as possible, for example
+            // because a task was scheduled from another thread that needs to run before the minimum wait time expired,
+            // we link an IORING_OP_TIMEOUT with a timeout of 0 to the read. It is only started once the read completed,
+            // and the expiry of a timeout always wakes up the waiter, no matter how many completions it waits for
+            // (see io_should_wake(...) in the kernel). As the read is linked, the kernel also doesn't use a lazy wakeup
+            // for it, so it completes and starts the timeout right away.
+            //
+            // Linking batchSize - 1 NOPs to the read would also work, but would need batchSize - 1 submissions and
+            // completions for every wakeup, and may not even fit in the submission queue. The timeout needs just one.
+            //
+            // If the eventfd was written to just before we block, the kernel may start the timeout before it begins
+            // to wait, and it may expire before the kernel remembers how many timeouts expired so far. We then only
+            // wake up once the minimum wait time expired, like without the timeout. This needs a very small window,
+            // and is still bounded by the minimum wait time.
+            eventfdReadSubmitted = submissionQueue.addEventFdReadWithLinkedTimeout(
+                    eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN,
+                    eventfdReadBufAddress + Long.BYTES, WAKEUP_TIMEOUT_TOKEN);
+        } else {
+            eventfdReadSubmitted = submissionQueue.addEventFdRead(
+                    eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN);
+        }
     }
 
     private void submitAndWait(SubmissionQueue submissionQueue, long timeoutNanos) {

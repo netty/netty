@@ -263,13 +263,16 @@ public final class IoUringIoHandlerConfig {
      * When the event loop blocks, it waits up to {@code minWaitTimeout} for {@code batchSize} completions. Once
      * {@code minWaitTimeout} expired, it wakes up as soon as there is at least one completion. This means fewer wakeups
      * and bigger batches of completions to process, but it may also delay the processing of a completion by up to
-     * {@code minWaitTimeout}. This also applies to tasks that are submitted from other threads, as waking up the event
-     * loop for them is just another completion: while the event loop is blocked, they may wait for up to
-     * {@code minWaitTimeout} before they run. It is not used if the event loop needs to wake up before
-     * {@code minWaitTimeout} expired, for example to run a scheduled task.
+     * {@code minWaitTimeout}. This does not apply to waking up the event loop, for example for tasks that are
+     * submitted from other threads, or for scheduled tasks that need to run before {@code minWaitTimeout} expired: the
+     * event loop still wakes up for them right away. Each such wakeup needs one more submission and completion. If the
+     * event loop already knows that it needs to wake up before {@code minWaitTimeout} expired, for example to run a
+     * scheduled task that is due, it does not wait for a batch at all.
      * <p>
      * This needs {@link #setSingleIssuer(boolean) setSingleIssuer(true)}, which is the default: up to Linux 7.0 the
      * kernel may not wake up for a single completion after {@code minWaitTimeout} expired otherwise.
+     * <p>
+     * This also needs a {@link #setRingSize(int) ring size} of at least {@code 2}.
      * <p>
      * This is disabled by default, and a {@code minWaitTimeout} of {@code 0} disables it again.
      *
@@ -375,6 +378,11 @@ public final class IoUringIoHandlerConfig {
             if (!IoUring.isSetupDeferTaskrunSupported()) {
                 throw new UnsupportedOperationException(
                         "setMinWaitTimeout(...) needs IORING_SETUP_DEFER_TASKRUN, which is not supported");
+            }
+            // We need to submit the eventfd read and the linked IORING_OP_TIMEOUT together.
+            if (getRingSize() < 2) {
+                throw new IllegalArgumentException(
+                        "ringSize: " + getRingSize() + " (expected: >= 2 if setMinWaitTimeout(...) is used)");
             }
         }
 
