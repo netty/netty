@@ -867,6 +867,8 @@ public final class ByteBufUtil {
      * This method returns the actual number of bytes written.
      *
      * @throws IllegalArgumentException if {@code reserveBytes} is negative
+     * @throws IndexOutOfBoundsException if the buffer can not be expanded to fit {@code reserveBytes} or the encoded
+     * bytes
      */
     public static int reserveAndWriteUtf8(ByteBuf buf, CharSequence seq, int reserveBytes) {
         checkPositiveOrZero(reserveBytes, "reserveBytes");
@@ -880,6 +882,8 @@ public final class ByteBufUtil {
      *
      * @return actual number of bytes written
      * @throws IllegalArgumentException if {@code reserveBytes} is negative
+     * @throws IndexOutOfBoundsException if the buffer can not be expanded to fit {@code reserveBytes} or the encoded
+     * bytes
      */
     public static int reserveAndWriteUtf8(ByteBuf buf, CharSequence seq, int start, int end, int reserveBytes) {
         checkPositiveOrZero(reserveBytes, "reserveBytes");
@@ -896,14 +900,23 @@ public final class ByteBufUtil {
                 byteBuf.ensureWritable0(reserveBytes);
                 // The fast-path writers do not check bounds, so the encoded bytes must fit even if reserveBytes is
                 // too small. Only count the bytes if the worst case does not fit already.
-                if ((long) byteBuf.capacity() - byteBuf.writerIndex < (long) (end - start) * MAX_BYTES_PER_CHAR_UTF8) {
+                int length = end - start;
+                if ((long) byteBuf.capacity() - byteBuf.writerIndex < (long) length * MAX_BYTES_PER_CHAR_UTF8) {
+                    if (length > Integer.MAX_VALUE / MAX_BYTES_PER_CHAR_UTF8) {
+                        // The count could overflow, so use the slow path, which checks the bounds.
+                        byte[] bytes = seq.subSequence(start, end).toString().getBytes(CharsetUtil.UTF_8);
+                        byteBuf.writeBytes(bytes);
+                        return bytes.length;
+                    }
                     int bytes = utf8ByteCount(seq, start, end);
                     if (bytes > reserveBytes) {
                         byteBuf.ensureWritable0(bytes);
-                        reserveBytes = bytes;
                     }
                 }
-                int written = writeUtf8(byteBuf, byteBuf.writerIndex, reserveBytes, seq, start, end);
+                // The encoded bytes fit into the writable bytes now. Pass all of them as some writers use the
+                // reserved bytes as their limit.
+                int written = writeUtf8(byteBuf, byteBuf.writerIndex, byteBuf.capacity() - byteBuf.writerIndex,
+                        seq, start, end);
                 byteBuf.writerIndex += written;
                 return written;
             } else if (buf instanceof WrappedByteBuf) {

@@ -62,7 +62,7 @@ public class ByteBufUtilTest {
         case DIRECT_POOLED:
             return PooledByteBufAllocator.DEFAULT.directBuffer(capacity);
         case HEAP_POOLED:
-            return PooledByteBufAllocator.DEFAULT.buffer(capacity);
+            return PooledByteBufAllocator.DEFAULT.heapBuffer(capacity);
         case DIRECT_ADAPTIVE:
             return adaptiveByteBufAllocator.directBuffer(capacity);
         case HEAP_ADAPTIVE:
@@ -915,6 +915,21 @@ public class ByteBufUtilTest {
             assertEquals(ascii.length(), ByteBufUtil.reserveAndWriteUtf8(buf, ascii, 1));
             assertThat(buf.writerIndex()).isLessThanOrEqualTo(buf.capacity());
             assertArrayEquals(ascii.toByteArray(), ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesWithEnoughRoom(BufferType bufferType) {
+        String string = "\u00e9\u20ac";
+        byte[] expected = string.getBytes(CharsetUtil.UTF_8);
+        // The buffer has room for the worst case, so the bytes are not counted.
+        ByteBuf buf = buffer(bufferType, 16);
+        try {
+            assertEquals(expected.length, ByteBufUtil.reserveAndWriteUtf8(buf, string, 0));
+            assertArrayEquals(expected, ByteBufUtil.getBytes(buf));
         } finally {
             buf.release();
         }
