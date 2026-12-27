@@ -15,11 +15,13 @@
  */
 package io.netty.buffer;
 
+import io.netty.util.CharsetUtil;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -28,6 +30,7 @@ import java.nio.channels.ScatteringByteChannel;
 import java.nio.charset.Charset;
 
 import static io.netty.buffer.Unpooled.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -518,6 +521,121 @@ public class FixedCompositeByteBufTest {
                     buf.array();
                 }
             });
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testRespectsReaderIndexOfComponents() throws IOException {
+        // Bytes before the readerIndex are already consumed and must not be visible.
+        ByteBuf buf1 = buffer(8).writeBytes(new byte[] { 'x', 'x', 'x', 'x', 1, 2, 3, 4 });
+        buf1.readerIndex(4);
+        ByteBuf buf2 = buffer(8).writeBytes(new byte[] { 'y', 'y', 5, 6, 7, 8 });
+        buf2.readerIndex(2);
+        ByteBuf buf = newBuffer(buf1, buf2);
+        byte[] expected = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        try {
+            assertThat(buf.capacity()).isEqualTo(expected.length);
+            assertThat(buf.readableBytes()).isEqualTo(expected.length);
+            for (int i = 0; i < expected.length; i++) {
+                assertThat(buf.getByte(i)).isEqualTo(expected[i]);
+            }
+            assertThat(buf.getShort(0)).isEqualTo((short) 0x0102);
+            assertThat(buf.getShortLE(0)).isEqualTo((short) 0x0201);
+            assertThat(buf.getUnsignedMedium(0)).isEqualTo(0x010203);
+            assertThat(buf.getUnsignedMediumLE(0)).isEqualTo(0x030201);
+            assertThat(buf.getInt(0)).isEqualTo(0x01020304);
+            assertThat(buf.getIntLE(0)).isEqualTo(0x04030201);
+            // Spans both components.
+            assertThat(buf.getInt(2)).isEqualTo(0x03040506);
+            assertThat(buf.getLong(0)).isEqualTo(0x0102030405060708L);
+            assertThat(buf.getLongLE(0)).isEqualTo(0x0807060504030201L);
+
+            byte[] array = new byte[expected.length];
+            buf.getBytes(0, array);
+            assertThat(array).containsExactly(expected);
+
+            ByteBuffer nioBuffer = ByteBuffer.allocate(expected.length);
+            buf.getBytes(0, nioBuffer);
+            assertThat(nioBuffer.array()).containsExactly(expected);
+
+            ByteBuf dst = buffer(expected.length);
+            try {
+                buf.getBytes(0, dst, expected.length);
+                assertThat(ByteBufUtil.getBytes(dst)).containsExactly(expected);
+            } finally {
+                dst.release();
+            }
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            buf.getBytes(0, out, expected.length);
+            assertThat(out.toByteArray()).containsExactly(expected);
+
+            ByteBuffer merged = ByteBuffer.allocate(expected.length);
+            for (ByteBuffer b : buf.nioBuffers(0, expected.length)) {
+                merged.put(b);
+            }
+            assertThat(merged.array()).containsExactly(expected);
+
+            byte[] nioBufferBytes = new byte[expected.length];
+            buf.nioBuffer(0, expected.length).get(nioBufferBytes);
+            assertThat(nioBufferBytes).containsExactly(expected);
+
+            ByteBuf copy = buf.copy();
+            try {
+                assertThat(ByteBufUtil.getBytes(copy)).containsExactly(expected);
+            } finally {
+                copy.release();
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testRespectsReaderIndexOfSingleComponent() {
+        ByteBuf buf1 = buffer(8).writeBytes(new byte[] { 'x', 'x', 1, 2, 3, 4 });
+        buf1.readerIndex(2);
+        ByteBuf buf = newBuffer(buf1);
+        try {
+            assertThat(buf.capacity()).isEqualTo(4);
+            assertThat(buf.getInt(0)).isEqualTo(0x01020304);
+            assertThat(buf.array()[buf.arrayOffset()]).isEqualTo((byte) 1);
+
+            ByteBuffer nioBuffer = buf.nioBuffer(1, 3);
+            assertThat(nioBuffer.remaining()).isEqualTo(3);
+            assertThat(nioBuffer.get()).isEqualTo((byte) 2);
+
+            ByteBuffer internal = buf.internalNioBuffer(1, 3);
+            assertThat(internal.remaining()).isEqualTo(3);
+            assertThat(internal.get()).isEqualTo((byte) 2);
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testRespectsReaderIndexOfSingleDirectComponent() {
+        ByteBuf buf1 = directBuffer(8).writeBytes(new byte[] { 'x', 'x', 1, 2, 3, 4 });
+        buf1.readerIndex(2);
+        ByteBuf buf = newBuffer(buf1);
+        try {
+            Assumptions.assumeTrue(buf.hasMemoryAddress());
+            assertThat(buf.memoryAddress()).isEqualTo(buf1.memoryAddress() + 2);
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testWrappedUnmodifiableBufferRespectsReaderIndex() {
+        ByteBuf buf1 = buffer(8).writeBytes(new byte[] { 'x', 'x', 'x', 'x', 'A', 'A', 'A', 'A' });
+        buf1.readerIndex(4);
+        ByteBuf buf2 = buffer(4).writeBytes(new byte[] { 'B', 'B', 'B', 'B' });
+        ByteBuf buf = wrappedUnmodifiableBuffer(buf1, buf2);
+        try {
+            assertThat(buf.toString(CharsetUtil.US_ASCII)).isEqualTo("AAAABBBB");
         } finally {
             buf.release();
         }

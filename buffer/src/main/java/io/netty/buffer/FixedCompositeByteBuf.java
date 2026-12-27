@@ -265,14 +265,14 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     @Override
     protected byte _getByte(int index) {
         Component c = findComponent(index);
-        return c.buf.getByte(index - c.offset);
+        return c.buf.getByte(c.idx(index));
     }
 
     @Override
     protected short _getShort(int index) {
         Component c = findComponent(index);
         if (index + 2 <= c.endOffset) {
-            return c.buf.getShort(index - c.offset);
+            return c.buf.getShort(c.idx(index));
         } else if (order() == ByteOrder.BIG_ENDIAN) {
             return (short) ((_getByte(index) & 0xff) << 8 | _getByte(index + 1) & 0xff);
         } else {
@@ -284,7 +284,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     protected short _getShortLE(int index) {
         Component c = findComponent(index);
         if (index + 2 <= c.endOffset) {
-            return c.buf.getShortLE(index - c.offset);
+            return c.buf.getShortLE(c.idx(index));
         } else if (order() == ByteOrder.BIG_ENDIAN) {
             return (short) (_getByte(index) & 0xff | (_getByte(index + 1) & 0xff) << 8);
         } else {
@@ -296,7 +296,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     protected int _getUnsignedMedium(int index) {
         Component c = findComponent(index);
         if (index + 3 <= c.endOffset) {
-            return c.buf.getUnsignedMedium(index - c.offset);
+            return c.buf.getUnsignedMedium(c.idx(index));
         } else if (order() == ByteOrder.BIG_ENDIAN) {
             return (_getShort(index) & 0xffff) << 8 | _getByte(index + 2) & 0xff;
         } else {
@@ -308,7 +308,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     protected int _getUnsignedMediumLE(int index) {
         Component c = findComponent(index);
         if (index + 3 <= c.endOffset) {
-            return c.buf.getUnsignedMediumLE(index - c.offset);
+            return c.buf.getUnsignedMediumLE(c.idx(index));
         } else if (order() == ByteOrder.BIG_ENDIAN) {
             return _getShortLE(index) & 0xffff | (_getByte(index + 2) & 0xff) << 16;
         } else {
@@ -320,7 +320,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     protected int _getInt(int index) {
         Component c = findComponent(index);
         if (index + 4 <= c.endOffset) {
-            return c.buf.getInt(index - c.offset);
+            return c.buf.getInt(c.idx(index));
         } else if (order() == ByteOrder.BIG_ENDIAN) {
             return (_getShort(index) & 0xffff) << 16 | _getShort(index + 2) & 0xffff;
         } else {
@@ -332,7 +332,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     protected int _getIntLE(int index) {
         Component c = findComponent(index);
         if (index + 4 <= c.endOffset) {
-            return c.buf.getIntLE(index - c.offset);
+            return c.buf.getIntLE(c.idx(index));
         } else if (order() == ByteOrder.BIG_ENDIAN) {
             return _getShortLE(index) & 0xFFFF | (_getShortLE(index + 2) & 0xFFFF) << 16;
         } else {
@@ -344,7 +344,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     protected long _getLong(int index) {
         Component c = findComponent(index);
         if (index + 8 <= c.endOffset) {
-            return c.buf.getLong(index - c.offset);
+            return c.buf.getLong(c.idx(index));
         } else if (order() == ByteOrder.BIG_ENDIAN) {
             return (_getInt(index) & 0xffffffffL) << 32 | _getInt(index + 4) & 0xffffffffL;
         } else {
@@ -356,7 +356,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     protected long _getLongLE(int index) {
         Component c = findComponent(index);
         if (index + 8 <= c.endOffset) {
-            return c.buf.getLongLE(index - c.offset);
+            return c.buf.getLongLE(c.idx(index));
         } else if (order() == ByteOrder.BIG_ENDIAN) {
             return _getIntLE(index) & 0xffffffffL | (_getIntLE(index + 4) & 0xffffffffL) << 32;
         } else {
@@ -377,7 +377,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
         ByteBuf s = c.buf;
         for (;;) {
             int localLength = Math.min(length, s.readableBytes() - (index - adjustment));
-            s.getBytes(index - adjustment, dst, dstIndex, localLength);
+            s.getBytes(s.readerIndex() + index - adjustment, dst, dstIndex, localLength);
             index += localLength;
             dstIndex += localLength;
             length -= localLength;
@@ -408,7 +408,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
             for (;;) {
                 int localLength = Math.min(length, s.readableBytes() - (index - adjustment));
                 dst.limit(dst.position() + localLength);
-                s.getBytes(index - adjustment, dst);
+                s.getBytes(s.readerIndex() + index - adjustment, dst);
                 index += localLength;
                 length -= localLength;
                 adjustment += s.readableBytes();
@@ -436,7 +436,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
         ByteBuf s = c.buf;
         for (;;) {
             int localLength = Math.min(length, s.readableBytes() - (index - adjustment));
-            s.getBytes(index - adjustment, dst, dstIndex, localLength);
+            s.getBytes(s.readerIndex() + index - adjustment, dst, dstIndex, localLength);
             index += localLength;
             dstIndex += localLength;
             length -= localLength;
@@ -497,7 +497,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
         ByteBuf s = c.buf;
         for (;;) {
             int localLength = Math.min(length, s.readableBytes() - (index - adjustment));
-            s.getBytes(index - adjustment, out, localLength);
+            s.getBytes(s.readerIndex() + index - adjustment, out, localLength);
             index += localLength;
             length -= localLength;
             adjustment += s.readableBytes();
@@ -536,7 +536,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
         if (buffers.length == 1) {
             ByteBuf buf = buffer(0);
             if (buf.nioBufferCount() == 1) {
-                return buf.nioBuffer(index, length);
+                return buf.nioBuffer(buf.readerIndex() + index, length);
             }
         }
         ByteBuffer merged = ByteBuffer.allocate(length).order(order());
@@ -554,7 +554,8 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     @Override
     public ByteBuffer internalNioBuffer(int index, int length) {
         if (buffers.length == 1) {
-            return buffer(0).internalNioBuffer(index, length);
+            ByteBuf buf = buffer(0);
+            return buf.internalNioBuffer(buf.readerIndex() + index, length);
         }
         throw new UnsupportedOperationException();
     }
@@ -578,10 +579,10 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
                     case 0:
                         throw new UnsupportedOperationException();
                     case 1:
-                        array.add(s.nioBuffer(index - adjustment, localLength));
+                        array.add(s.nioBuffer(s.readerIndex() + index - adjustment, localLength));
                         break;
                     default:
-                        Collections.addAll(array, s.nioBuffers(index - adjustment, localLength));
+                        Collections.addAll(array, s.nioBuffers(s.readerIndex() + index - adjustment, localLength));
                 }
 
                 index += localLength;
@@ -629,7 +630,8 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
             case 0:
                 return 0;
             case 1:
-                return buffer(0).arrayOffset();
+                ByteBuf buf = buffer(0);
+                return buf.arrayOffset() + buf.readerIndex();
             default:
                 throw new UnsupportedOperationException();
         }
@@ -653,7 +655,8 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
             case 0:
                 return Unpooled.EMPTY_BUFFER.memoryAddress();
             case 1:
-                return buffer(0).memoryAddress();
+                ByteBuf buf = buffer(0);
+                return buf.memoryAddress() + buf.readerIndex();
             default:
                 throw new UnsupportedOperationException();
         }
@@ -683,6 +686,15 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
             this.index = index;
             this.offset = offset;
             endOffset = offset + buf.readableBytes();
+        }
+
+        /**
+         * Translate an index of the {@link FixedCompositeByteBuf} into an index of the wrapped buffer. Only the
+         * readable bytes of the wrapped buffer are part of the {@link FixedCompositeByteBuf}, so the
+         * {@code readerIndex} of the wrapped buffer must be taken into account.
+         */
+        int idx(int index) {
+            return buf.readerIndex() + index - offset;
         }
     }
 }
