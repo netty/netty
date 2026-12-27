@@ -114,14 +114,6 @@ public class XmlFrameDecoder extends ByteToMessageDecoder {
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
         final int bufferLength = in.writerIndex();
 
-        if (bufferLength > maxFrameLength) {
-            // bufferLength exceeded maxFrameLength; dropping frame
-            in.skipBytes(in.readableBytes());
-            resetState();
-            fail(bufferLength);
-            return;
-        }
-
         final int readerIndex = in.readerIndex();
         int i;
         scan:
@@ -245,8 +237,18 @@ public class XmlFrameDecoder extends ByteToMessageDecoder {
         }
 
         int xmlElementLength = length;
+        final boolean frameComplete = openBracketsCount == 0 && xmlElementLength > 0;
 
-        if (openBracketsCount == 0 && xmlElementLength > 0) {
+        // The buffer may contain more than one frame, so only count the bytes that belong to the current one.
+        final int frameLength = frameComplete ? xmlElementLength : bufferLength - readerIndex;
+        if (frameLength > maxFrameLength) {
+            in.skipBytes(in.readableBytes());
+            resetState();
+            fail(frameLength);
+            return;
+        }
+
+        if (frameComplete) {
             if (readerIndex + xmlElementLength >= bufferLength) {
                 xmlElementLength = in.readableBytes();
             }
