@@ -38,6 +38,7 @@ import io.netty.util.internal.ObjectUtil;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static io.netty.util.internal.ObjectUtil.checkInRange;
 
@@ -347,6 +348,8 @@ public class HttpContentCompressor extends HttpContentEncoder {
 
     @SuppressWarnings("FloatingPointEquality")
     protected String determineEncoding(String acceptEncoding) {
+        // Content codings are case-insensitive, see https://www.rfc-editor.org/rfc/rfc9110#section-8.4.1
+        acceptEncoding = acceptEncoding.toLowerCase(Locale.ROOT);
         float starQ = -1.0f;
         float brQ = -1.0f;
         float zstdQ = -1.0f;
@@ -438,6 +441,8 @@ public class HttpContentCompressor extends HttpContentEncoder {
     @Deprecated
     @SuppressWarnings("FloatingPointEquality")
     protected ZlibWrapper determineWrapper(String acceptEncoding) {
+        // Content codings are case-insensitive, see https://www.rfc-editor.org/rfc/rfc9110#section-8.4.1
+        acceptEncoding = acceptEncoding.toLowerCase(Locale.ROOT);
         float starQ = -1.0f;
         float gzipQ = -1.0f;
         float deflateQ = -1.0f;
