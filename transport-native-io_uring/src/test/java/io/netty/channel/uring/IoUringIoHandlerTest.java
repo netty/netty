@@ -15,14 +15,27 @@
  */
 package io.netty.channel.uring;
 
+import io.netty.bootstrap.Bootstrap;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOption;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.IoEvent;
+import io.netty.channel.IoEventLoopGroup;
 import io.netty.channel.IoHandler;
 import io.netty.channel.IoHandlerContext;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.IoRegistration;
 import io.netty.channel.ManualIoEventLoop;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.unix.Buffer;
+import io.netty.channel.unix.Errors;
 import io.netty.channel.unix.FileDescriptor;
+import io.netty.util.NetUtil;
+import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.ThreadAwareExecutor;
+import io.netty.util.internal.CleanableDirectBuffer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -30,6 +43,10 @@ import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -289,6 +306,101 @@ public class IoUringIoHandlerTest {
                 loop.runNow();
             }
         }
+    }
+
+    private enum ShutdownEvent {
+        WRITE_COMPLETE,
+        CHANNEL_INACTIVE,
+        CHANNEL_UNREGISTERED
+    }
+
+    // The threaded loop rejects deregistration tasks once it enters cleanup. The manual loop leaves the eventfd
+    // read unarmed, so draining the eventfd cannot incidentally submit a late CLOSE before the ring is destroyed.
+    @ParameterizedTest(name = "shutdown with a channel write in flight (manual={0})")
+    @ValueSource(booleans = { false, true })
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    public void testShutdownWithChannelWriteInFlight(boolean manual) throws Exception {
+        IoHandlerFactory factory = IoUringIoHandler.newFactory(32);
+        IoEventLoopGroup group = manual ? new ManualIoEventLoop(Thread.currentThread(), factory) :
+                new MultiThreadIoEventLoopGroup(1, factory);
+        CleanableDirectBuffer timespec = Buffer.allocateDirectBufferWithNativeOrder(2 * Long.BYTES);
+        try (ServerSocket server = new ServerSocket(0, 1, NetUtil.LOCALHOST)) {
+            server.setSoTimeout(10_000);
+            List<ShutdownEvent> events = new ArrayList<>();
+            ChannelFuture connect = new Bootstrap().group(group).channel(IoUringSocketChannel.class)
+                    .option(ChannelOption.AUTO_READ, false)
+                    .handler(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelInactive(ChannelHandlerContext ctx) {
+                            events.add(ShutdownEvent.CHANNEL_INACTIVE);
+                            ctx.fireChannelInactive();
+                        }
+
+                        @Override
+                        public void channelUnregistered(ChannelHandlerContext ctx) {
+                            events.add(ShutdownEvent.CHANNEL_UNREGISTERED);
+                            ctx.fireChannelUnregistered();
+                        }
+                    }).connect(server.getLocalSocketAddress());
+            await(group, connect);
+            IoUringSocketChannel channel = (IoUringSocketChannel) connect.channel();
+            try (Socket peer = server.accept()) {
+                int fd = channel.fd().intValue();
+                ChannelPromise write = channel.newPromise();
+                write.addListener(f -> events.add(ShutdownEvent.WRITE_COMPLETE));
+                // A plain SEND can complete in the first non-blocking drain. Hold it behind a short timeout.
+                // A hard link lets the SEND run even though the timeout completes with -ETIME.
+                timespec.buffer().putLong(0, 0).putLong(Long.BYTES, TimeUnit.MILLISECONDS.toNanos(20));
+                await(group, channel.eventLoop().submit(() -> {
+                    channel.registration().submit(new IoUringIoOps(Native.IORING_OP_TIMEOUT,
+                            (byte) Native.IOSQE_HARDLINK, (short) 0, -1, 0, Buffer.memoryAddress(timespec.buffer()),
+                            1, 0, 0L, (short) 0, (short) 0, 0, 0));
+                    channel.writeAndFlush(channel.alloc().directBuffer(1).writeByte(42), write);
+                    assertThat(channel.writeId).isNotZero();
+                    assertThat(write.isDone()).isFalse();
+                    group.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+                }));
+                await(group, group.terminationFuture());
+
+                assertThat(events).containsExactly(ShutdownEvent.WRITE_COMPLETE, ShutdownEvent.CHANNEL_INACTIVE,
+                        ShutdownEvent.CHANNEL_UNREGISTERED);
+                assertThat(channel.isRegistered()).isFalse();
+                assertThat(channel.closeFuture().isSuccess()).isTrue();
+                // markClosed() clears isOpen() before the kernel has executed the CLOSE.
+                int duplicate = Native.duplicateFd(fd);
+                if (duplicate >= 0) {
+                    Native.close(duplicate);
+                    // Another thread may have reused the fd. Query the socket directly to bypass the channel cache.
+                    assertThat(channel.socket.localAddress()).as("socket fd %s after shutdown", fd)
+                            .isNotEqualTo(peer.getRemoteSocketAddress());
+                } else {
+                    assertThat(duplicate).isEqualTo(Errors.ERRNO_EBADF_NEGATIVE);
+                }
+                peer.setSoTimeout(10_000);
+                // Shutdown may have successfully cancelled the SEND. Either way, the peer must observe EOF.
+                if (write.isSuccess()) {
+                    assertThat(peer.getInputStream().read()).isEqualTo(42);
+                }
+                assertThat(peer.getInputStream().read()).isEqualTo(-1);
+            }
+        } finally {
+            await(group, group.shutdownGracefully(0, 0, TimeUnit.SECONDS));
+            timespec.clean();
+        }
+    }
+
+    private static void await(IoEventLoopGroup group, Future<?> future) throws InterruptedException {
+        if (group instanceof ManualIoEventLoop) {
+            ManualIoEventLoop loop = (ManualIoEventLoop) group;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!future.isDone() && deadline - System.nanoTime() > 0) {
+                loop.runNow();
+            }
+            assertThat(future.isDone()).isTrue();
+        } else {
+            assertThat(future.await(10, TimeUnit.SECONDS)).isTrue();
+        }
+        future.sync();
     }
 
     @Test
