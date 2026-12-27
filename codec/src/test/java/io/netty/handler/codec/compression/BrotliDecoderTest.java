@@ -22,6 +22,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.ByteProcessor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -212,9 +213,7 @@ public class BrotliDecoderTest {
                 try {
                     assertTrue(msg.isReadable());
                     assertTrue(msg.readableBytes() <= BrotliDecoder.DEFAULT_OUTPUT_BUFFER_SIZE);
-                    for (int i = msg.readerIndex(); i < msg.writerIndex(); i++) {
-                        assertEquals(0, msg.getByte(i));
-                    }
+                    assertEquals(-1, msg.forEachByte(ByteProcessor.FIND_NON_NUL));
                     n += msg.readableBytes();
                     parts++;
                 } finally {
@@ -236,9 +235,7 @@ public class BrotliDecoderTest {
         ByteBuf msg;
         while ((msg = channel.readInbound()) != null) {
             try {
-                for (int i = msg.readerIndex(); i < msg.writerIndex(); i++) {
-                    assertEquals(0, msg.getByte(i));
-                }
+                assertEquals(-1, msg.forEachByte(ByteProcessor.FIND_NON_NUL));
                 n += msg.readableBytes();
             } finally {
                 msg.release();
