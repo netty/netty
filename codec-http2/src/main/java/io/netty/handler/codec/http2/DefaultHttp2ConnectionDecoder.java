@@ -36,7 +36,6 @@ import static io.netty.handler.codec.http2.Http2Error.PROTOCOL_ERROR;
 import static io.netty.handler.codec.http2.Http2Error.STREAM_CLOSED;
 import static io.netty.handler.codec.http2.Http2Exception.connectionError;
 import static io.netty.handler.codec.http2.Http2Exception.streamError;
-import static io.netty.handler.codec.http2.Http2PromisedRequestVerifier.ALWAYS_VERIFY;
 import static io.netty.handler.codec.http2.Http2Stream.State.CLOSED;
 import static io.netty.handler.codec.http2.Http2Stream.State.HALF_CLOSED_REMOTE;
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
@@ -70,7 +69,7 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
     public DefaultHttp2ConnectionDecoder(Http2Connection connection,
                                          Http2ConnectionEncoder encoder,
                                          Http2FrameReader frameReader) {
-        this(connection, encoder, frameReader, ALWAYS_VERIFY);
+        this(connection, encoder, frameReader, Http2PromisedRequestVerifier.SAFE_AND_CACHEABLE);
     }
 
     public DefaultHttp2ConnectionDecoder(Http2Connection connection,

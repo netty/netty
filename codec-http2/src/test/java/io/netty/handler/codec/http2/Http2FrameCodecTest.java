@@ -156,7 +156,9 @@ public class Http2FrameCodecTest {
         verifyNoMoreInteractions(frameWriter);
 
         if (preface) {
-            channel.writeInbound(Http2CodecUtil.connectionPrefaceBuf());
+            if (frameCodecBuilder.isServer()) {
+                channel.writeInbound(Http2CodecUtil.connectionPrefaceBuf());
+            }
 
             frameInboundWriter.writeInboundSettings(initialRemoteSettings);
 
@@ -457,6 +459,48 @@ public class Http2FrameCodecTest {
         verify(frameWriter).writeRstStream(eqFrameCodecCtx(), eq(3), eq(314L), anyChannelPromise());
         assertEquals(State.CLOSED, stream.state());
         assertTrue(channel.isActive());
+    }
+
+    @Test
+    public void clientRejectsPushPromiseForUnsafeMethodByDefault() throws Exception {
+        int streamId = openClientStream(Http2FrameCodecBuilder.forClient());
+
+        Http2Headers promised = new DefaultHttp2Headers().set(request).method(HttpMethod.POST.asciiName());
+        frameInboundWriter.writePushPromise(streamId, 2, promised, 0);
+
+        verify(frameWriter).writeRstStream(eqFrameCodecCtx(), eq(2), eq(Http2Error.PROTOCOL_ERROR.code()),
+                anyChannelPromise());
+        Object msg = inboundHandler.readInbound();
+        try {
+            assertNull(msg);
+        } finally {
+            ReferenceCountUtil.release(msg);
+        }
+
+        assertTrue(channel.isActive());
+    }
+
+    @Test
+    public void clientUsesConfiguredPromisedRequestVerifier() throws Exception {
+        int streamId = openClientStream(Http2FrameCodecBuilder.forClient()
+                .pushPromiseVerifier(Http2PromisedRequestVerifier.ALWAYS_VERIFY));
+
+        Http2Headers promised = new DefaultHttp2Headers().set(request).method(HttpMethod.POST.asciiName());
+        frameInboundWriter.writePushPromise(streamId, 2, promised, 0);
+
+        Http2PushPromiseFrame pushPromise = inboundHandler.readInbound();
+        assertNotNull(pushPromise);
+        assertEquals(promised, pushPromise.http2Headers());
+        assertEquals(2, pushPromise.promisedStreamId());
+        verify(frameWriter, never()).writeRstStream(eqFrameCodecCtx(), anyInt(), anyLong(), anyChannelPromise());
+    }
+
+    private int openClientStream(Http2FrameCodecBuilder builder) throws Exception {
+        setUp(builder, new Http2Settings());
+        Http2FrameStream stream = frameCodec.newStream();
+        channel.writeOutbound(new DefaultHttp2HeadersFrame(request, true).stream(stream));
+        assertTrue(isStreamIdValid(stream.id()));
+        return stream.id();
     }
 
     @Test

@@ -15,6 +15,7 @@
 package io.netty.handler.codec.http2;
 
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.handler.codec.http.HttpMethod;
 
 /**
  * Provides an extensibility point for users to define the validity of push requests.
@@ -50,7 +51,38 @@ public interface Http2PromisedRequestVerifier {
     boolean isSafe(Http2Headers headers);
 
     /**
-     * A default implementation of {@link Http2PromisedRequestVerifier} which always returns positive responses for
+     * An implementation of {@link Http2PromisedRequestVerifier} which only accepts promised requests whose
+     * {@code :method} is {@code GET} or {@code HEAD}, the methods that pass both checks
+     * (<a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.4">RFC 9113, Section 8.4</a>).
+     * {@code OPTIONS} and {@code TRACE} pass the safety check but fail the cacheability check.
+     * Clients that accept server push should supply a verifier that checks the promised {@code :authority},
+     * since {@link #isAuthoritative(ChannelHandlerContext, Http2Headers)} always returns {@code true} here.
+     */
+    Http2PromisedRequestVerifier SAFE_AND_CACHEABLE = new Http2PromisedRequestVerifier() {
+        @Override
+        public boolean isAuthoritative(ChannelHandlerContext ctx, Http2Headers headers) {
+            return true;
+        }
+
+        @Override
+        public boolean isCacheable(Http2Headers headers) {
+            CharSequence method = headers.method();
+            return HttpMethod.GET.asciiName().contentEquals(method) ||
+                    HttpMethod.HEAD.asciiName().contentEquals(method);
+        }
+
+        @Override
+        public boolean isSafe(Http2Headers headers) {
+            CharSequence method = headers.method();
+            return HttpMethod.GET.asciiName().contentEquals(method) ||
+                    HttpMethod.HEAD.asciiName().contentEquals(method) ||
+                    HttpMethod.OPTIONS.asciiName().contentEquals(method) ||
+                    HttpMethod.TRACE.asciiName().contentEquals(method);
+        }
+    };
+
+    /**
+     * An implementation of {@link Http2PromisedRequestVerifier} which always returns positive responses for
      * all verification challenges.
      */
     Http2PromisedRequestVerifier ALWAYS_VERIFY = new Http2PromisedRequestVerifier() {

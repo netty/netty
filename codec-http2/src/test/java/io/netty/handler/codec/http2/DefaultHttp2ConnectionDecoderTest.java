@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -866,7 +867,7 @@ public class DefaultHttp2ConnectionDecoderTest {
     @Test
     public void pushPromiseReadAfterGoAwayShouldAllowFramesForStreamCreatedByLocalEndpoint() throws Exception {
         mockGoAwaySentShouldAllowFramesForStreamCreatedByLocalEndpoint();
-        decode().onPushPromiseRead(ctx, STREAM_ID, PUSH_STREAM_ID, EmptyHttp2Headers.INSTANCE, 0);
+        decode().onPushPromiseRead(ctx, STREAM_ID, PUSH_STREAM_ID, request(), 0);
         verify(remote).reservePushStream(anyInt(), any(Http2Stream.class));
         verify(listener).onPushPromiseRead(eq(ctx), anyInt(), anyInt(), any(Http2Headers.class), anyInt());
     }
@@ -882,12 +883,33 @@ public class DefaultHttp2ConnectionDecoderTest {
         });
     }
 
-    @Test
-    public void pushPromiseReadShouldSucceed() throws Exception {
-        decode().onPushPromiseRead(ctx, STREAM_ID, PUSH_STREAM_ID, EmptyHttp2Headers.INSTANCE, 0);
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "HEAD"})
+    public void pushPromiseReadShouldSucceed(String method) throws Exception {
+        Http2Headers headers = request().method(method);
+        decode().onPushPromiseRead(ctx, STREAM_ID, PUSH_STREAM_ID, headers, 0);
         verify(remote).reservePushStream(eq(PUSH_STREAM_ID), eq(stream));
-        verify(listener).onPushPromiseRead(eq(ctx), eq(STREAM_ID), eq(PUSH_STREAM_ID),
-                eq(EmptyHttp2Headers.INSTANCE), eq(0));
+        verify(listener).onPushPromiseRead(eq(ctx), eq(STREAM_ID), eq(PUSH_STREAM_ID), eq(headers), eq(0));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"POST", "OPTIONS", "get"})
+    public void pushPromiseReadWithUnsafeOrUncacheableMethodShouldBeRejectedByDefault(String method)
+            throws Exception {
+        Http2Headers headers = new DefaultHttp2Headers()
+                .scheme("https").authority("example.org").path("/");
+        if (method != null) {
+            headers.method(method);
+        }
+
+        Http2FrameListener dec = decode();
+        Http2Exception.StreamException ex = assertThrows(Http2Exception.StreamException.class,
+                () -> dec.onPushPromiseRead(ctx, STREAM_ID, PUSH_STREAM_ID, headers, 0));
+        assertEquals(PROTOCOL_ERROR, ex.error());
+        assertEquals(PUSH_STREAM_ID, ex.streamId());
+        verify(remote).reservePushStream(eq(PUSH_STREAM_ID), eq(stream));
+        verify(listener, never()).onPushPromiseRead(eq(ctx), anyInt(), anyInt(), any(Http2Headers.class), anyInt());
     }
 
     // The promised stream must still be reserved (i.e. its existence tracked by the connection) even when the
