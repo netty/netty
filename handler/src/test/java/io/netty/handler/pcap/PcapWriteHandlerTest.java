@@ -1514,4 +1514,26 @@ public class PcapWriteHandlerTest {
             promise.setSuccess();
         }
     }
+
+    @Test
+    public void tcpV6PacketHeader() throws Exception {
+        ByteBuf pcap = Unpooled.buffer();
+        InetSocketAddress server = new InetSocketAddress("2001:db8::1", 1000);
+        InetSocketAddress client = new InetSocketAddress("2001:db8::2", 2000);
+        EmbeddedChannel channel = new EmbeddedChannel(PcapWriteHandler.builder()
+                .forceTcpChannel(server, client, false)
+                .build(new ByteBufOutputStream(pcap)));
+
+        pcap.skipBytes(24 + 16 + 12);
+        assertEquals(0x86dd, pcap.readUnsignedShort());
+        assertEquals(0x60000000, pcap.readInt());
+        assertEquals(20, pcap.readUnsignedShort());
+        assertEquals(6, pcap.readUnsignedByte());
+        assertEquals(255, pcap.readUnsignedByte());
+        assertEquals(Unpooled.wrappedBuffer(client.getAddress().getAddress()), pcap.readSlice(16));
+        assertEquals(Unpooled.wrappedBuffer(server.getAddress().getAddress()), pcap.readSlice(16));
+
+        assertFalse(channel.finishAndReleaseAll());
+        pcap.release();
+    }
 }
