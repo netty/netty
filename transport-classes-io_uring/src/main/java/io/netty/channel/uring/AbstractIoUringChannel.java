@@ -778,7 +778,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             return cancelled;
         }
 
-        private boolean canCloseNow() {
+        final boolean canCloseNow() {
             // Currently there are is no WRITE and READ scheduled, we can close the channel now without
             // problems related to re-ordering of completions.
             return canCloseNow0() && (ioState & (WRITE_SCHEDULED | READ_SCHEDULED)) == 0;

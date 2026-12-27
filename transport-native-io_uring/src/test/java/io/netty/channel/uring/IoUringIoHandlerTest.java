@@ -206,9 +206,7 @@ public class IoUringIoHandlerTest {
             // Without this the test would not exercise the eventfd handling in prepareToDestroy() / destroy() at all.
             runOnceWithoutBlocking(handler);
             assertTrue(handler.isEventFdReadPending());
-            // SingleThreadIoEventLoop may call prepareToDestroy() several times in a row before destroy(). Each call
-            // writes to the eventfd and re-arms the eventfd read behind an IOSQE_IO_DRAIN request, so the read can
-            // end up executing in an io-wq worker that still copies into eventfdReadBuf after destroy() returned.
+            // Each call may re-arm the eventfd read. It must complete before destroy() frees the read buffer.
             handler.prepareToDestroy();
             handler.prepareToDestroy();
             handler.destroy();
@@ -293,11 +291,9 @@ public class IoUringIoHandlerTest {
         }
     }
 
-    // destroy() used an IORING_OP_LINK_TIMEOUT with a non-zero sqe->off, which the kernel rejects with EINVAL. This
-    // also failed the linked drain NOP, so destroy() never waited for in-flight IO to complete.
     @Test
     @Timeout(value = 1, unit = TimeUnit.MINUTES)
-    public void testDestroyWaitsForDrain() throws Exception {
+    public void testDestroyWaitsForIoSubmittedFromCompletion() throws Exception {
         IoUringIoHandler handler = newHandlerForDestroyTest();
         FileDescriptor fd = Native.newBlockingEventFd();
         try {
@@ -308,6 +304,11 @@ public class IoUringIoHandlerTest {
                 public void handle(IoRegistration registration, IoEvent ioEvent) {
                     IoUringIoEvent event = (IoUringIoEvent) ioEvent;
                     if (event.data() == 1) {
+                        // Like a delayed close, this is submitted while destroy() processes the first completion.
+                        registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0,
+                                (short) 2));
+                        registration.cancel();
+                    } else {
                         pollInResult.set(event.res());
                     }
                 }
@@ -322,17 +323,14 @@ public class IoUringIoHandlerTest {
                     unregistered.set(true);
                 }
             });
-            // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
-            runOnceWithoutBlocking(handler);
+            // Leave the internal eventfd read unarmed so drainEventFd() won't process the poll.
             handler.prepareToDestroy();
 
             registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
-            registration.cancel();
-            // Make the poll complete. It is processed while destroy() waits for the drain.
+            // Both polls will complete because neither consumes the eventfd value.
             Native.eventFdWrite(fd.intValue(), 1L);
             handler.destroy();
 
-            assertThat(handler.pendingDrains()).isZero();
             assertThat(pollInResult.get() & Native.POLLIN).isEqualTo(Native.POLLIN);
             assertTrue(unregistered.get());
         } finally {
@@ -342,7 +340,7 @@ public class IoUringIoHandlerTest {
 
     @Test
     @Timeout(value = 1, unit = TimeUnit.MINUTES)
-    public void testDestroyDoesNotWaitForeverForDrain() throws Exception {
+    public void testDestroyDoesNotWaitForeverForUncancelledPoll() throws Exception {
         IoUringIoHandler handler = newHandlerForDestroyTest();
         FileDescriptor fd = Native.newBlockingEventFd();
         try {
@@ -358,18 +356,11 @@ public class IoUringIoHandlerTest {
                     // Noop, so the poll stays in flight.
                 }
             });
-            // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
-            runOnceWithoutBlocking(handler);
-            handler.prepareToDestroy();
-            // Nobody ever writes to the eventfd, so this poll and so the drain submitted by destroy() will never
-            // complete. We must only submit it after prepareToDestroy(): otherwise it would also block the drain
-            // submitted by prepareToDestroy(), and so the eventfd read that was resubmitted behind it. destroy() then
-            // waits for this read in drainEventFd() without a timeout, before it reaches the timed wait for the drain.
+            // Nobody writes to the eventfd, so the poll will never complete.
             registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
+            handler.prepareToDestroy();
             handler.destroy();
 
-            // destroy() gave up waiting for the drain.
-            assertThat(handler.pendingDrains()).isPositive();
             assertFalse(completed.get());
         } finally {
             fd.close();

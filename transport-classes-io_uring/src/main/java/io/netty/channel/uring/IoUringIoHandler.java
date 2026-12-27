@@ -70,16 +70,13 @@ public final class IoUringIoHandler implements IoHandler {
     private long eventfdReadSubmitted;
     private boolean eventFdClosing;
     private volatile boolean shuttingDown;
-    // Number of IOSQE_IO_DRAIN NOPs (submitted with RINGFD_TOKEN) for which we did not see the completion yet.
-    private int pendingDrains;
     private boolean closeCompleted;
     private final PendingOpMap pendingOps;
     private int nextRegistrationId = 1;
 
     private static final long INVALID_ID = 0;
     private static final long EVENTFD_TOKEN = PendingOpMap.token(1);
-    private static final long RINGFD_TOKEN = PendingOpMap.token(2);
-    private static final long DESTROY_DRAIN_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
+    private static final long CUSTOM_HANDLE_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final ThreadAwareExecutor executor;
 
@@ -289,12 +286,6 @@ public final class IoUringIoHandler implements IoHandler {
                 handleEventFdRead();
                 return false;
             }
-            if (udata == RINGFD_TOKEN) {
-                // A NOP can't fail, anything else means we submitted an invalid request.
-                assert res == 0 : "Unexpected result for drain NOP: " + res;
-                pendingDrains--;
-                return false;
-            }
             if (udata >= 0) {
                 handleFastPath(res, flags, udata, extraCqeData);
                 return true;
@@ -416,16 +407,15 @@ public final class IoUringIoHandler implements IoHandler {
         // Write to the eventfd to ensure that if we submitted a read for the eventfd we will see the completion event.
         Native.eventFdWrite(eventfd.intValue(), 1L);
 
-        // Ensure all previously submitted IOs get to complete before tearing down everything.
-        submitDrain(submissionQueue);
+        submitAndClearNow(submissionQueue);
+        processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
 
-        // Submit everything and wait until we could drain i.
-        submissionQueue.submitAndGet();
-
-        while (completionQueue.hasCompletions()) {
-            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
-            if (submissionQueue.count() > 0) {
-                submissionQueue.submitAndGetNow();
+        // Wait for reads and writes that delay closeNow() so it can enqueue deregistration while the
+        // event loop still accepts tasks. destroy() drains any remaining CLOSE and zero-copy notification CQEs.
+        for (DefaultIoUringIoRegistration registration : copy) {
+            while (registration.isCloseDelayed()) {
+                submitAndWaitWithTimeout(submissionQueue, -1);
+                processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
             }
         }
     }
@@ -435,29 +425,32 @@ public final class IoUringIoHandler implements IoHandler {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
         drainEventFd();
-        // Try to drain all the IO from the queue first, but only wait for 200 milliseconds on this.
-        // The drain submitted by prepareToDestroy() may also still be pending, we wait for all of them.
-        //
-        // We don't use an IORING_OP_LINK_TIMEOUT that is linked to the drain NOP here: the NOP is only issued once all
-        // previous requests completed, and the linked timeout is only armed when the NOP is issued. So it would not
-        // limit how long we wait for the drain at all.
-        submitDrain(submissionQueue);
-        long deadlineNanos = System.nanoTime() + DESTROY_DRAIN_TIMEOUT_NANOS;
-        long remainingNanos = DESTROY_DRAIN_TIMEOUT_NANOS;
-        do {
-            submitAndWaitWithTimeout(submissionQueue, remainingNanos);
-            completionQueue.process(completionCallback);
-            remainingNanos = deadlineNanos - System.nanoTime();
-        } while (pendingDrains > 0 && remainingNanos > 0);
+        // Custom handles may leave a poll armed. Give their completions a bounded chance to arrive.
+        long deadlineNanos = System.nanoTime() + CUSTOM_HANDLE_TIMEOUT_NANOS;
+        for (;;) {
+            long timeoutNanos = -1;
+            if (!needsDrain(true)) {
+                timeoutNanos = deadlineNanos - System.nanoTime();
+                if (timeoutNanos <= 0 || !needsDrain(false)) {
+                    break;
+                }
+            }
+            submitAndWaitWithTimeout(submissionQueue, timeoutNanos);
+            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
+        }
         for (IoUringBufferRing ioUringBufferRing : registeredIoUringBufferRing.values()) {
             ioUringBufferRing.close();
         }
         completeRingClose();
     }
 
-    private void submitDrain(SubmissionQueue submissionQueue) {
-        submissionQueue.addNop((byte) Native.IOSQE_IO_DRAIN, RINGFD_TOKEN);
-        pendingDrains++;
+    private boolean needsDrain(boolean channelsOnly) {
+        for (DefaultIoUringIoRegistration registration : registrations.values()) {
+            if (registration.needsDrain(channelsOnly)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // We need to prevent the race condition where a wakeup event is submitted to a file descriptor that has
@@ -482,9 +475,7 @@ public final class IoUringIoHandler implements IoHandler {
             Native.eventFdWrite(eventfd.intValue(), 1L);
         }
         // Wait for the completion of the eventfd read before eventfdReadBuf is freed. Cancelling the read is not
-        // enough: the kernel may run it in an io-wq worker (for example when it was submitted while an
-        // IOSQE_IO_DRAIN request was in flight), which copies into eventfdReadBuf independently of this thread, may
-        // already be executing, and is not stopped by closing the ring.
+        // enough: an io-wq worker may already be copying into eventfdReadBuf and closing the ring won't stop it.
         // As eventFdClosing is set, handleEventFdRead() will not submit another read.
         // See https://github.com/netty/netty/issues/18483
         while (eventfdReadSubmitted != 0) {
@@ -496,11 +487,6 @@ public final class IoUringIoHandler implements IoHandler {
     // Visible for testing.
     boolean isEventFdReadPending() {
         return eventfdReadSubmitted != 0;
-    }
-
-    // Visible for testing.
-    int pendingDrains() {
-        return pendingDrains;
     }
 
     private void completeRingClose() {
@@ -658,6 +644,20 @@ public final class IoUringIoHandler implements IoHandler {
             return true;
         }
 
+        boolean isCloseDelayed() {
+            if (outstandingCompletions > 0 && handle instanceof AbstractIoUringChannel.AbstractUringUnsafe) {
+                return !((AbstractIoUringChannel.AbstractUringUnsafe) handle).canCloseNow();
+            }
+            return false;
+        }
+
+        boolean needsDrain(boolean channelsOnly) {
+            if (outstandingCompletions > 0) {
+                return !channelsOnly || handle instanceof AbstractIoUringChannel.AbstractUringUnsafe;
+            }
+            return false;
+        }
+
         private void tryRemove() {
             if (outstandingCompletions > 0) {
                 // We have some completions outstanding, we will remove the id <-> registration mapping
@@ -687,13 +687,15 @@ public final class IoUringIoHandler implements IoHandler {
 
         void handle(int res, int flags, byte op, long userData, ByteBuffer extraCqeData) {
             event.update(res, flags, op, userData, extraCqeData);
-            handle.handle(this, event);
-            // Only decrement outstandingCompletions if IORING_CQE_F_MORE is not set as otherwise we know that we will
-            // receive more completions for the initial request.
-            if ((flags & Native.IORING_CQE_F_MORE) == 0 && --outstandingCompletions == 0 && removeLater) {
-                // No more outstanding completions, remove the registration now.
-                removeLater = false;
-                remove();
+            try {
+                handle.handle(this, event);
+            } finally {
+                // Count each SQE once, after the callback has had a chance to submit CLOSE. Multishot
+                // requests and zero-copy writes can produce several CQEs before the one without F_MORE.
+                if ((flags & Native.IORING_CQE_F_MORE) == 0 && --outstandingCompletions == 0 && removeLater) {
+                    removeLater = false;
+                    remove();
+                }
             }
         }
     }
