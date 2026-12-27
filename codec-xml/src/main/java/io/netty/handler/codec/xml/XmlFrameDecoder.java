@@ -85,6 +85,12 @@ public class XmlFrameDecoder extends ByteToMessageDecoder {
     private boolean inCommentBlock;
     private boolean inProcessingInstruction;
     private boolean inClosingTag;
+    private boolean inStartTag;
+
+    /**
+     * The quote that ends the attribute value which is currently scanned, or {@code 0} if there is none.
+     */
+    private byte attributeValueQuote;
     private long openBracketsCount;
 
     /**
@@ -136,6 +142,13 @@ public class XmlFrameDecoder extends ByteToMessageDecoder {
                 in.skipBytes(in.readableBytes());
                 resetState();
                 return;
+            } else if (attributeValueQuote != 0) {
+                // everything up to the matching quote is part of the attribute value
+                if (readByte == attributeValueQuote) {
+                    attributeValueQuote = 0;
+                }
+            } else if (inStartTag && (readByte == '"' || readByte == '\'')) {
+                attributeValueQuote = readByte;
             } else if (inClosingTag && readByte == '<') {
                 fail(ctx);
                 in.skipBytes(in.readableBytes());
@@ -151,6 +164,7 @@ public class XmlFrameDecoder extends ByteToMessageDecoder {
                         inClosingTag = true;
                     } else if (isValidStartCharForXmlElement(peekAheadByte)) {
                         atLeastOneXmlElementFound = true;
+                        inStartTag = true;
                         // char after < is a valid xml element start char,
                         // incrementing openBracketsCount
                         openBracketsCount++;
@@ -190,7 +204,7 @@ public class XmlFrameDecoder extends ByteToMessageDecoder {
                     // and resume the scan from this same position.
                     break;
                 }
-            } else if (!inCDATASection && !inCommentBlock && !inProcessingInstruction && readByte == '/') {
+            } else if (inStartTag && readByte == '/') {
                 if (i < bufferLength - 1) {
                     if (in.getByte(i + 1) == '>') {
                         // found />, decrementing openBracketsCount
@@ -223,14 +237,8 @@ public class XmlFrameDecoder extends ByteToMessageDecoder {
                         openBracketsCount--;
                         inClosingTag = false;
                     } else if (!inCDATASection) {
-                        if (peekBehindByte == '?') {
-                            // an <?xml ?> tag was closed
-                            openBracketsCount--;
-                        } else if (peekBehindByte == '-' && i - 2 > -1 && in.getByte(i - 2) == '-') {
-                            // a <!-- comment --> was closed
-                            openBracketsCount--;
-                        }
-                    } else if (inCDATASection && peekBehindByte == ']' && i - 2 > -1 && in.getByte(i - 2) == ']') {
+                        inStartTag = false;
+                    } else if (peekBehindByte == ']' && i - 2 > -1 && in.getByte(i - 2) == ']') {
                         // a <![CDATA[...]]> block was closed
                         openBracketsCount--;
                         inCDATASection = false;
@@ -271,6 +279,8 @@ public class XmlFrameDecoder extends ByteToMessageDecoder {
         inCommentBlock = false;
         inProcessingInstruction = false;
         inClosingTag = false;
+        inStartTag = false;
+        attributeValueQuote = 0;
         openBracketsCount = 0;
         length = 0;
         leadingWhiteSpaceCount = 0;
