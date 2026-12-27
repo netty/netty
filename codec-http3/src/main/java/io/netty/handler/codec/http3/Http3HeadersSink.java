@@ -235,6 +235,13 @@ final class Http3HeadersSink implements BiConsumer<CharSequence, CharSequence> {
 
             final HeaderType currentHeaderType = pseudoHeader.isRequestOnly() ?
                     HeaderType.REQUEST_PSEUDO_HEADER : HeaderType.RESPONSE_PSEUDO_HEADER;
+            // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.3
+            // Pseudo-header fields defined for requests must not appear in responses and vice versa, so a field
+            // section must not carry both kinds. Without this check the direction below is decided by whichever
+            // pseudo-header happened to come last, which the peer chooses.
+            if (previousType != null && currentHeaderType != previousType) {
+                throw new Http3HeadersValidationException("Mix of request and response pseudo-headers.");
+            }
             request = pseudoHeader.isRequestOnly();
             previousType = currentHeaderType;
         } else {
