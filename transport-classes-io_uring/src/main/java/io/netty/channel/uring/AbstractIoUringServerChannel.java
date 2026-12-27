@@ -29,6 +29,7 @@ import io.netty.util.internal.CleanableDirectBuffer;
 
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.util.StringJoiner;
 
 import static io.netty.channel.unix.Errors.ERRNO_EAGAIN_NEGATIVE;
 import static io.netty.channel.unix.Errors.ERRNO_EWOULDBLOCK_NEGATIVE;
@@ -149,6 +150,13 @@ abstract class AbstractIoUringServerChannel extends AbstractIoUringChannel imple
     }
 
     private final class UringServerChannelUnsafe extends AbstractIoUringChannel.AbstractUringUnsafe {
+
+        @Override
+        void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled) {
+            if (readScheduled) {
+                pending.add(Native.opToStr(Native.IORING_OP_ACCEPT));
+            }
+        }
 
         @Override
         protected int scheduleWriteMultiple(ChannelOutboundBuffer in) {

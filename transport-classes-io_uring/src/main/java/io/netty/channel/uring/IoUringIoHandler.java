@@ -71,12 +71,14 @@ public final class IoUringIoHandler implements IoHandler {
     private boolean eventFdClosing;
     private volatile boolean shuttingDown;
     private boolean closeCompleted;
+    private final long channelDrainTimeoutNanos;
+    private final long customHandleDrainTimeoutNanos;
+    private long remainingChannelDrainNanos;
     private final PendingOpMap pendingOps;
     private int nextRegistrationId = 1;
 
     private static final long INVALID_ID = 0;
     private static final long EVENTFD_TOKEN = PendingOpMap.token(1);
-    private static final long CUSTOM_HANDLE_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final ThreadAwareExecutor executor;
 
@@ -88,6 +90,9 @@ public final class IoUringIoHandler implements IoHandler {
         IoUring.ensureAvailability();
         this.executor = requireNonNull(executor, "executor");
         requireNonNull(config, "config");
+        channelDrainTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(config.getChannelDrainTimeoutMillis());
+        customHandleDrainTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(config.getCustomHandleDrainTimeoutMillis());
+        remainingChannelDrainNanos = channelDrainTimeoutNanos;
         int setupFlags = Native.setupFlags(config.singleIssuer());
 
         //The default cq size is always twice the ringSize.
@@ -410,43 +415,58 @@ public final class IoUringIoHandler implements IoHandler {
         submitAndClearNow(submissionQueue);
         processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
 
-        // Wait for reads and writes that delay closeNow() so it can enqueue deregistration while the
-        // event loop still accepts tasks. destroy() drains any remaining CLOSE and zero-copy notification CQEs.
+        // Let closeNow() enqueue deregistration while the event loop still accepts tasks. Share one
+        // budget across all channels and calls to prepareToDestroy(), excluding time between calls.
+        long deadlineNanos = System.nanoTime() + remainingChannelDrainNanos;
         for (DefaultIoUringIoRegistration registration : copy) {
             while (registration.isCloseDelayed()) {
-                submitAndWaitWithTimeout(submissionQueue, -1);
+                long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0) {
+                    remainingChannelDrainNanos = 0;
+                    return;
+                }
+                submitAndWaitWithTimeout(submissionQueue, remainingNanos);
                 processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
             }
         }
+        remainingChannelDrainNanos = Math.max(0, deadlineNanos - System.nanoTime());
     }
 
     @Override
     public void destroy() {
-        SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
-        CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
         drainEventFd();
-        // Custom handles may leave a poll armed. Give their completions a bounded chance to arrive.
-        long deadlineNanos = System.nanoTime() + CUSTOM_HANDLE_TIMEOUT_NANOS;
-        for (;;) {
-            long timeoutNanos = -1;
-            if (!needsDrain(true)) {
-                timeoutNanos = deadlineNanos - System.nanoTime();
-                if (timeoutNanos <= 0 || !needsDrain(false)) {
-                    break;
-                }
-            }
-            submitAndWaitWithTimeout(submissionQueue, timeoutNanos);
-            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
-        }
+        drain(true, remainingChannelDrainNanos);
+        // Only custom handles can extend the wait beyond the channel deadline.
+        drain(false, customHandleDrainTimeoutNanos);
         for (IoUringBufferRing ioUringBufferRing : registeredIoUringBufferRing.values()) {
             ioUringBufferRing.close();
         }
         completeRingClose();
     }
 
-    private boolean needsDrain(boolean channelsOnly) {
+    private void drain(boolean channels, long timeoutNanos) {
+        SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+        CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+        long deadlineNanos = System.nanoTime() + timeoutNanos;
+        while (needsDrain(channels)) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            // Even with no time left, submit queued closes and reap any ready completions once.
+            submitAndWaitWithTimeout(submissionQueue, Math.max(0, remainingNanos));
+            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
+            if (remainingNanos <= 0) {
+                for (DefaultIoUringIoRegistration registration : registrations.values()) {
+                    if (registration.needsDrain(channels)) {
+                        registration.warnDrainTimeout();
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    private boolean needsDrain(boolean channels) {
         for (DefaultIoUringIoRegistration registration : registrations.values()) {
-            if (registration.needsDrain(channelsOnly)) {
+            if (registration.needsDrain(channels)) {
                 return true;
             }
         }
@@ -645,17 +665,30 @@ public final class IoUringIoHandler implements IoHandler {
         }
 
         boolean isCloseDelayed() {
-            if (outstandingCompletions > 0 && handle instanceof AbstractIoUringChannel.AbstractUringUnsafe) {
-                return !((AbstractIoUringChannel.AbstractUringUnsafe) handle).canCloseNow();
-            }
-            return false;
+            return needsDrain(true) && !((AbstractIoUringChannel.AbstractUringUnsafe) handle).canCloseNow();
         }
 
-        boolean needsDrain(boolean channelsOnly) {
-            if (outstandingCompletions > 0) {
-                return !channelsOnly || handle instanceof AbstractIoUringChannel.AbstractUringUnsafe;
+        boolean needsDrain(boolean channels) {
+            return outstandingCompletions > 0 &&
+                    channels == (handle instanceof AbstractIoUringChannel.AbstractUringUnsafe);
+        }
+
+        void warnDrainTimeout() {
+            if (!logger.isWarnEnabled()) {
+                return;
             }
-            return false;
+            long timeoutNanos;
+            Object details;
+            if (handle instanceof AbstractIoUringChannel.AbstractUringUnsafe) {
+                timeoutNanos = channelDrainTimeoutNanos;
+                details = ((AbstractIoUringChannel.AbstractUringUnsafe) handle).describePendingOperations();
+            } else {
+                timeoutNanos = customHandleDrainTimeoutNanos;
+                details = handle;
+            }
+            logger.warn("Timed out after {} ms draining io_uring (registrationId={}, outstandingCompletions={}). " +
+                            "File descriptors or other resources may leak. {}",
+                    TimeUnit.NANOSECONDS.toMillis(timeoutNanos), id, outstandingCompletions, details);
         }
 
         private void tryRemove() {

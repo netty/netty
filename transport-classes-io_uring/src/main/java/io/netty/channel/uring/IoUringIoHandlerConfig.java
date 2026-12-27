@@ -98,6 +98,14 @@ import java.util.Set;
  *         Enable or disable the use of {@code IORING_SETUP_SINGLE_ISSUER}.
  *       </td>
  *     </tr>
+ *     <tr>
+ *       <td>{@link #setChannelDrainTimeoutMillis}</td>
+ *       <td>Limits the wait for Netty channel I/O during shutdown.</td>
+ *     </tr>
+ *     <tr>
+ *       <td>{@link #setCustomHandleDrainTimeoutMillis}</td>
+ *       <td>Limits the subsequent wait for custom handle I/O during shutdown.</td>
+ *     </tr>
  *   </tbody>
  * </table>
  */
@@ -108,6 +116,8 @@ public final class IoUringIoHandlerConfig {
     private int cqSize = IoUring.DEFAULT_CQ_SIZE;
     private int maxBoundedWorker;
     private int maxUnboundedWorker;
+    private int channelDrainTimeoutMillis = 200;
+    private int customHandleDrainTimeoutMillis = 200;
     private Set<IoUringBufferRingConfig> bufferRingConfigs;
     private boolean singleIssuer = true;
 
@@ -118,6 +128,8 @@ public final class IoUringIoHandlerConfig {
         this.cqSize = config.cqSize;
         this.maxBoundedWorker = config.maxBoundedWorker;
         this.maxUnboundedWorker = config.maxUnboundedWorker;
+        this.channelDrainTimeoutMillis = config.channelDrainTimeoutMillis;
+        this.customHandleDrainTimeoutMillis = config.customHandleDrainTimeoutMillis;
         this.bufferRingConfigs = config.bufferRingConfigs == null ? null : new HashSet<>(config.bufferRingConfigs);
         this.singleIssuer = config.singleIssuer;
     }
@@ -151,6 +163,45 @@ public final class IoUringIoHandlerConfig {
      */
     public int getMaxUnboundedWorker() {
         return maxUnboundedWorker;
+    }
+
+    /**
+     * Returns the shutdown timeout for Netty channel I/O in milliseconds (default 200).
+     */
+    public int getChannelDrainTimeoutMillis() {
+        return channelDrainTimeoutMillis;
+    }
+
+    /**
+     * Returns the shutdown timeout for custom {@link IoUringIoHandle} I/O in milliseconds (default 200).
+     */
+    public int getCustomHandleDrainTimeoutMillis() {
+        return customHandleDrainTimeoutMillis;
+    }
+
+    /**
+     * Limits the total time spent waiting for Netty channel I/O in
+     * {@link IoUringIoHandler#prepareToDestroy()} and {@link IoUringIoHandler#destroy()}.
+     * If the timeout expires, pending closes and resource cleanup may not complete.
+     *
+     * @param timeoutMillis the timeout in milliseconds, or zero to skip waiting
+     * @return this configuration
+     */
+    public IoUringIoHandlerConfig setChannelDrainTimeoutMillis(int timeoutMillis) {
+        channelDrainTimeoutMillis = ObjectUtil.checkPositiveOrZero(timeoutMillis, "timeoutMillis");
+        return this;
+    }
+
+    /**
+     * Limits the time spent waiting for custom {@link IoUringIoHandle} implementations during shutdown.
+     * All custom handles share this timeout, which starts after the channel drain phase.
+     *
+     * @param timeoutMillis the timeout in milliseconds, or zero to skip waiting
+     * @return this configuration
+     */
+    public IoUringIoHandlerConfig setCustomHandleDrainTimeoutMillis(int timeoutMillis) {
+        customHandleDrainTimeoutMillis = ObjectUtil.checkPositiveOrZero(timeoutMillis, "timeoutMillis");
+        return this;
     }
 
     /**

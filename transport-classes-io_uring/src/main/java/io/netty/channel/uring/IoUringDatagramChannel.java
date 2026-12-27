@@ -53,6 +53,7 @@ import java.net.SocketAddress;
 import java.net.SocketException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.StringJoiner;
 
 import static io.netty.channel.unix.Errors.ioResult;
 
@@ -387,6 +388,16 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
         private final WriteProcessor writeProcessor = new WriteProcessor();
 
         private ByteBuf readBuffer;
+
+        @Override
+        void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled) {
+            if (readScheduled) {
+                pending.add(Native.opToStr(Native.IORING_OP_RECVMSG));
+            }
+            if (writeScheduled) {
+                pending.add(Native.opToStr(Native.IORING_OP_SENDMSG));
+            }
+        }
 
         private final class WriteProcessor implements ChannelOutboundBuffer.MessageProcessor {
             private int written;

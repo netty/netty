@@ -321,6 +321,19 @@ final class Native {
         }
     }
 
+    static String cqeFlagToStr(int flag) {
+        switch (flag) {
+            case IORING_CQE_F_BUFFER: return "IORING_CQE_F_BUFFER";
+            case IORING_CQE_F_MORE: return "IORING_CQE_F_MORE";
+            case IORING_CQE_F_SOCK_NONEMPTY: return "IORING_CQE_F_SOCK_NONEMPTY";
+            case IORING_CQE_F_NOTIF: return "IORING_CQE_F_NOTIF";
+            case IORING_CQE_F_BUF_MORE: return "IORING_CQE_F_BUF_MORE";
+            case IORING_CQE_F_SKIP: return "IORING_CQE_F_SKIP";
+            case IORING_CQE_F_32: return "IORING_CQE_F_32";
+            default: return "[CQE FLAG " + flag + ']';
+        }
+    }
+
     static final int IORING_ENTER_GETEVENTS = NativeStaticallyReferencedJniMethods.ioringEnterGetevents();
     static final int IORING_ENTER_EXT_ARG = 1 << 3;
     static final int IORING_ENTER_REGISTERED_RING = 1 << 4;

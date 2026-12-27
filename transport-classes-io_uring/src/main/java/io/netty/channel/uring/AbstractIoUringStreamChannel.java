@@ -44,6 +44,7 @@ import java.nio.channels.WritableByteChannel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.StringJoiner;
 
 import static io.netty.channel.unix.Errors.ioResult;
 
@@ -321,6 +322,28 @@ abstract class AbstractIoUringStreamChannel extends AbstractIoUringChannel imple
 
         // Chunk buffer for generic FileRegion writes. Non-null while a send is in flight.
         private ByteBuf fileRegionChunkBuf;
+
+        @Override
+        void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled) {
+            if (readScheduled) {
+                pending.add(Native.opToStr(readOpCode));
+            }
+            if (writeScheduled) {
+                pending.add(describePendingWrite());
+            }
+        }
+
+        String describePendingWrite() {
+            if (currentWrite.opcode() == Native.IORING_OP_SPLICE) {
+                // shutdownOutput() may have removed the region from the outbound buffer.
+                Object msg = retainedWriteBuffers != null && !retainedWriteBuffers.isEmpty() ?
+                        retainedWriteBuffers.get(0) : originalOutboundBuffer.current();
+                if (msg instanceof IoUringFileRegion) {
+                    return ((IoUringFileRegion) msg).describeSplice();
+                }
+            }
+            return Native.opToStr(currentWrite.opcode());
+        }
 
         @Override
         protected int scheduleWriteMultiple(ChannelOutboundBuffer in) {
