@@ -88,6 +88,9 @@ public class EpollIoHandler implements IoHandler {
     // The number of threads that are about to write to the eventFd, plus WAKEUP_CLOSED while the eventFd is closed.
     private final AtomicInteger wakeupWriters = new AtomicInteger();
 
+    // Set once the shutdown started. No new registrations are accepted anymore.
+    private boolean shuttingDown;
+
     // See https://man7.org/linux/man-pages/man2/timerfd_create.2.html.
     private static final long MAX_SCHEDULED_TIMERFD_NS = 999999999;
 
@@ -239,6 +242,7 @@ public class EpollIoHandler implements IoHandler {
 
     @Override
     public void prepareToDestroy() {
+        shuttingDown = true;
         // Using the intermediate collection to prevent ConcurrentModificationException.
         // In the `close()` method, the channel is deleted from `channels` map.
         DefaultEpollIoRegistration[] copy = registrations.values().toArray(new DefaultEpollIoRegistration[0]);
@@ -250,6 +254,7 @@ public class EpollIoHandler implements IoHandler {
 
     @Override
     public void destroy() {
+        shuttingDown = true;
         try {
             closeFileDescriptors();
         } finally {
@@ -384,6 +389,9 @@ public class EpollIoHandler implements IoHandler {
     public IoRegistration register(IoHandle handle)
             throws Exception {
         final EpollIoHandle epollHandle = cast(handle);
+        if (shuttingDown) {
+            throw new IllegalStateException("EpollIoHandler is shutting down");
+        }
         DefaultEpollIoRegistration registration = new DefaultEpollIoRegistration(executor, epollHandle);
         int fd = epollHandle.fd().intValue();
         DefaultEpollIoRegistration old = registrations.put(fd, registration);
