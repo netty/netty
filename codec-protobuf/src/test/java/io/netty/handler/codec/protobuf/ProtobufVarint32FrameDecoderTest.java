@@ -22,6 +22,8 @@ import io.netty.handler.codec.TooLongFrameException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
+
 import static io.netty.buffer.Unpooled.*;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -164,7 +166,7 @@ public class ProtobufVarint32FrameDecoderTest {
             // Mark the last byte so a frame that starts or ends at the wrong position is detected.
             payload[length - 1] = 1;
             wire.writeBytes(payload);
-            ByteBuf expected = wire.slice(prefixLength, length);
+            ByteBuffer expected = ByteBuffer.wrap(payload);
 
             for (int split = 1; split <= prefixLength; split++) {
                 EmbeddedChannel channel = new EmbeddedChannel(new ProtobufVarint32FrameDecoder());
@@ -175,7 +177,8 @@ public class ProtobufVarint32FrameDecoderTest {
                 ByteBuf actual = channel.readInbound();
                 try {
                     assertEquals(length, actual.readableBytes(), message);
-                    assertEquals(expected, actual, message);
+                    // Compare the entire frame without recording a leak trace for every getLong().
+                    assertEquals(expected, actual.nioBuffer(), message);
                 } finally {
                     actual.release();
                 }
