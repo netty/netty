@@ -54,7 +54,7 @@ public final class UnixResolverDnsServerAddressStreamProvider implements DnsServ
     private static final String ETC_RESOLVER_DIR = "/etc/resolver";
     private static final String NAMESERVER_ROW_LABEL = "nameserver";
     private static final String SORTLIST_ROW_LABEL = "sortlist";
-    private static final String OPTIONS_ROW_LABEL = "options ";
+    private static final String OPTIONS_ROW_LABEL = "options";
     private static final String OPTIONS_ROTATE_FLAG = "rotate";
     private static final String DOMAIN_ROW_LABEL = "domain";
     private static final String SEARCH_ROW_LABEL = "search";
@@ -179,7 +179,7 @@ public final class UnixResolverDnsServerAddressStreamProvider implements DnsServ
                         if (line.isEmpty() || (c = line.charAt(0)) == '#' || c == ';') {
                             continue;
                         }
-                        if (!rotate && line.startsWith(OPTIONS_ROW_LABEL)) {
+                        if (!rotate && isOptionsRow(line)) {
                             rotate = line.contains(OPTIONS_ROTATE_FLAG);
                         } else if (line.startsWith(NAMESERVER_ROW_LABEL)) {
                             int i = indexOfNonWhiteSpace(line, NAMESERVER_ROW_LABEL.length());
@@ -308,9 +308,8 @@ public final class UnixResolverDnsServerAddressStreamProvider implements DnsServ
             br = new BufferedReader(fr);
             String line;
             while ((line = br.readLine()) != null) {
-                if (line.startsWith(OPTIONS_ROW_LABEL)) {
+                if (isOptionsRow(line)) {
                     parseResOptions(line.substring(OPTIONS_ROW_LABEL.length()), optionsBuilder);
-                    break;
                 }
             }
         } finally {
@@ -327,6 +326,11 @@ public final class UnixResolverDnsServerAddressStreamProvider implements DnsServ
         }
 
         return optionsBuilder.build();
+    }
+
+    private static boolean isOptionsRow(String line) {
+        return line.startsWith(OPTIONS_ROW_LABEL) && line.length() > OPTIONS_ROW_LABEL.length() &&
+                Character.isWhitespace(line.charAt(OPTIONS_ROW_LABEL.length()));
     }
 
     private static void parseResOptions(String line, UnixResolverOptions.Builder builder) {
