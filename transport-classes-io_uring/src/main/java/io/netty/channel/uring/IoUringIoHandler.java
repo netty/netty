@@ -85,6 +85,9 @@ public final class IoUringIoHandler implements IoHandler {
     private static final long RINGFD_TOKEN = PendingOpMap.token(2);
     // Used for the IORING_OP_TIMEOUT that we link to the eventfd read if the minimum wait time is used.
     private static final long WAKEUP_TIMEOUT_TOKEN = PendingOpMap.token(3);
+    // The tokens above must not be handed out by PendingOpMap.nextToken(), see PendingOpMap.FIRST_SEQUENCE. If you add
+    // another one, update this as well.
+    static final long MAX_INTERNAL_TOKEN_SEQUENCE = PendingOpMap.tokenSequence(WAKEUP_TIMEOUT_TOKEN);
     // A __kernel_timespec is two 64-bit fields.
     private static final int KERNEL_TIMESPEC_SIZE = 16;
     private static final long DESTROY_DRAIN_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
