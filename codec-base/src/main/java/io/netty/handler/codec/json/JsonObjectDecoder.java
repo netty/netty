@@ -55,6 +55,7 @@ public class JsonObjectDecoder extends ByteToMessageDecoder {
 
     private int state;
     private boolean insideString;
+    private boolean firstArrayElement;
 
     private final int maxObjectLength;
     private final boolean streamArrayElements;
@@ -145,10 +146,15 @@ public class JsonObjectDecoder extends ByteToMessageDecoder {
                         idxNoSpaces--;
                     }
 
-                    ByteBuf json = extractObject(ctx, in, in.readerIndex(), idxNoSpaces + 1 - in.readerIndex());
-                    if (json != null) {
-                        out.add(json);
+                    int length = idxNoSpaces + 1 - in.readerIndex();
+                    // An empty array has no elements to pass on.
+                    if (length > 0 || c != ']' || !firstArrayElement) {
+                        ByteBuf json = extractObject(ctx, in, in.readerIndex(), length);
+                        if (json != null) {
+                            out.add(json);
+                        }
                     }
+                    firstArrayElement = false;
 
                     in.readerIndex(idx + 1);
 
@@ -224,6 +230,7 @@ public class JsonObjectDecoder extends ByteToMessageDecoder {
         openBraces = 1;
         if (openingBrace == '[' && streamArrayElements) {
             state = ST_DECODING_ARRAY_STREAM;
+            firstArrayElement = true;
         } else {
             state = ST_DECODING_NORMAL;
         }
