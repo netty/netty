@@ -34,7 +34,7 @@ public class EpollEventLoopTest extends AbstractSingleThreadEventLoopTest {
 
     @Override
     protected EventLoopGroup newEventLoopGroup() {
-        return new MultiThreadIoEventLoopGroup(EpollIoHandler.newFactory());
+        return new MultiThreadIoEventLoopGroup(1, EpollIoHandler.newFactory());
     }
 
     @Override
