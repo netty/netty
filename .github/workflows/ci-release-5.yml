@@ -202,7 +202,7 @@ jobs:
         working-directory: ./prepare-release-workspace/
         if: ${{ failure() }}
         # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 5.0
+        run: bash ./.github/scripts/release_rollback.sh netty/netty 5.0
 
   stage-release-macos:
     needs: prepare-release
@@ -300,7 +300,7 @@ jobs:
         working-directory: ./prepare-release-workspace/
         if: ${{ failure() }}
         # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 5.0
+        run: bash ./.github/scripts/release_rollback.sh netty/netty 5.0
 
   stage-release-windows:
     needs: prepare-release
@@ -410,7 +410,7 @@ jobs:
         working-directory: ${{ github.workspace }}/prepare-release-workspace
         if: ${{ failure() }}
         # Rollback the release in case of an failure
-        run: ./.github/scripts/release_rollback.ps1 release.properties netty/netty 5.0
+        run: ./.github/scripts/release_rollback.ps1 netty/netty 5.0
 
   deploy-staged-release:
     runs-on: ubuntu-26.04
@@ -552,4 +552,4 @@ jobs:
         working-directory: ./prepare-release-workspace/
         if: ${{ failure() }}
         # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty 5.0
+        run: bash ./.github/scripts/release_rollback.sh netty/netty 5.0
