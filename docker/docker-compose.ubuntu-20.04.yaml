@@ -41,10 +41,10 @@ services:
       - ..:/code
     command: /bin/bash -cl "./mvnw -B -ntp -Plinux-riscv64 -pl transport-native-unix-common,transport-native-epoll -am clean package org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DaltStagingDirectory=/root/local-staging -DskipRemoteStaging=true -DskipTests=true -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
 
+  # Gets the GPG key, to sign the artifacts. Nothing in here uses SSH.
   cross-compile-riscv64-stage-release:
     <<: *cross-compile-riscv64-common
     volumes:
-      - ~/.ssh:/root/.ssh
       - ~/.m2:/root/.m2
       - ~/local-staging:/root/local-staging
       - ..:/code
