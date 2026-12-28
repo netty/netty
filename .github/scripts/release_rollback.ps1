@@ -18,6 +18,9 @@
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 
+# $args[0] (release.properties) is not read here: release:rollback finds release.properties in the working directory.
+# The argument stays so that the workflows, which are shared by the release branches, can call the scripts of
+# every branch with the same arguments.
 $repository=$args[1]
 $branch=$args[2]
 $url = "git@github.com:" + $repository + ".git"

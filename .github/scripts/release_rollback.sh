@@ -21,6 +21,10 @@ if [ "$#" -ne 3 ]; then
     exit 1
 fi
 
+# $1 (release.properties) is not read here: release:rollback finds release.properties in the working directory.
+# The argument stays so that the workflows, which are shared by the release branches, can call the scripts of
+# every branch with the same arguments.
+
 # The workspace is uploaded without .git/config, so there is no remote yet.
 git remote add origin git@github.com:"$2".git
 git fetch
