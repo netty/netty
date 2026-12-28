@@ -604,6 +604,9 @@ public class Http2FrameCodec extends Http2ConnectionHandler {
                 // Ignore unknown frames on connection stream, for example: HTTP/2 GREASE testing
                 return;
             }
+            if (isUnreportedPushStream(connection().stream(streamId))) {
+                return;
+            }
             Http2FrameStream stream = requireStream(streamId);
             onHttp2Frame(ctx, newHttp2UnknownFrame(frameType, streamId, flags, payload.retain()).stream(stream));
         }

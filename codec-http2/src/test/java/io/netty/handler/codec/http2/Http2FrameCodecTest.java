@@ -1281,6 +1281,44 @@ public class Http2FrameCodecTest {
 
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
+    public void unknownFrameOnReservedPushStream(boolean resetParent) throws Exception {
+        setUp(Http2FrameCodecBuilder.forClient(), new Http2Settings(), false);
+        frameInboundWriter.writeInboundSettings(new Http2Settings());
+        frameInboundWriter.writeInboundSettingsAck();
+        assertThat(inboundHandler.<Object>readInbound()).isInstanceOf(Http2SettingsFrame.class);
+        assertThat(inboundHandler.<Object>readInbound()).isInstanceOf(Http2SettingsAckFrame.class);
+
+        Http2FrameStream parent = frameCodec.newStream();
+        channel.writeOutbound(new DefaultHttp2HeadersFrame(request, false).stream(parent));
+        if (resetParent) {
+            channel.writeOutbound(new DefaultHttp2ResetFrame(Http2Error.CANCEL).stream(parent));
+        }
+        frameInboundWriter.writePushPromise(parent.id(), 2, request, 0);
+        ByteBuf payload = bb("debug");
+        frameInboundWriter.writeInboundFrame((byte) 0xb, 2, new Http2Flags(), payload);
+        channel.checkException();
+        assertThat(channel.isActive()).isTrue();
+        if (!resetParent) {
+            Http2PushPromiseFrame promise = inboundHandler.readInbound();
+            Http2UnknownFrame frame = inboundHandler.readInbound();
+            try {
+                assertThat(frame.stream()).isSameAs(promise.pushStream());
+            } finally {
+                frame.release();
+            }
+        }
+        assertThat(payload.refCnt()).isZero();
+        assertThat(inboundHandler.<Object>readInbound()).isNull();
+        assertThat(frameCodec.connection().stream(2).state()).isEqualTo(State.RESERVED_REMOTE);
+
+        frameInboundWriter.writeInboundHeaders(2, response, 0, true);
+        Http2HeadersFrame headers = inboundHandler.readInbound();
+        assertThat(headers.stream().id()).isEqualTo(2);
+        assertThat(channel.isActive()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
     public void framesForPushPromisedOnResetStreamShouldNotCloseConnection(boolean rstStream) throws Exception {
         setUp(Http2FrameCodecBuilder.forClient(), new Http2Settings(), false);
         frameInboundWriter.writeInboundSettings(new Http2Settings());
