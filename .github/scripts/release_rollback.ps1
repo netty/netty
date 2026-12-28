@@ -18,18 +18,12 @@
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 
-$file=$args[0]
 $repository=$args[1]
 $branch=$args[2]
-$line = Select-String -Path $file -Pattern "scm.tag="
-$tag = ($line -split "=")[1]
 $url = "git@github.com:" + $repository + ".git"
 # The workspace is uploaded without .git/config, so there is no remote yet.
 git remote add origin $url
 git fetch
 git checkout $branch
+# This also removes the tag.
 mvn -B --file pom.xml release:rollback
-# Newer versions of the maven-release-plugin already remove the tag.
-if (git ls-remote --tags origin $tag) {
-    git push origin :$tag
-}

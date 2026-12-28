@@ -21,14 +21,9 @@ if [ "$#" -ne 3 ]; then
     exit 1
 fi
 
-TAG=$(grep scm.tag= "$1" | cut -d'=' -f2)
 # The workspace is uploaded without .git/config, so there is no remote yet.
 git remote add origin git@github.com:"$2".git
 git fetch
 git checkout "$3"
+# This also removes the tag.
 ./mvnw -B --file pom.xml release:rollback
-# Newer versions of the maven-release-plugin already remove the tag.
-REMOTE_TAG=$(git ls-remote --tags origin "$TAG")
-if [ -n "$REMOTE_TAG" ]; then
-    git push origin :"$TAG"
-fi
