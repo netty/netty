@@ -287,6 +287,45 @@ public class CompressorHttp2ConnectionEncoderTest {
         assertThat(delegate.frames).containsExactly("HEADERS", "DATA", "RST_STREAM INTERNAL_ERROR");
     }
 
+    @Test
+    public void streamIsNotResetWhenPromiseOfBufferedDataWasCancelled() throws Exception {
+        RecordingEncoder delegate = new RecordingEncoder(true);
+        CompressorHttp2ConnectionEncoder encoder = new CompressorHttp2ConnectionEncoder(delegate.mock);
+
+        delegate.writeHeaders(encoder, response("200", "gzip"), false, false);
+        delegate.writeData(encoder, "hello, world", false);
+        ChannelPromise cancelled = newPromise();
+        cancelled.cancel(false);
+        encoder.writeData(delegate.ctx, STREAM_ID, Unpooled.EMPTY_BUFFER, 0, false, cancelled);
+        ChannelPromise promise = delegate.writeHeaders(encoder, trailers(), true, false);
+
+        assertThat(promise.isSuccess()).isTrue();
+        assertThat(delegate.frames).endsWith("DATA", "HEADERS END_STREAM");
+    }
+
+    @Test
+    public void trailersAreWrittenWhenClosingUnusedCompressorFails() throws Exception {
+        RecordingEncoder delegate = new RecordingEncoder(true);
+        CompressorHttp2ConnectionEncoder encoder = new CompressorHttp2ConnectionEncoder(delegate.mock) {
+            @Override
+            protected EmbeddedChannel newContentCompressor(ChannelHandlerContext ctx, CharSequence contentEncoding) {
+                return new EmbeddedChannel(new ChannelOutboundHandlerAdapter() {
+                    @Override
+                    public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+                        ctx.fireExceptionCaught(new RuntimeException("close failed"));
+                        ctx.close(promise);
+                    }
+                });
+            }
+        };
+
+        delegate.writeHeaders(encoder, response("200", "gzip"), false, false);
+        ChannelPromise promise = delegate.writeHeaders(encoder, trailers(), true, false);
+
+        assertThat(promise.isSuccess()).isTrue();
+        assertThat(delegate.frames).containsExactly("HEADERS", "HEADERS END_STREAM");
+    }
+
     private static Http2Headers response(String status, String contentEncoding) {
         Http2Headers headers = new DefaultHttp2Headers().status(status);
         return contentEncoding == null ? headers : headers.set(CONTENT_ENCODING, contentEncoding);

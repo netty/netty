@@ -202,7 +202,7 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
                             true, promise);
                 }
                 // END_STREAM is not set and the assumption is data is still forthcoming.
-                promise.setSuccess();
+                promise.trySuccess();
                 return promise;
             }
 
@@ -497,7 +497,8 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
     private PromiseCombiner finishCompressor(ChannelHandlerContext ctx, int streamId) throws Http2Exception {
         Http2Stream stream = connection().stream(streamId);
         StreamCompressor compressor = stream == null ? null : (StreamCompressor) stream.getProperty(propertyKey);
-        if (compressor == null) {
+        if (compressor == null || !compressor.dataWritten && !compressor.failed) {
+            // An unused compressor is released when the stream is removed.
             return null;
         }
         try {
@@ -505,7 +506,7 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
                 throw streamError(streamId, INTERNAL_ERROR, "Compression failed for stream %d", streamId);
             }
             EmbeddedChannel channel = compressor.channel;
-            if (!compressor.dataWritten || !channel.finish()) {
+            if (!channel.finish()) {
                 return null;
             }
             PromiseCombiner combiner = null;
