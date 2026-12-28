@@ -26,7 +26,6 @@ import org.junit.jupiter.api.Timeout;
 
 import java.nio.charset.Charset;
 import java.util.Arrays;
-import java.util.function.IntToLongFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -238,9 +237,14 @@ public class DelimiterBasedFrameDecoderTest {
     @Timeout(60)
     public void testDripFeedWithoutDelimiterDoesNotScaleQuadratically() {
         // Warm up the JIT so timing isn't dominated by interpretation/compilation.
-        dripFeedNulDelimited(5_000);
+        dripFeedNulDelimited(5000);
 
-        long[] elapsed = measureInterleaved(25_000, 200_000, DelimiterBasedFrameDecoderTest::dripFeedNulDelimited);
+        long[] elapsed = measureInterleaved(25000, 200000, new Measurement() {
+            @Override
+            public long run(int size) {
+                return dripFeedNulDelimited(size);
+            }
+        });
         long smallElapsedNanos = elapsed[0];
         long largeElapsedNanos = elapsed[1];
 
@@ -260,9 +264,14 @@ public class DelimiterBasedFrameDecoderTest {
     @Timeout(60)
     public void testManyFramesInOneBufferWithMultipleDelimitersDoesNotScaleQuadratically() {
         // Warm up the JIT so timing isn't dominated by interpretation/compilation.
-        decodeAllEmptyFrames(5_000);
+        decodeAllEmptyFrames(5000);
 
-        long[] elapsed = measureInterleaved(20_000, 160_000, DelimiterBasedFrameDecoderTest::decodeAllEmptyFrames);
+        long[] elapsed = measureInterleaved(20000, 160000, new Measurement() {
+            @Override
+            public long run(int size) {
+                return decodeAllEmptyFrames(size);
+            }
+        });
         long smallElapsedNanos = elapsed[0];
         long largeElapsedNanos = elapsed[1];
 
@@ -273,17 +282,21 @@ public class DelimiterBasedFrameDecoderTest {
                         + "(small=" + smallElapsedNanos + "ns, large=" + largeElapsedNanos + "ns)");
     }
 
+    private interface Measurement {
+        long run(int size);
+    }
+
     /**
      * Runs the small and the large size interleaved for a few rounds and returns the best (minimum) time of each.
      * Noise such as GC pauses, safepoints, JIT compilation or CPU throttling can only add time, so the minimum is
      * the most robust estimate, while a quadratic implementation is slow in every round.
      */
-    private static long[] measureInterleaved(int smallSize, int largeSize, IntToLongFunction run) {
+    private static long[] measureInterleaved(int smallSize, int largeSize, Measurement measurement) {
         long small = Long.MAX_VALUE;
         long large = Long.MAX_VALUE;
         for (int i = 0; i < 5; i++) {
-            small = Math.min(small, run.applyAsLong(smallSize));
-            large = Math.min(large, run.applyAsLong(largeSize));
+            small = Math.min(small, measurement.run(smallSize));
+            large = Math.min(large, measurement.run(largeSize));
         }
         return new long[] { small, large };
     }
