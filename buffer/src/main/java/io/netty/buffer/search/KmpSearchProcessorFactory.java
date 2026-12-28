@@ -65,6 +65,11 @@ public class KmpSearchProcessorFactory extends AbstractSearchProcessorFactory {
     }
 
     KmpSearchProcessorFactory(byte[] needle) {
+        if (needle.length == 0) {
+            // The Processor reads the needle and the jump table without bounds checks, which is only safe for a
+            // non-empty needle.
+            throw new IllegalArgumentException("Needle must be non empty");
+        }
         this.needle = needle.clone();
         this.jumpTable = new int[needle.length + 1];
 
