@@ -2519,6 +2519,11 @@ final class AdaptivePoolingAllocator {
                 ByteBuffer dstBuffer = rootParent()._internalNioBuffer();
                 ByteBuffer srcBuffer = srcBuf.rootParent()._internalNioBuffer();
                 PlatformDependent.absolutePut(dstBuffer, idx(index), srcBuffer, srcBuf.idx(srcIndex), length);
+            } else if (hasArray) {
+                // The heap buffer of the chunk copies from the source's memory address or array, or lets the source
+                // copy itself into its array, without the NIO buffer view of the source that the fallback below
+                // allocates for each copy, and that a CompositeByteBuf even merges its components into.
+                rootParent().setBytes(idx(index), src, srcIndex, length);
             } else {
                 ByteBuffer tmp = internalNioBuffer();
                 tmp.position(index);

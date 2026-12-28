@@ -393,6 +393,12 @@ public class ManualIoEventLoop extends AbstractScheduledEventExecutor implements
 
     private void registerForIo0(final IoHandle handle, Promise<IoRegistration> promise) {
         assert inEventLoop();
+        if (isShuttingDown()) {
+            // Once shutdown has started a new registration might never be closed: the IoHandler already closed
+            // everything that was registered in prepareToDestroy().
+            promise.setFailure(new RejectedExecutionException("IoEventLoop is shutting down"));
+            return;
+        }
         final IoRegistration registration;
         try {
             registration = handler.register(handle);

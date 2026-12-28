@@ -21,17 +21,22 @@ import io.netty.channel.IoHandlerContext;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.IoRegistration;
 import io.netty.channel.ManualIoEventLoop;
+import io.netty.channel.unix.FileDescriptor;
 import io.netty.util.concurrent.ThreadAwareExecutor;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIf;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -244,9 +249,18 @@ public class IoUringIoHandlerTest {
 
     // A timeout of more than Integer.MAX_VALUE seconds (about 68 years) could produce a negative tv_nsec. The kernel
     // rejected the timeout with EINVAL, so run() returned at once and the event loop busy-spun.
-    @Test
+    @ParameterizedTest
     @Timeout(value = 1, unit = TimeUnit.MINUTES)
-    public void testVeryLongTimeoutBlocks() throws Exception {
+    @ValueSource(longs = {
+            // About 68 years. Without a scheduled task this is the exact timeout the handler gets. The seconds are
+            // capped at Integer.MAX_VALUE, which leaves a remainder of 2^31 ns that used to be truncated to a
+            // negative int.
+            Integer.MAX_VALUE * 1000000000L + (1L << 31),
+            // The kernel saturates this to KTIME_MAX and then adds the current time, which overflows if we don't cap
+            // the timeout ourselves.
+            Long.MAX_VALUE
+    })
+    public void testVeryLongTimeoutBlocks(long timeoutNanos) throws Exception {
         ManualIoEventLoop loop = new ManualIoEventLoop(Thread.currentThread(), IoUringIoHandler.newFactory());
         try {
             // Let the loop submit its eventfd read first, so the task below can wake it up.
@@ -268,10 +282,7 @@ public class IoUringIoHandlerTest {
             waker.start();
 
             aboutToBlock.countDown();
-            // About 68 years. Without a scheduled task this is the exact timeout the handler gets. The seconds are
-            // capped at Integer.MAX_VALUE, which leaves a remainder of 2^31 ns that used to be truncated to a
-            // negative int.
-            loop.run(Integer.MAX_VALUE * 1000000000L + (1L << 31));
+            loop.run(timeoutNanos);
             assertTrue(taskRan.get(), "run() returned before it was woken up");
             waker.join();
         } finally {
@@ -280,6 +291,106 @@ public class IoUringIoHandlerTest {
                 loop.runNow();
             }
         }
+    }
+
+    // destroy() used an IORING_OP_LINK_TIMEOUT with a non-zero sqe->off, which the kernel rejects with EINVAL. This
+    // also failed the linked drain NOP, so destroy() never waited for in-flight IO to complete.
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    public void testDestroyWaitsForDrain() throws Exception {
+        IoUringIoHandler handler = newHandlerForDestroyTest();
+        FileDescriptor fd = Native.newBlockingEventFd();
+        try {
+            AtomicInteger pollInResult = new AtomicInteger();
+            AtomicBoolean unregistered = new AtomicBoolean();
+            IoRegistration registration = handler.register(new IoUringIoHandle() {
+                @Override
+                public void handle(IoRegistration registration, IoEvent ioEvent) {
+                    IoUringIoEvent event = (IoUringIoEvent) ioEvent;
+                    if (event.data() == 1) {
+                        pollInResult.set(event.res());
+                    }
+                }
+
+                @Override
+                public void close() {
+                    // Noop, so we can still submit after prepareToDestroy().
+                }
+
+                @Override
+                public void unregistered() {
+                    unregistered.set(true);
+                }
+            });
+            // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
+            runOnceWithoutBlocking(handler);
+            handler.prepareToDestroy();
+
+            registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
+            registration.cancel();
+            // Make the poll complete. It is processed while destroy() waits for the drain.
+            Native.eventFdWrite(fd.intValue(), 1L);
+            handler.destroy();
+
+            assertThat(handler.pendingDrains()).isZero();
+            assertThat(pollInResult.get() & Native.POLLIN).isEqualTo(Native.POLLIN);
+            assertTrue(unregistered.get());
+        } finally {
+            fd.close();
+        }
+    }
+
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    public void testDestroyDoesNotWaitForeverForDrain() throws Exception {
+        IoUringIoHandler handler = newHandlerForDestroyTest();
+        FileDescriptor fd = Native.newBlockingEventFd();
+        try {
+            AtomicBoolean completed = new AtomicBoolean();
+            IoRegistration registration = handler.register(new IoUringIoHandle() {
+                @Override
+                public void handle(IoRegistration registration, IoEvent ioEvent) {
+                    completed.set(true);
+                }
+
+                @Override
+                public void close() {
+                    // Noop, so the poll stays in flight.
+                }
+            });
+            // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
+            runOnceWithoutBlocking(handler);
+            handler.prepareToDestroy();
+            // Nobody ever writes to the eventfd, so this poll and so the drain submitted by destroy() will never
+            // complete. We must only submit it after prepareToDestroy(): otherwise it would also block the drain
+            // submitted by prepareToDestroy(), and so the eventfd read that was resubmitted behind it. destroy() then
+            // waits for this read in drainEventFd() without a timeout, before it reaches the timed wait for the drain.
+            registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
+            handler.destroy();
+
+            // destroy() gave up waiting for the drain.
+            assertThat(handler.pendingDrains()).isPositive();
+            assertFalse(completed.get());
+        } finally {
+            fd.close();
+        }
+    }
+
+    private static IoUringIoHandler newHandlerForDestroyTest() {
+        IoUringIoHandler handler = (IoUringIoHandler) IoUringIoHandler.newFactory(4).newHandler(
+                new ThreadAwareExecutor() {
+                    @Override
+                    public boolean isExecutorThread(Thread thread) {
+                        return true;
+                    }
+
+                    @Override
+                    public void execute(Runnable command) {
+                        command.run();
+                    }
+                });
+        handler.initialize();
+        return handler;
     }
 
     // Runs the handler once so that it submits its eventfd read. The context pretends to be allowed to block but has
