@@ -1826,8 +1826,11 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
             hasTLSv13Cipher = !cipherSuiteSpecTLSv13.isEmpty();
             if (!destroyed) {
                 try {
-                    // Set non TLSv1.3 ciphers.
-                    SSL.setCipherSuites(ssl, cipherSuiteSpec, false);
+                    // Set non TLSv1.3 ciphers. An empty list is a no-op and would leave the library defaults, which
+                    // are not filtered by the security property, in place if TLSv1.2 is enabled again later.
+                    SSL.setCipherSuites(ssl, cipherSuiteSpec.isEmpty() && !disabledAlgorithms.isEmpty() ?
+                            ReferenceCountedOpenSslContext.defaultNonTlsv13CipherSpec(disabledAlgorithms) :
+                            cipherSuiteSpec, false);
                     if (OpenSsl.isTlsv13Supported()) {
                         // Set TLSv1.3 ciphers.
                         SSL.setCipherSuites(ssl, OpenSsl.checkTls13Ciphers(logger, cipherSuiteSpecTLSv13), true);

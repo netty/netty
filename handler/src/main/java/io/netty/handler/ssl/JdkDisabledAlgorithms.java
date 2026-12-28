@@ -16,6 +16,7 @@
 package io.netty.handler.ssl;
 
 import io.netty.util.internal.EmptyArrays;
+import io.netty.util.internal.SystemPropertyUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
@@ -29,15 +30,23 @@ import java.util.Set;
 
 /**
  * Evaluates the {@code jdk.tls.disabledAlgorithms} <strong>security</strong> property (see
- * {@link Security#getProperty(String)}) so the OpenSSL based implementations can honor it in the same way
+ * {@link Security#getProperty(String)}) so the OpenSSL based implementations can honor it in a similar way
  * as the JDK's {@link javax.net.ssl.SSLEngine} does.
+ * <p>
+ * Evaluating the property can be turned off by setting the system property
+ * {@value #RESPECT_PROPERTY} to {@code false}.
  * <p>
  * Only plain, unconditional entries are supported: protocol names (e.g. {@code TLSv1}), algorithm names that
  * are a component of a cipher suite name (e.g. {@code RC4}, {@code 3DES_EDE_CBC}, {@code anon}), the standard names
  * the JDK uses for the key exchange and MAC algorithms of a cipher suite (e.g. {@code DH}, {@code SHA1},
  * {@code HmacSHA256}) and cipher suite names with {@code '*'} wildcards (e.g. {@code TLS_RSA_*}). Entries with
  * constraints (e.g. {@code RSA keySize < 1024}) or directives (e.g. {@code include ...}) contain whitespace and are
- * ignored as they can not be evaluated from the name alone.
+ * ignored (and logged on debug level) as they can not be evaluated from the name alone. Named groups (e.g.
+ * {@code x25519}) are not supported either, so a group that is disabled in the JDK can still be negotiated.
+ * <p>
+ * The matching is stricter than the one of the JDK in one respect: an entry that is a component of a cipher suite
+ * name (e.g. {@code AES_128}, {@code SHA} or {@code CHACHA20}) disables all cipher suites that contain it, while the
+ * JDK ignores such names.
  * <p>
  * The property is read when {@link #current()} is called (once per {@code SslContext}), so a value set via
  * {@link Security#setProperty(String, String)} before the context is created is honored, even if the OpenSSL classes
@@ -48,6 +57,13 @@ final class JdkDisabledAlgorithms {
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(JdkDisabledAlgorithms.class);
 
     static final String PROPERTY = "jdk.tls.disabledAlgorithms";
+
+    /**
+     * System property that allows to opt out of honoring the security property by the OpenSSL based implementations,
+     * which is done by default.
+     */
+    static final String RESPECT_PROPERTY = "io.netty.handler.ssl.openssl.respectJdkDisabledAlgorithms";
+    private static final boolean RESPECT = SystemPropertyUtil.getBoolean(RESPECT_PROPERTY, true);
 
     private static final String[] DH_ALIASES = { "dh", "diffiehellman" };
     private static final String[] DH_DSS_ALIASES = { "dh", "diffiehellman", "dsa" };
@@ -60,6 +76,7 @@ final class JdkDisabledAlgorithms {
     // The most recently parsed value of the security property. Security.getProperty(...) returns the same String
     // instance as long as the property is not changed, so the identity of the value is enough to detect a change.
     private static volatile JdkDisabledAlgorithms cached;
+    private static final JdkDisabledAlgorithms NONE = new JdkDisabledAlgorithms(null);
 
     private final String source;
     private final Set<String> disabled;
@@ -87,6 +104,9 @@ final class JdkDisabledAlgorithms {
      * Returns the algorithms that are currently disabled via the {@code jdk.tls.disabledAlgorithms} security property.
      */
     static JdkDisabledAlgorithms current() {
+        if (!RESPECT) {
+            return NONE;
+        }
         String value = read();
         JdkDisabledAlgorithms current = cached;
         // Compare by identity on purpose, see the comment on the cached field.
@@ -119,8 +139,13 @@ final class JdkDisabledAlgorithms {
         }
         for (String entry : unquoted.split(",")) {
             String algorithm = entry.trim();
-            if (algorithm.isEmpty() || containsWhitespace(algorithm)) {
+            if (algorithm.isEmpty()) {
+                continue;
+            }
+            if (containsWhitespace(algorithm)) {
                 // Constraint or directive, we can only handle plain names.
+                logger.debug("Ignoring the entry '{}' of the security property '{}' as it has a constraint or is a " +
+                        "directive, which is not supported", algorithm, PROPERTY);
                 continue;
             }
             algorithm = algorithm.toLowerCase(Locale.ROOT);
@@ -132,6 +157,9 @@ final class JdkDisabledAlgorithms {
                 // Same as the JDK, only cipher suites starting with TLS_ are allowed to have wildcard characters.
                 if (algorithm.startsWith("tls_")) {
                     patterns.add(algorithm);
+                } else {
+                    logger.debug("Ignoring the entry '{}' of the security property '{}' as only cipher suites " +
+                            "may have wildcards", algorithm, PROPERTY);
                 }
                 continue;
             }

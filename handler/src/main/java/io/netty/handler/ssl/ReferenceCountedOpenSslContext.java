@@ -428,7 +428,14 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
                             OpenSsl.isBoringSSL());
 
                     // Set non TLSv1.3 ciphers.
-                    SSLContext.setCipherSuite(ctx, cipherBuilder.toString(), false);
+                    String nonTlsv13Ciphers = cipherBuilder.toString();
+                    if (nonTlsv13Ciphers.isEmpty() && !disabledAlgorithms.isEmpty()) {
+                        // Only TLSv1.3 cipher suites are configured, so TLSv1.2 and below are not enabled. An empty
+                        // list is a no-op and so would leave the library defaults, which are not filtered by the
+                        // security property, in place for the case TLSv1.2 is enabled on an engine later.
+                        nonTlsv13Ciphers = defaultNonTlsv13CipherSpec(disabledAlgorithms);
+                    }
+                    SSLContext.setCipherSuite(ctx, nonTlsv13Ciphers, false);
                     if (tlsv13Supported) {
                         // Set TLSv1.3 ciphers.
                         String tlsv13Ciphers = OpenSsl.checkTls13Ciphers(logger, cipherTLSv13Builder.toString());
@@ -591,6 +598,26 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
             }
         }
         return false;
+    }
+
+    /**
+     * Returns the native specification of the default non TLSv1.3 cipher suites that are not disabled via the
+     * {@code jdk.tls.disabledAlgorithms} security property, or an empty {@link String} if there are none.
+     */
+    static String defaultNonTlsv13CipherSpec(JdkDisabledAlgorithms disabledAlgorithms) {
+        List<String> allowed = new ArrayList<String>();
+        for (String cipher : OpenSsl.DEFAULT_CIPHERS) {
+            if (!SslUtils.isTLSv13Cipher(cipher) && OpenSsl.isCipherSuiteAvailable(cipher) &&
+                    !ReferenceCountedOpenSslEngine.isCipherSuiteDisabled(disabledAlgorithms, cipher)) {
+                allowed.add(cipher);
+            }
+        }
+        if (allowed.isEmpty()) {
+            return StringUtil.EMPTY_STRING;
+        }
+        StringBuilder nonTlsv13 = new StringBuilder();
+        CipherSuiteConverter.convertToCipherStrings(allowed, nonTlsv13, new StringBuilder(), OpenSsl.isBoringSSL());
+        return nonTlsv13.toString();
     }
 
     private static boolean hasNonTlsv13Cipher(List<String> ciphers) {

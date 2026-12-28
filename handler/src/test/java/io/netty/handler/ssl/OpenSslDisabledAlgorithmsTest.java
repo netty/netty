@@ -328,6 +328,94 @@ class OpenSslDisabledAlgorithmsTest {
     }
 
     @Test
+    void reEnablingTlsv12OnTheEngineDoesNotEnableDisabledNativeDefaultCipherSuites() throws Exception {
+        assumeTrue(OpenSsl.isTlsv13Supported());
+        Security.setProperty(PROPERTY, "TLS_RSA_*");
+        // Only a TLSv1.3 cipher suite is configured, so TLSv1.2 is not enabled by default (see
+        // tlsv12IsNotEnabledIfOnlyTlsv13CipherSuitesAreConfigured()).
+        SslContext context = newServerBuilder()
+                .protocols(SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3)
+                .ciphers(Collections.singletonList("TLS_AES_128_GCM_SHA256"))
+                .build();
+        ReferenceCountedOpenSslEngine engine = null;
+        try {
+            engine = (ReferenceCountedOpenSslEngine) context.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            assertThat(engine.getEnabledProtocols()).doesNotContain(SslProtocols.TLS_v1_2);
+
+            // The user explicitly enables TLSv1.2 on the engine. This is allowed, but must not make the suites that
+            // are disabled via the security property available, which would be the case if the library defaults were
+            // used for TLSv1.2.
+            engine.setEnabledProtocols(new String[] { SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3 });
+            assertThat(SSL.getOptions(engine.sslPointer()) & SSL.SSL_OP_NO_TLSv1_2).isZero();
+            assertThat(engine.getEnabledCipherSuites())
+                    .isNotEmpty()
+                    .noneMatch(suite -> suite.startsWith("TLS_RSA_"));
+        } finally {
+            ReferenceCountUtil.release(engine);
+            ReferenceCountUtil.release(context);
+        }
+    }
+
+    @Test
+    void handshakeDoesNotNegotiateDisabledCipherSuiteIfTlsv12IsEnabledOnTheEngine() throws Exception {
+        assumeTrue(OpenSsl.isTlsv13Supported());
+        // Create the client first, as the security property is also applied to client contexts.
+        Security.setProperty(PROPERTY, "");
+        SslContext clientContext = SslContextBuilder.forClient()
+                .sslProvider(SslProvider.OPENSSL)
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .endpointIdentificationAlgorithm(null)
+                .protocols(SslProtocols.TLS_v1_2)
+                .ciphers(Collections.singletonList("TLS_RSA_WITH_AES_128_GCM_SHA256"))
+                .build();
+        SslContext controlServerContext = null;
+        SslContext serverContext = null;
+        SSLEngine client = null;
+        SSLEngine server = null;
+        try {
+            // Control: without the property the library defaults are used for TLSv1.2 and the handshake works, so
+            // the failure below is caused by the property and not by the setup.
+            controlServerContext = newServerBuilder()
+                    .protocols(SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3)
+                    .ciphers(Collections.singletonList("TLS_AES_128_GCM_SHA256"))
+                    .build();
+            client = clientContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            server = controlServerContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            server.setEnabledProtocols(new String[] { SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3 });
+            boolean controlSucceeded;
+            try {
+                handshake(client, server);
+                controlSucceeded = true;
+            } catch (SSLException ignore) {
+                controlSucceeded = false;
+            }
+            assumeTrue(controlSucceeded, "TLS_RSA_WITH_AES_128_GCM_SHA256 can not be negotiated by this OpenSSL build");
+
+            Security.setProperty(PROPERTY, "TLS_RSA_*");
+            serverContext = newServerBuilder()
+                    .protocols(SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3)
+                    .ciphers(Collections.singletonList("TLS_AES_128_GCM_SHA256"))
+                    .build();
+            ReferenceCountUtil.release(client);
+            ReferenceCountUtil.release(server);
+            client = clientContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            server = serverContext.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            server.setEnabledProtocols(new String[] { SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3 });
+
+            SSLEngine c = client;
+            SSLEngine s = server;
+            // The only suite the client offers is disabled for the server, so the handshake must fail.
+            assertThatThrownBy(() -> handshake(c, s)).isInstanceOf(SSLException.class);
+        } finally {
+            ReferenceCountUtil.release(client);
+            ReferenceCountUtil.release(server);
+            ReferenceCountUtil.release(clientContext);
+            ReferenceCountUtil.release(controlServerContext);
+            ReferenceCountUtil.release(serverContext);
+        }
+    }
+
+    @Test
     void contextCreationFailsIfOnlyTlsv12AndTlsv13CipherSuitesAreConfigured() {
         assumeTrue(OpenSsl.isTlsv13Supported());
         Security.setProperty(PROPERTY, "TLS_RSA_*");
