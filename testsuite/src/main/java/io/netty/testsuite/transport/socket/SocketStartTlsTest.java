@@ -23,7 +23,6 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
-import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.LineBasedFrameDecoder;
 import io.netty.handler.codec.string.StringDecoder;
 import io.netty.handler.codec.string.StringEncoder;
@@ -125,7 +124,7 @@ public class SocketStartTlsTest extends AbstractSocketTest {
 
     @AfterAll
     public static void shutdownExecutor() throws Exception {
-        executor.shutdownGracefully().sync();
+        executor.shutdownGracefully(0, 15, TimeUnit.SECONDS).sync();
     }
 
     @ParameterizedTest(name = PARAMETERIZED_NAME)
@@ -224,6 +223,8 @@ public class SocketStartTlsTest extends AbstractSocketTest {
         sh.channel.close().awaitUninterruptibly();
         cc.close().awaitUninterruptibly();
         sc.close().awaitUninterruptibly();
+        sh.awaitRemoval();
+        ch.awaitRemoval();
 
         if (sh.exception.get() != null && !(sh.exception.get() instanceof IOException)) {
             throw sh.exception.get();
@@ -239,7 +240,7 @@ public class SocketStartTlsTest extends AbstractSocketTest {
         }
     }
 
-    private static class StartTlsClientHandler extends SimpleChannelInboundHandler<String> {
+    private static class StartTlsClientHandler extends RemovalAwareHandler<String> {
         private final SslHandler sslHandler;
         private final boolean autoRead;
         private Future<Channel> handshakeFuture;
@@ -294,7 +295,7 @@ public class SocketStartTlsTest extends AbstractSocketTest {
         }
     }
 
-    private static class StartTlsServerHandler extends SimpleChannelInboundHandler<String> {
+    private static class StartTlsServerHandler extends RemovalAwareHandler<String> {
         private final SslHandler sslHandler;
         private final boolean autoRead;
         volatile Channel channel;
