@@ -79,10 +79,10 @@ services:
       - ..:/code
     command: /bin/bash -cl "./mvnw -B -ntp clean package org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DaltStagingDirectory=/root/local-staging -DskipRemoteStaging=true -DskipTests=true"
 
+  # Gets the GPG key, to sign the artifacts. Nothing in here uses SSH.
   stage-release:
     <<: *common
     volumes:
-      - ~/.ssh:/root/.ssh
       - ~/.m2:/root/.m2
       - ~/local-staging:/root/local-staging
       - ..:/code
