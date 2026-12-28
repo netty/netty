@@ -146,10 +146,9 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         try {
             startAllExecutors(group);
             assertEquals(3, group.activeExecutorCount());
-            Thread.sleep(200);
 
             // The monitor should have suspended 2 executors, leaving 1 active.
-            assertEquals(1, group.activeExecutorCount());
+            awaitActiveCount(group, 1);
         } finally {
             group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
@@ -161,8 +160,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         TestEventExecutorGroup group = new TestEventExecutorGroup(1, 3, 50, TimeUnit.MILLISECONDS);
         try {
             startAllExecutors(group);
-            Thread.sleep(200);
-            assertEquals(1, group.activeExecutorCount());
+            awaitActiveCount(group, 1);
 
             TestEventExecutor activeExecutor = null;
             for (EventExecutor exec : group) {
@@ -234,8 +232,8 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         TestEventExecutorGroup group = new TestEventExecutorGroup(1, 2, 50, TimeUnit.MILLISECONDS);
         try {
             startAllExecutors(group);
-            Thread.sleep(200); // Allow time for initial scale-down to minThreads
-            assertEquals(1, group.activeExecutorCount());
+            // Wait for the initial scale-down to minThreads
+            awaitActiveCount(group, 1);
 
             TestEventExecutor activeExecutor = null;
             for (EventExecutor exec : group) {
@@ -559,6 +557,15 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             callers.shutdownNow();
             group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
+    }
+
+    private static void awaitActiveCount(MultithreadEventExecutorGroup group, int expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (group.activeExecutorCount() != expected && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(expected, group.activeExecutorCount());
     }
 
     private static void startAllExecutors(MultithreadEventExecutorGroup group) throws InterruptedException {
