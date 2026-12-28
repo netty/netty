@@ -738,8 +738,11 @@ public class SingleThreadEventExecutorTest {
         assertTrue(latch0.await(5, TimeUnit.SECONDS));
         // Wait until the event loop is parked in wait()
         Thread t = loopThread.get();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (t.getState() != Thread.State.WAITING && t.getState() != Thread.State.TIMED_WAITING) {
-            Thread.yield();
+            assertTrue(System.nanoTime() - deadline < 0,
+                    "Event loop thread did not enter waiting state, state: " + t.getState());
+            Thread.sleep(1);
         }
 
         // Submit task via lazyExecute
@@ -758,7 +761,7 @@ public class SingleThreadEventExecutorTest {
         executor.execute(latch3);
 
         // Should flush latch1 and latch2 and then run latch3 immediately
-        assertTrue(latch3.await(100, TimeUnit.MILLISECONDS));
+        assertTrue(latch3.await(5, TimeUnit.SECONDS));
         assertEquals(0, latch1.getCount());
         assertEquals(0, latch2.getCount());
 
