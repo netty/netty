@@ -66,7 +66,7 @@ public class ThreadPerChannelEventLoop extends SingleThreadEventLoop {
         for (;;) {
             Runnable task = takeTask();
             if (task != null) {
-                task.run();
+                safeExecute(task);
                 updateLastExecutionTime();
             }
 
