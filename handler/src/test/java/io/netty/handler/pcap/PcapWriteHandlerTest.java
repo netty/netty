@@ -1530,8 +1530,8 @@ public class PcapWriteHandlerTest {
         assertEquals(20, pcap.readUnsignedShort());
         assertEquals(6, pcap.readUnsignedByte());
         assertEquals(255, pcap.readUnsignedByte());
-        assertEquals(Unpooled.wrappedBuffer(client.getAddress().getAddress()), pcap.readSlice(16));
-        assertEquals(Unpooled.wrappedBuffer(server.getAddress().getAddress()), pcap.readSlice(16));
+        assertArrayEquals(client.getAddress().getAddress(), ByteBufUtil.getBytes(pcap.readSlice(16)));
+        assertArrayEquals(server.getAddress().getAddress(), ByteBufUtil.getBytes(pcap.readSlice(16)));
 
         assertFalse(channel.finishAndReleaseAll());
         pcap.release();
