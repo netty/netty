@@ -53,7 +53,7 @@ public class DefaultEventLoopTest extends AbstractSingleThreadEventLoopTest {
 
     @Override
     protected EventLoopGroup newEventLoopGroup() {
-        return new DefaultEventLoopGroup();
+        return new DefaultEventLoopGroup(1);
     }
 
     @Override
