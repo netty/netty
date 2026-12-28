@@ -39,6 +39,7 @@ import java.io.IOException;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.nio.ByteBuffer;
 import java.nio.channels.UnsupportedAddressTypeException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -236,13 +237,14 @@ public class EpollDatagramChannelTest {
             assertNull(events.poll());
 
             // The datagram must still be there for the socket that it was sent to.
-            ByteBuf buffer = Unpooled.directBuffer(1);
-            try {
-                assertEquals(1, reused.get().recvAddress(buffer.memoryAddress(), 0, 1));
-                assertEquals(2, buffer.getByte(0));
-            } finally {
-                buffer.release();
+            ByteBuffer buffer = ByteBuffer.allocateDirect(1);
+            int received;
+            while ((received = reused.get().recv(buffer, 0, 1)) == 0) {
+                // The datagram may not have been delivered yet.
+                Thread.sleep(10);
             }
+            assertEquals(1, received);
+            assertEquals(2, buffer.get(0));
         } finally {
             if (reused.get() != null) {
                 reused.get().close();
