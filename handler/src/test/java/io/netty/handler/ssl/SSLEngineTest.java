@@ -3405,10 +3405,14 @@ public abstract class SSLEngineTest {
                     }
                 }
             } else {
-                // Ensure we sleep 1ms in between as getLastAccessedTime() abd getCreationTime() are in milliseconds.
-                // If we don't sleep and execution is very fast we will see test-failures once we go into the
-                // reuse branch.
-                Thread.sleep(1);
+                // getLastAccessedTime() and getCreationTime() are in milliseconds. Wait until the clock has moved past
+                // the creation time, as otherwise a fast resumption (or a coarse clock, e.g. on Windows) records the
+                // same value and we will see test-failures once we go into the reuse branch.
+                long creationTime = clientEngine.getSession().getCreationTime();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (System.currentTimeMillis() <= creationTime && System.nanoTime() - deadline < 0) {
+                    Thread.sleep(1);
+                }
 
                 clientEngine.getSession().putValue(key, Boolean.TRUE);
             }
