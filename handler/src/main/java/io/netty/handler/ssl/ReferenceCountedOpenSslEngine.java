@@ -180,6 +180,8 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
     private volatile String applicationProtocol;
     private volatile boolean needTask;
     private boolean hasTLSv13Cipher;
+    // True if TLSv1.2 and below must not be enabled, as no cipher suite for them is allowed by the security property.
+    private boolean legacyProtocolsUnavailable;
     private boolean sessionSet;
 
     // Reference Counting
@@ -357,6 +359,7 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
 
                     assert context.protocols != null;
                     hasTLSv13Cipher = context.hasTLSv13Cipher;
+                    legacyProtocolsUnavailable = context.legacyProtocolsUnavailable;
 
                     enabledProtocols = context.enabledProtocols;
                     setEnabledProtocols0(context.protocols, !hasTLSv13Cipher);
@@ -1824,6 +1827,8 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
         }
         synchronized (this) {
             hasTLSv13Cipher = !cipherSuiteSpecTLSv13.isEmpty();
+            legacyProtocolsUnavailable = !disabledAlgorithms.isEmpty() && cipherSuiteSpec.isEmpty() &&
+                    ReferenceCountedOpenSslContext.defaultNonTlsv13CipherSpec(disabledAlgorithms).isEmpty();
             if (!destroyed) {
                 try {
                     // Set non TLSv1.3 ciphers. An empty list is a no-op and would leave the library defaults, which
@@ -1896,10 +1901,32 @@ public class ReferenceCountedOpenSslEngine extends SSLEngine implements Referenc
     public final void setEnabledProtocols(String[] protocols) {
         checkNotNullWithIAE(protocols, "protocols");
         synchronized (this) {
+            if (legacyProtocolsUnavailable) {
+                // There is no cipher suite for TLSv1.2 and below that is allowed by the security property, and
+                // enabling them would use the library defaults, which are not filtered by it.
+                protocols = withoutLegacyProtocols(protocols);
+            }
             enabledProtocols = toEnabledProtocols(protocols, disabledAlgorithms);
 
             setEnabledProtocols0(protocols, !hasTLSv13Cipher);
         }
+    }
+
+    private static String[] withoutLegacyProtocols(String[] protocols) {
+        List<String> allowed = new ArrayList<String>(protocols.length);
+        for (String protocol : protocols) {
+            switch (protocol) {
+                case SslProtocols.SSL_v2:
+                case SslProtocols.SSL_v3:
+                case SslProtocols.TLS_v1:
+                case SslProtocols.TLS_v1_1:
+                case SslProtocols.TLS_v1_2:
+                    break;
+                default:
+                    allowed.add(protocol);
+            }
+        }
+        return allowed.toArray(EMPTY_STRINGS);
     }
 
     /**

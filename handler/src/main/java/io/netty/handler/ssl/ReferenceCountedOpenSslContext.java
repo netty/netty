@@ -178,6 +178,11 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
     final String endpointIdentificationAlgorithm;
     final List<SNIServerName> serverNames;
     final boolean hasTLSv13Cipher;
+    /**
+     * {@code true} if the security property disables all non TLSv1.3 cipher suites we could use, so TLSv1.2 and below
+     * must not be enabled, not even by the user, as the library defaults would be used for them.
+     */
+    final boolean legacyProtocolsUnavailable;
     final boolean hasTmpDhKeys;
     final String[] groups;
     final boolean enableOcsp;
@@ -354,6 +359,8 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
             }
         }
         unmodifiableCiphers = new ArrayList<String>(suitesSet);
+        legacyProtocolsUnavailable = !disabledAlgorithms.isEmpty() && !hasNonTlsv13Cipher(unmodifiableCiphers) &&
+                defaultNonTlsv13CipherSpec(disabledAlgorithms).isEmpty();
 
         // Calculate the protocols before the context is tracked as this may throw, which must not leave a tracked
         // (never released) context behind.

@@ -357,6 +357,33 @@ class OpenSslDisabledAlgorithmsTest {
     }
 
     @Test
+    void tlsv12CanNotBeEnabledOnTheEngineIfAllNonTlsv13CipherSuitesAreDisabled() throws Exception {
+        assumeTrue(OpenSsl.isTlsv13Supported());
+        // Disables all non TLSv1.3 cipher suites, so there is nothing that could be used for TLSv1.2 and the library
+        // defaults, which are not filtered by the property, must not be used either.
+        Security.setProperty(PROPERTY, "TLS_*_WITH_*");
+        SslContext context = newServerBuilder()
+                .protocols(SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3)
+                .ciphers(Collections.singletonList("TLS_AES_128_GCM_SHA256"))
+                .build();
+        ReferenceCountedOpenSslEngine engine = null;
+        try {
+            engine = (ReferenceCountedOpenSslEngine) context.newEngine(UnpooledByteBufAllocator.DEFAULT);
+            engine.setEnabledProtocols(new String[] { SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3 });
+            assertThat(engine.getEnabledProtocols()).doesNotContain(SslProtocols.TLS_v1_2);
+            assertThat(SSL.getOptions(engine.sslPointer()) & SSL.SSL_OP_NO_TLSv1_2).isNotZero();
+
+            engine.setEnabledCipherSuites(new String[] { "TLS_AES_128_GCM_SHA256" });
+            engine.setEnabledProtocols(new String[] { SslProtocols.TLS_v1_2, SslProtocols.TLS_v1_3 });
+            assertThat(engine.getEnabledProtocols()).doesNotContain(SslProtocols.TLS_v1_2);
+            assertThat(SSL.getOptions(engine.sslPointer()) & SSL.SSL_OP_NO_TLSv1_2).isNotZero();
+        } finally {
+            ReferenceCountUtil.release(engine);
+            ReferenceCountUtil.release(context);
+        }
+    }
+
+    @Test
     void handshakeDoesNotNegotiateDisabledCipherSuiteIfTlsv12IsEnabledOnTheEngine() throws Exception {
         assumeTrue(OpenSsl.isTlsv13Supported());
         // Create the client first, as the security property is also applied to client contexts.
