@@ -219,14 +219,15 @@ final class NativeDatagramPacketArray {
         /**
          * Creates the {@link DatagramPacket} for the received data, or returns {@code null} if the received data must
          * be dropped as it can not be split into the original datagrams when {@code UDP_GRO} is used and the control
-         * data was truncated.
+         * data was truncated so the segment size was not received.
          */
         DatagramPacket newDatagramPacket(ByteBuf buffer, InetSocketAddress recipient, boolean udpGro)
                 throws UnknownHostException {
             int length = count;
-            if (udpGro && (flags & Native.MSG_CTRUNC) != 0) {
-                // The control data was truncated, so the UDP_GRO segment size might be missing. In this case we
-                // can not split the received data into the original datagrams, so drop it.
+            if (udpGro && segmentSize <= 0 && (flags & Native.MSG_CTRUNC) != 0) {
+                // The control data was truncated and the UDP_GRO segment size was not received, so we can not tell if
+                // the received data consists of multiple datagrams and so can not split it. Drop it. If the segment
+                // size was received intact the data can be split as usual, whatever else was truncated.
                 return null;
             }
             if (segmentSize > 0 && (flags & Native.MSG_TRUNC) != 0 && length > segmentSize) {

@@ -586,11 +586,21 @@ static void init_packet(JNIEnv* env, jobject packet, struct msghdr* msg, int len
     int gso_size = 0;
     for (cmsg = CMSG_FIRSTHDR(msg); cmsg != NULL; cmsg = CMSG_NXTHDR(msg, cmsg)) {
        if (cmsg->cmsg_level == SOL_UDP && cmsg->cmsg_type == UDP_GRO) {
-           // The kernel reports the segment size as an int
-           gso_size = *((int *) CMSG_DATA(cmsg));
+           // The kernel reports the segment size as an int. If the control data was truncated the message might be too
+           // short to contain it, so we must not read it in this case.
+           if (cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
+               gso_size = *((int *) CMSG_DATA(cmsg));
+           }
        }
 #ifdef IP_RECVORIGDSTADDR
        else if (cmsg->cmsg_level == SOL_IP && cmsg->cmsg_type == IP_RECVORIGDSTADDR) {
+           // If the control data was truncated the message might be too short to contain the whole address, so we must
+           // not read it in this case.
+           size_t dataLen = cmsg->cmsg_len >= CMSG_LEN(0) ? cmsg->cmsg_len - CMSG_LEN(0) : 0;
+           if (dataLen < sizeof(struct sockaddr_in) ||
+                   (((struct sockaddr*) CMSG_DATA(cmsg))->sa_family == AF_INET6 && dataLen < sizeof(struct sockaddr_in6))) {
+               continue;
+           }
            init_packet_address(env, packet, (struct sockaddr_storage*) CMSG_DATA(cmsg), packetRecipientAddrFieldId, packetRecipientAddrLenFieldId, packetRecipientScopeIdFieldId, packetRecipientPortFieldId);
        }
 #endif // IP_RECVORIGDSTADDR

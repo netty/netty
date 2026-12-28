@@ -728,6 +728,10 @@ public final class EpollDatagramChannel extends AbstractEpollChannel implements 
      * As the channel is level-triggered we will be notified again if there is more data to read.
      */
     private static boolean dropped(EpollRecvByteAllocatorHandle allocHandle, int bytesReceived) {
+        if (logger.isDebugEnabled()) {
+            logger.debug("Dropped {} received bytes as they were truncated and can not be split into the original " +
+                    "datagrams (UDP_GRO)", bytesReceived);
+        }
         allocHandle.lastBytesRead(Math.max(1, bytesReceived));
         return false;
     }
