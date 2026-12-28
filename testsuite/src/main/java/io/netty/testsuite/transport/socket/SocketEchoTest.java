@@ -22,7 +22,6 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
 import io.netty.channel.ChannelOption;
-import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.util.concurrent.DefaultEventExecutorGroup;
 import io.netty.util.concurrent.EventExecutorGroup;
 import io.netty.util.internal.PlatformDependent;
@@ -59,7 +58,7 @@ public class SocketEchoTest extends AbstractSocketTest {
 
     @AfterAll
     public static void destroyGroup() throws Exception {
-        group.shutdownGracefully().sync();
+        group.shutdownGracefully(0, 15, TimeUnit.SECONDS).sync();
     }
 
     @Test
@@ -146,6 +145,8 @@ public class SocketEchoTest extends AbstractSocketTest {
         sh.channel.close().sync();
         ch.channel.close().sync();
         sc.close().sync();
+        sh.awaitRemoval();
+        ch.awaitRemoval();
 
         if (sh.exception.get() != null && !(sh.exception.get() instanceof IOException)) {
             throw sh.exception.get();
@@ -161,7 +162,7 @@ public class SocketEchoTest extends AbstractSocketTest {
         }
     }
 
-    private static class EchoHandler extends SimpleChannelInboundHandler<ByteBuf> {
+    private static class EchoHandler extends RemovalAwareHandler<ByteBuf> {
         private final boolean autoRead;
         volatile Channel channel;
         final AtomicReference<Throwable> exception = new AtomicReference<Throwable>();

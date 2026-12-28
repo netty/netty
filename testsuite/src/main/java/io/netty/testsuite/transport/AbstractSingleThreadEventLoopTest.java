@@ -338,7 +338,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
             assertEquals(SCALING_MIN_THREADS, countActiveExecutors(group),
                          "Group did not scale down to min threads in time.");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
         }
     }
 
@@ -382,7 +382,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
             assertEquals(SCALING_MAX_THREADS, countActiveExecutors(group),
                          "Active executor count should increase after wake-up.");
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 15, TimeUnit.SECONDS).sync();
         }
     }
 

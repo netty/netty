@@ -105,7 +105,7 @@ public class IoUringDatagramReadInChannelReadTest {
             if (channel != null) {
                 channel.close().syncUninterruptibly();
             }
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
         }
     }
 
@@ -177,7 +177,7 @@ public class IoUringDatagramReadInChannelReadTest {
             if (channel != null) {
                 channel.close().syncUninterruptibly();
             }
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
         }
     }
 
