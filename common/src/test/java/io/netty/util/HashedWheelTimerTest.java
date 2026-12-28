@@ -212,6 +212,9 @@ public class HashedWheelTimerTest {
     public void testExecutionOnTime() throws InterruptedException {
         int tickDuration = 200;
         int timeout = 125;
+        // Deliberately generous so CI jitter and GC pauses do not make the test flaky, while a timer
+        // that fires way too late still fails.
+        int maxTimeout = timeout + 10 * tickDuration;
         final HashedWheelTimer timer = new HashedWheelTimer(tickDuration, TimeUnit.MILLISECONDS);
         final BlockingQueue<Long> queue = new LinkedBlockingQueue<Long>();
 
@@ -228,8 +231,9 @@ public class HashedWheelTimerTest {
 
         for (int i = 0; i < scheduledTasks; i++) {
             long delay = queue.take();
-            assertTrue(delay >= timeout,
-                "Timeout + " + scheduledTasks + " delay " + delay + " must be >= " + timeout);
+            assertTrue(delay >= timeout && delay < maxTimeout,
+                "Timeout + " + scheduledTasks + " delay " + delay + " must be " + timeout + " <= delay < "
+                        + maxTimeout);
         }
 
         timer.stop();
