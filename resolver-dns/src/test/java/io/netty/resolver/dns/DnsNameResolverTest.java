@@ -2033,6 +2033,12 @@ public class DnsNameResolverTest {
                 true, false, 0, strategy) {
 
             @Override
+            public long queryTimeoutMillis() {
+                // Keep the full timeout for the local server. The referral addresses are not expected to respond.
+                return redirectedRef.get() == null ? super.queryTimeoutMillis() : 100;
+            }
+
+            @Override
             protected DnsServerAddressStream newRedirectDnsServerStream(
                     String hostname, List<InetSocketAddress> nameservers) {
                 if (reversed) {
@@ -2171,6 +2177,12 @@ public class DnsNameResolverTest {
                 false, HostsFileEntriesResolver.DEFAULT,
                 provider, new ThreadLocalNameServerAddressStream(provider),
                 DnsNameResolver.DEFAULT_SEARCH_DOMAINS, 0, true, false, 0, strategy) {
+
+            @Override
+            public long queryTimeoutMillis() {
+                // Keep the full timeout for the local server. The referral addresses are not expected to respond.
+                return redirectedRef.get() == null ? super.queryTimeoutMillis() : 100;
+            }
 
             @Override
             protected DnsServerAddressStream newRedirectDnsServerStream(
