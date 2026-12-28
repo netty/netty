@@ -526,6 +526,26 @@ public class HttpContentEncoderTest {
     }
 
     @Test
+    public void testPipelineDepthExceededAndEncodingFailsWithVoidPromise() {
+        EmbeddedChannel ch = new EmbeddedChannel(new TestEncoder(1));
+        try {
+            ch.writeInbound(new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/accepted"));
+            assertThrows(DecoderException.class, () -> ch.writeInbound(
+                    new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/rejected")));
+
+            FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                    Unpooled.wrappedBuffer(new byte[1]), new ReadOnlyHttpHeaders(false), new DefaultHttpHeaders());
+            ch.writeAndFlush(response, ch.voidPromise());
+            EncoderException exception = assertThrows(EncoderException.class, ch::checkException);
+            assertThat(exception).hasCauseInstanceOf(UnsupportedOperationException.class);
+            assertThat(response.refCnt()).isZero();
+            assertThat(ch.isOpen()).isFalse();
+        } finally {
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void testHeaderMutationFailureReleasesContentEncoder() {
         TestEncoder encoder = new TestEncoder();
         EmbeddedChannel channel = new EmbeddedChannel(encoder);

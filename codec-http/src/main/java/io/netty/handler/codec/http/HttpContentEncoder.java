@@ -107,9 +107,19 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
         if (pipelineDepthExceeded && msg instanceof LastHttpContent
                 && state != State.PASS_THROUGH_INTERIM && !isInterimResponse(msg)) {
-            promise = promise.unvoid().addListener(ChannelFutureListener.CLOSE);
+            ChannelPromise closePromise = promise.unvoid().addListener(ChannelFutureListener.CLOSE);
+            try {
+                super.write(ctx, msg, closePromise);
+            } catch (Throwable cause) {
+                // A synchronous failure reaches the pipeline with the original (possibly void) promise.
+                // Complete a replacement here so its exception and close listeners run exactly once.
+                if (closePromise == promise || !closePromise.tryFailure(cause)) {
+                    throw cause;
+                }
+            }
+        } else {
+            super.write(ctx, msg, promise);
         }
-        super.write(ctx, msg, promise);
     }
 
     private static boolean isInterimResponse(Object msg) {
