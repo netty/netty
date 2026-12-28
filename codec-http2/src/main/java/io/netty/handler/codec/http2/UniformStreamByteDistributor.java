@@ -95,28 +95,42 @@ public final class UniformStreamByteDistributor implements StreamByteDistributor
 
         final int chunkSize = max(minAllocationChunk, maxBytes / size);
 
+        Deque<State> blocked = null;
         State state = queue.pollFirst();
-        do {
-            state.enqueued = false;
-            if (state.windowNegative) {
-                continue;
-            }
-            if (maxBytes == 0 && state.streamableBytes > 0) {
-                // Stop at the first state that can't send. Add this state back to the head of the queue. Note
-                // that empty frames at the head of the queue will always be written, assuming the stream window
-                // is not negative.
-                queue.addFirst(state);
-                state.enqueued = true;
-                break;
-            }
+        try {
+            do {
+                state.enqueued = false;
+                if (state.windowNegative) {
+                    continue;
+                }
+                if (maxBytes == 0 && state.streamableBytes > 0) {
+                    if (blocked == null) {
+                        blocked = new ArrayDeque<State>(4);
+                    }
+                    // Defer blocked streams without preventing write callbacks from adding more empty frames.
+                    state.enqueued = true;
+                    blocked.addLast(state);
+                    continue;
+                }
 
-            // Allocate as much data as we can for this stream.
-            int chunk = min(chunkSize, min(maxBytes, state.streamableBytes));
-            maxBytes -= chunk;
+                // Allocate as much data as we can for this stream.
+                int chunk = min(chunkSize, min(maxBytes, state.streamableBytes));
+                maxBytes -= chunk;
 
-            // Write the allocated bytes and enqueue as necessary.
-            state.write(chunk, writer);
-        } while ((state = queue.pollFirst()) != null);
+                // Write the allocated bytes and enqueue as necessary.
+                state.write(chunk, writer);
+            } while ((state = queue.pollFirst()) != null);
+        } finally {
+            if (blocked != null) {
+                State blockedState;
+                while ((blockedState = blocked.pollLast()) != null) {
+                    // A write callback may have closed a deferred stream and cleared its enqueued flag.
+                    if (blockedState.enqueued) {
+                        queue.addFirst(blockedState);
+                    }
+                }
+            }
+        }
 
         return totalStreamableBytes > 0;
     }
