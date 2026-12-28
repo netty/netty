@@ -16,14 +16,14 @@
 # ----------------------------------------------------------------------------
 set -e
 
-if [ "$#" -ne 3 ]; then
-    echo "Expected release.properties file, repository name and branch"
+if [ "$#" -ne 2 ]; then
+    echo "Expected repository name and branch"
     exit 1
 fi
 
 # The workspace is uploaded without .git/config, so there is no remote yet.
-git remote add origin git@github.com:"$2".git
+git remote add origin git@github.com:"$1".git
 git fetch
-git checkout "$3"
+git checkout "$2"
 # This also removes the tag.
 ./mvnw -B --file pom.xml release:rollback
