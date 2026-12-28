@@ -36,6 +36,7 @@ import java.util.Map;
 import static io.netty.handler.codec.http.HttpHeaderNames.HOST;
 import static io.netty.handler.codec.http.HttpHeadersTestUtils.of;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -407,6 +408,64 @@ public class HttpRequestDecoderTest {
         assertInstanceOf(LastHttpContent.class, channel.readInbound());
 
         assertFalse(channel.finish());
+    }
+
+    @Test
+    public void testExpectationFailedAfterPartialFixedLengthBodyDoesNotSmuggleBody() {
+        String smuggled = "GET /admin HTTP/1.1\r\nHost: target\r\n\r\n";
+        String prefix = "XXXX";
+        assertExpectationFailedAfterPartialBodyDoesNotSmuggleBody(
+                "POST / HTTP/1.1\r\nHost: target\r\nExpect: 100-continue\r\n" +
+                "Content-Length: " + (prefix.length() + smuggled.length()) + "\r\n\r\n" + prefix,
+                smuggled);
+    }
+
+    @Test
+    public void testExpectationFailedAfterFirstChunkDoesNotSmuggleBody() {
+        assertExpectationFailedAfterPartialBodyDoesNotSmuggleBody(
+                "POST / HTTP/1.1\r\nHost: target\r\nExpect: 100-continue\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "4\r\nXXXX\r\n",
+                "GET /admin HTTP/1.1\r\nHost: target\r\n\r\n");
+    }
+
+    /**
+     * The {@link HttpExpectationFailedEvent} may reach the decoder after it already consumed part of the body, for
+     * example when the handler that fires it runs on a different executor. Resetting the decoder at that point
+     * would make it parse the remainder of the body as a new request.
+     */
+    private static void assertExpectationFailedAfterPartialBodyDoesNotSmuggleBody(String headAndPartialBody,
+                                                                                  String remainingBody) {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(headAndPartialBody, CharsetUtil.US_ASCII)));
+        HttpRequest request = channel.readInbound();
+        assertTrue(request.decoderResult().isSuccess());
+        HttpContent partial = channel.readInbound();
+        assertEquals("XXXX", partial.content().toString(CharsetUtil.US_ASCII));
+        partial.release();
+        assertNull(channel.readInbound());
+
+        // The expectation is rejected only now, after the decoder consumed part of the body.
+        channel.pipeline().fireUserEventTriggered(HttpExpectationFailedEvent.INSTANCE);
+
+        channel.writeInbound(Unpooled.copiedBuffer(remainingBody, CharsetUtil.US_ASCII));
+        List<Object> decoded = new ArrayList<Object>();
+        for (;;) {
+            Object msg = channel.readInbound();
+            if (msg == null) {
+                break;
+            }
+            decoded.add(msg);
+        }
+        try {
+            assertThat(decoded).as("Body must not be decoded as a new request")
+                    .doesNotHaveAnyElementsOfTypes(HttpRequest.class);
+        } finally {
+            for (Object msg : decoded) {
+                ReferenceCountUtil.release(msg);
+            }
+            channel.finishAndReleaseAll();
+        }
     }
 
     @Test
@@ -864,6 +923,26 @@ public class HttpRequestDecoderTest {
     }
 
     @Test
+    public void testTransferEncodingNotAllowedDoesNotFillInStackTrace() {
+        String requestStr = "POST / HTTP/1.0\r\n" +
+                "Host: example.com\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "0\r\n\r\n";
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(requestStr, CharsetUtil.US_ASCII)));
+        HttpRequest request = channel.readInbound();
+        Throwable cause = request.decoderResult().cause();
+        assertInstanceOf(TransferEncodingNotAllowedException.class, cause);
+
+        // The exception is shared, so it must not populate a (native) backtrace: doing so would pin the Classloader
+        // of whatever thread happened to trigger its creation (see https://github.com/netty/netty/issues/17128).
+        StackTraceElement[] before = cause.getStackTrace();
+        cause.fillInStackTrace();
+        assertArrayEquals(before, cause.getStackTrace());
+        assertFalse(channel.finish());
+    }
+
+    @Test
     void mustRejectImproperlyTerminatedChunkExtensions() throws Exception {
         // See full explanation: https://w4ke.info/2025/06/18/funky-chunks.html
         String requestStr = "GET /one HTTP/1.1\r\n" +
@@ -1130,6 +1209,27 @@ public class HttpRequestDecoderTest {
         HttpContent content = channel.readInbound();
         assertTrue(content.decoderResult().isFailure());
         assertThat(content.decoderResult().cause()).isInstanceOf(NumberFormatException.class);
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    void mustRejectChunkSizeWithNonAsciiCharacters() {
+        String requestStr = "POST /one HTTP/1.1\r\n" +
+                "Host: localhost\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n" +
+                "1\u00ff\r\n" +
+                "a\r\n" +
+                "0\r\n" +
+                "\r\n";
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(requestStr, CharsetUtil.ISO_8859_1)));
+        HttpRequest request = channel.readInbound();
+        assertFalse(request.decoderResult().isFailure());
+        HttpContent content = channel.readInbound();
+        assertTrue(content.decoderResult().isFailure());
+        assertThat(content.decoderResult().cause()).isInstanceOf(NumberFormatException.class);
+        content.release();
         assertFalse(channel.finish());
     }
 

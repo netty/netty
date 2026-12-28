@@ -16,6 +16,8 @@
 package io.netty.util;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,11 +26,16 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -66,6 +73,46 @@ public class HashedWheelTimerTest {
         assertTrue(barrier.await(3, TimeUnit.SECONDS));
         assertTrue(timeout.isExpired(), "timer should expire");
         timer.stop();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testNewTimeoutPreservesInterruptStatusDuringStart(boolean interrupted) throws Exception {
+        Semaphore startWorker = new Semaphore(0);
+        HashedWheelTimer timer = new HashedWheelTimer(worker -> new Thread(() -> {
+            startWorker.acquireUninterruptibly();
+            worker.run();
+        }));
+        CountDownLatch expired = new CountDownLatch(1);
+        FutureTask<Boolean> schedule = new FutureTask<>(() -> {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            timer.newTimeout(timeout -> expired.countDown(), 1, TimeUnit.MILLISECONDS);
+            boolean interruptedAfterStart = Thread.currentThread().isInterrupted();
+            timer.newTimeout(createNoOpTimerTask(), 1, TimeUnit.MILLISECONDS);
+            assertEquals(interruptedAfterStart, Thread.currentThread().isInterrupted());
+            return interruptedAfterStart;
+        });
+        Thread caller = new Thread(schedule);
+        caller.setDaemon(true);
+        caller.start();
+        try {
+            // Keep the worker from initializing until the caller has entered the startup wait.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            Thread.State callerState;
+            while ((callerState = caller.getState()) != Thread.State.WAITING && !schedule.isDone() &&
+                    System.nanoTime() - deadline < 0) {
+                Thread.yield();
+            }
+            assertEquals(Thread.State.WAITING, callerState, "caller did not wait for timer startup");
+            startWorker.release();
+            assertEquals(interrupted, schedule.get(5, TimeUnit.SECONDS));
+            assertTrue(expired.await(5, TimeUnit.SECONDS));
+        } finally {
+            startWorker.release();
+            timer.stop();
+        }
     }
 
     @Test
@@ -368,6 +415,55 @@ public class HashedWheelTimerTest {
         Thread.sleep(2000);
         assertEquals(0, timer.pendingTimeouts());
         timer.stop();
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 60, unit = TimeUnit.SECONDS)
+    public void testNewTimeoutRacingStopOnUnstartedTimerDoesNotHang() throws Exception {
+        // start() reads WORKER_STATE_INIT, stop() then moves the state to WORKER_STATE_SHUTDOWN, the CAS in start()
+        // fails, and start() used to wait forever for a worker thread that is never started.
+        final AtomicReference<HashedWheelTimer> timerRef = new AtomicReference<HashedWheelTimer>();
+        final AtomicInteger round = new AtomicInteger();
+        final AtomicInteger newTimeoutDone = new AtomicInteger();
+        final AtomicBoolean done = new AtomicBoolean();
+        Thread newTimeoutThread = new Thread(() -> {
+            for (int i = 1; ; i++) {
+                while (round.get() < i) {
+                    if (done.get()) {
+                        return;
+                    }
+                    Thread.yield();
+                }
+                try {
+                    timerRef.get().newTimeout(createNoOpTimerTask(), 1, TimeUnit.HOURS);
+                } catch (IllegalStateException expected) {
+                    // stop() won the race.
+                }
+                newTimeoutDone.set(i);
+            }
+        });
+        newTimeoutThread.setDaemon(true);
+        newTimeoutThread.start();
+        try {
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            for (int i = 1; i <= 2000 && System.nanoTime() < end; i++) {
+                HashedWheelTimer timer = new HashedWheelTimer(
+                        Executors.defaultThreadFactory(), 100, TimeUnit.MILLISECONDS, 8);
+                timerRef.set(timer);
+                round.set(i);
+                timer.stop();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (newTimeoutDone.get() < i) {
+                    assertThat(System.nanoTime() - deadline)
+                            .as("newTimeout() racing stop() did not return in round %d", i)
+                            .isNegative();
+                    Thread.yield();
+                }
+            }
+        } finally {
+            done.set(true);
+        }
+        newTimeoutThread.join();
     }
 
     private static TimerTask createNoOpTimerTask() {

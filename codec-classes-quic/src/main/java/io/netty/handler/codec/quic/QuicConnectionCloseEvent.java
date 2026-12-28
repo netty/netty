@@ -58,7 +58,7 @@ public final class QuicConnectionCloseEvent implements QuicEvent {
      * @return {@code true} if this is an {@code TLS error}, {@code false} otherwise.
      */
     public boolean isTlsError() {
-        return !applicationClose && error >= 0x0100;
+        return !applicationClose && error >= 0x0100 && error <= 0x01ff;
     }
 
     /**
@@ -87,10 +87,9 @@ public final class QuicConnectionCloseEvent implements QuicEvent {
      * @return      the {@code TLS error} or {@code -1} if there was no {@code TLS error} contained.
      */
     public static int extractTlsError(int error) {
-        int tlsError = error - 0x0100;
-        if (tlsError < 0) {
+        if (error < 0x0100 || error > 0x01ff) {
             return -1;
         }
-        return tlsError;
+        return error - 0x0100;
     }
 }

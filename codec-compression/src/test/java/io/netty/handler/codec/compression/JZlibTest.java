@@ -18,17 +18,22 @@ package io.netty.handler.codec.compression;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Random;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class JZlibTest extends ZlibTest {
 
@@ -97,5 +102,67 @@ public class JZlibTest extends ZlibTest {
             }
         }
         return decoded.toByteArray();
+    }
+
+    @Test
+    public void testIncompressibleDataWithSmallWindowAndMemLevelPreservesAllWrites() throws Exception {
+        byte[] random = new byte[5000];
+        new Random(7).nextBytes(random);
+        ByteArrayOutputStream expected = new ByteArrayOutputStream();
+
+        EmbeddedChannel channel = new EmbeddedChannel(new JZlibEncoder(ZlibWrapper.NONE, 6, 10, 2));
+        Inflater inflater = new Inflater(true);
+        ByteArrayOutputStream inflated = new ByteArrayOutputStream();
+        try {
+            byte[] buf = new byte[8192];
+            for (int write = 0; write < 6; write++) {
+                byte[] input = write == 0
+                        ? random
+                        : ("{\"n\":" + write + "}").getBytes(StandardCharsets.US_ASCII);
+                expected.write(input);
+                assertTrue(channel.writeOutbound(Unpooled.wrappedBuffer(input)));
+
+                ByteArrayOutputStream chunkOut = new ByteArrayOutputStream();
+                ByteBuf part;
+                while ((part = channel.readOutbound()) != null) {
+                    int readable = part.readableBytes();
+                    byte[] bytes = new byte[readable];
+                    part.readBytes(bytes);
+                    part.release();
+                    chunkOut.write(bytes);
+                }
+
+                byte[] chunk = chunkOut.toByteArray();
+                assertTrue(chunk.length >= 4, "chunk too short: " + chunk.length);
+                assertEquals(0x00, chunk[chunk.length - 4] & 0xff);
+                assertEquals(0x00, chunk[chunk.length - 3] & 0xff);
+                assertEquals(0xff, chunk[chunk.length - 2] & 0xff);
+                assertEquals(0xff, chunk[chunk.length - 1] & 0xff);
+
+                inflater.setInput(chunk);
+                int n;
+                while ((n = inflater.inflate(buf)) > 0) {
+                    inflated.write(buf, 0, n);
+                }
+            }
+
+            assertTrue(channel.finish());
+            ByteBuf trailer;
+            while ((trailer = channel.readOutbound()) != null) {
+                byte[] bytes = new byte[trailer.readableBytes()];
+                trailer.readBytes(bytes);
+                trailer.release();
+                inflater.setInput(bytes);
+                int n;
+                while ((n = inflater.inflate(buf)) > 0) {
+                    inflated.write(buf, 0, n);
+                }
+            }
+            assertTrue(inflater.finished());
+            assertArrayEquals(expected.toByteArray(), inflated.toByteArray());
+        } finally {
+            inflater.end();
+            channel.finishAndReleaseAll();
+        }
     }
 }

@@ -170,7 +170,7 @@ public class MultiThreadIoEventLoopGroupTest {
             assertTrue(activeExecutor.isSuspended(),
                        "Executor should suspend after handle is cancelled and idle");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -205,7 +205,7 @@ public class MultiThreadIoEventLoopGroupTest {
             assertTrue(activeExecutor.isSuspended(),
                        "Executor should suspend after registration is cancelled and it remains idle");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 

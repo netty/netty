@@ -38,6 +38,9 @@ final class QpackEncoderDynamicTable {
     private static final QpackException INVALID_TABLE_CAPACITY =
             QpackException.newStatic(QpackDecoder.class, "validateCapacity(...)",
                     "QPACK - dynamic table capacity is invalid.");
+    private static final QpackException CAPACITY_EXCEEDS_MAX =
+            QpackException.newStatic(QpackEncoderDynamicTable.class, "maxTableCapacity(...)",
+                    "QPACK - dynamic table capacity exceeds the maximum table capacity.");
     private static final QpackException CAPACITY_ALREADY_SET =
             QpackException.newStatic(QpackDecoder.class, "maxTableCapacity(...)",
                     "QPACK - dynamic table capacity is already set.");
@@ -72,6 +75,21 @@ final class QpackEncoderDynamicTable {
      *     {@link Http3SettingIdentifier#HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY} received by the remote peer.
      */
     private long maxTableCapacity = -1;
+
+    /**
+     * <a href="https://www.rfc-editor.org/rfc/rfc9204.html#name-dynamic-table-capacity-and-">
+     *     Capacity of the table</a> that the encoder actually uses. This is at most {@link #maxTableCapacity}, and may
+     *     be lower to bound the memory the encoder retains, see
+     *     <a href="https://www.rfc-editor.org/rfc/rfc9204.html#section-3.2.3">RFC 9204, section 3.2.3</a>.
+     */
+    private long capacity = -1;
+
+    /**
+     * <a href="https://www.rfc-editor.org/rfc/rfc9204.html#name-absolute-indexing">Insert count</a>, the number of
+     * entries ever inserted into this table. This must stay in sync with the decoder and so is never reset, not even
+     * when all entries are evicted.
+     */
+    private int insertCount;
 
     /*
      * The below indexes follow the suggested heuristics in Section 2.1.1.1 Avoiding Prohibited insertions
@@ -137,19 +155,28 @@ final class QpackEncoderDynamicTable {
      * @return              the absolute index or {@code -1) if it could not be added.
      */
     int add(CharSequence name, CharSequence value, long headerSize) {
-        if (maxTableCapacity - size < headerSize) {
+        if (headerSize > capacity) {
             return -1;
         }
 
-        if (tail.index == Integer.MAX_VALUE) {
-            // Wait for all entries to evict before we restart indexing from zero
-            evictUnreferencedEntries();
+        if (insertCount == Integer.MAX_VALUE) {
+            // Absolute indices can not be reused, as the decoder keeps counting. Stop inserting new entries.
             return -1;
+        }
+
+        if (capacity - size < headerSize) {
+            // Stop referencing and evict older entries to make room for this one. Entries that are still referenced
+            // or not yet acknowledged by the decoder can not be evicted yet, so this may still fail.
+            // https://www.rfc-editor.org/rfc/rfc9204.html#name-avoiding-prohibited-inserti
+            ensureFreeCapacity(min(maxDesiredSize(), capacity - headerSize));
+            if (capacity - size < headerSize) {
+                return -1;
+            }
         }
         int h = AsciiString.hashCode(name);
         int i = index(h);
         HeaderEntry old = fields[i];
-        HeaderEntry e = new HeaderEntry(h, name, value, tail.index + 1, old);
+        HeaderEntry e = new HeaderEntry(h, name, value, insertCount++, old);
         fields[i] = e;
         e.addNextTo(tail);
         tail = e;
@@ -239,7 +266,7 @@ final class QpackEncoderDynamicTable {
      * @return number the added entries.
      */
     int insertCount() {
-        return tail.index + 1;
+        return insertCount;
     }
 
     /**
@@ -265,16 +292,36 @@ final class QpackEncoderDynamicTable {
     }
 
     /**
-     * Set the maximum capacity of the dynamic table. This can only be set once.
-     * @param capacity          the capacity
-     * @throws QpackException   if capacity was set before.
+     * Set the maximum capacity of the dynamic table, as advertised by the decoder, and the capacity that is actually
+     * used by this encoder. This can only be set once.
+     *
+     * @param maxTableCapacity  the maximum capacity advertised by the decoder, used to encode the
+     *                          <a href="https://www.rfc-editor.org/rfc/rfc9204.html#name-required-insert-count">
+     *                          required insert count</a>.
+     * @param capacity          the capacity used by the encoder, must not exceed {@code maxTableCapacity}.
+     * @throws QpackException   if capacity was set before or is invalid.
      */
-    void maxTableCapacity(long capacity) throws QpackException {
+    void maxTableCapacity(long maxTableCapacity, long capacity) throws QpackException {
+        validateCapacity(maxTableCapacity);
         validateCapacity(capacity);
+        if (capacity > maxTableCapacity) {
+            throw CAPACITY_EXCEEDS_MAX;
+        }
         if (this.maxTableCapacity >= 0) {
             throw CAPACITY_ALREADY_SET;
         }
-        this.maxTableCapacity = capacity;
+        this.maxTableCapacity = maxTableCapacity;
+        this.capacity = capacity;
+    }
+
+    // Visible for tests
+    long capacity() {
+        return capacity;
+    }
+
+    // Visible for tests
+    long size() {
+        return size;
     }
 
     /**
@@ -287,8 +334,8 @@ final class QpackEncoderDynamicTable {
      */
     int relativeIndexForEncoderInstructions(int entryIndex) {
         assert entryIndex >= 0;
-        assert entryIndex <= tail.index;
-        return tail.index - entryIndex;
+        assert entryIndex < insertCount;
+        return insertCount - 1 - entryIndex;
     }
 
     /**
@@ -364,7 +411,7 @@ final class QpackEncoderDynamicTable {
     boolean requiresDuplication(int idx, long size) {
         assert head != tail;
 
-        if (this.size + size > maxTableCapacity || head == drain) {
+        if (this.size + size > capacity || head == drain) {
             return false;
         }
         return idx >= head.next.index && idx <= drain.index;
@@ -425,14 +472,25 @@ final class QpackEncoderDynamicTable {
         knownReceived = head;
     }
 
+    private long maxDesiredSize() {
+        return max(ENTRY_OVERHEAD, ((100 - expectedFreeCapacityPercentage) * capacity) / 100);
+    }
+
     private void ensureFreeCapacity() {
-        long maxDesiredSize = max(ENTRY_OVERHEAD, ((100 - expectedFreeCapacityPercentage) * maxTableCapacity) / 100);
+        ensureFreeCapacity(maxDesiredSize());
+    }
+
+    /**
+     * Moves {@link #drain} forward so that the entries after it take at most {@code maxDesiredSize}, and evicts the
+     * entries up to it that can be evicted. {@link #drain} never moves backwards.
+     */
+    private void ensureFreeCapacity(long maxDesiredSize) {
         long cSize = size;
         HeaderEntry nDrain;
         for (nDrain = head; nDrain.next != null && cSize > maxDesiredSize; nDrain = nDrain.next) {
             cSize -= nDrain.next.size();
         }
-        if (cSize != size) {
+        if (nDrain.index > drain.index) {
             drain = nDrain;
             evictUnreferencedEntries();
         }

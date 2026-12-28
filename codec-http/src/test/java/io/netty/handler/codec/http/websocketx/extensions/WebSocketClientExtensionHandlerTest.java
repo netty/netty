@@ -15,20 +15,30 @@
  */
 package io.netty.handler.codec.http.websocketx.extensions;
 
+import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.CodecException;
+import io.netty.handler.codec.http.DefaultFullHttpResponse;
+import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
+import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http.websocketx.extensions.compression.PerMessageDeflateClientExtensionHandshaker;
 
 import java.util.Collections;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.netty.handler.codec.http.websocketx.extensions.WebSocketExtensionTestUtil.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.any;
@@ -273,5 +283,40 @@ public class WebSocketClientExtensionHandlerTest {
 
         verify(mainExtensionMock, atLeastOnce()).rsv();
         verify(fallbackExtensionMock, atLeastOnce()).rsv();
+    }
+
+    @Test
+    public void testRejectExtensionReleasesResponse() {
+        EmbeddedChannel ch = new EmbeddedChannel(new WebSocketClientExtensionHandler(mainHandshakerMock));
+
+        FullHttpResponse response = newFullUpgradeResponse("main");
+        assertThrows(CodecException.class, () -> ch.writeInbound(response));
+        assertEquals(0, response.refCnt());
+        ch.finishAndReleaseAll();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "permessage-deflate; server_max_window_bits=abc",
+            "permessage-deflate; server_max_window_bits",
+            ";"
+    })
+    public void testMalformedExtensionReleasesResponse(String extensionsHeader) {
+        EmbeddedChannel ch = new EmbeddedChannel(
+                new WebSocketClientExtensionHandler(new PerMessageDeflateClientExtensionHandshaker(0)));
+
+        FullHttpResponse response = newFullUpgradeResponse(extensionsHeader);
+        assertThrows(RuntimeException.class, () -> ch.writeInbound(response));
+        assertEquals(0, response.refCnt());
+        ch.finishAndReleaseAll();
+    }
+
+    private static FullHttpResponse newFullUpgradeResponse(String extensionsHeader) {
+        FullHttpResponse response = new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1, HttpResponseStatus.SWITCHING_PROTOCOLS, Unpooled.buffer().writeZero(16));
+        response.headers().set(HttpHeaderNames.UPGRADE, HttpHeaderValues.WEBSOCKET);
+        response.headers().set(HttpHeaderNames.CONNECTION, HttpHeaderValues.UPGRADE);
+        response.headers().set(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS, extensionsHeader);
+        return response;
     }
 }

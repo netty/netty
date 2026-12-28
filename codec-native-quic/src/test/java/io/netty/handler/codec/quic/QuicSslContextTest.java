@@ -16,13 +16,16 @@
 package io.netty.handler.codec.quic;
 
 import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.util.internal.EmptyArrays;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
+import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSessionContext;
+import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509ExtendedKeyManager;
 
 import java.net.Socket;
@@ -30,9 +33,44 @@ import java.security.Principal;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class QuicSslContextTest {
+
+    @Test
+    public void testApplicationProtocolTooLongClient() {
+        // The length of each protocol is encoded as a single byte.
+        String protocol = new String(new char[256]).replace('\0', 'x');
+        assertThrows(IllegalArgumentException.class, () -> QuicSslContextBuilder.forClient()
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .applicationProtocols(protocol).build());
+    }
+
+    @Test
+    public void testApplicationProtocolTooLongServer() {
+        String protocol = new String(new char[256]).replace('\0', 'x');
+        assertThrows(IllegalArgumentException.class, () -> QuicSslContextBuilder.forServer(
+                QuicTestUtils.SELF_SIGNED_CERTIFICATE.privateKey(), null,
+                QuicTestUtils.SELF_SIGNED_CERTIFICATE.certificate())
+                .applicationProtocols("h3", protocol).build());
+    }
+
+    @Test
+    public void testApplicationProtocolEmpty() {
+        assertThrows(IllegalArgumentException.class, () -> QuicSslContextBuilder.forClient()
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .applicationProtocols("h3", "").build());
+    }
+
+    @Test
+    public void testApplicationProtocolMaxLength() {
+        String protocol = new String(new char[255]).replace('\0', 'x');
+        assertDoesNotThrow(() -> QuicSslContextBuilder.forClient()
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .applicationProtocols(protocol).build());
+    }
 
     @Test
     public void testSessionContextSettingsForClient() {
@@ -81,6 +119,15 @@ public class QuicSslContextTest {
         }, null), 20, 50, null);
     }
 
+    @Test
+    public void testBuilderAcceptsNullTrustAndKeyManagerFactory() {
+        assertDoesNotThrow(() -> QuicSslContextBuilder.forClient()
+                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .trustManager((TrustManagerFactory) null)
+                .keyManager((KeyManagerFactory) null, null)
+                .keyManager((KeyManagerFactory) null, "password"));
+    }
+
     private void testSessionContextSettings(QuicSslContextBuilder builder, int size, int timeout,
                                             String endpointIdentificationAlgorithm) {
         SslContext context = builder.sessionCacheSize(size).sessionTimeout(timeout).build();
@@ -96,6 +143,12 @@ public class QuicSslContextTest {
 
         int newTimeout = timeout / 2;
         sessionContext.setSessionTimeout(newTimeout);
+        assertEquals(newTimeout, sessionContext.getSessionTimeout());
+
+        // SSLSessionContext requires IllegalArgumentException for negative values.
+        assertThrows(IllegalArgumentException.class, () -> sessionContext.setSessionCacheSize(-1));
+        assertThrows(IllegalArgumentException.class, () -> sessionContext.setSessionTimeout(-1));
+        assertEquals(newSize, sessionContext.getSessionCacheSize());
         assertEquals(newTimeout, sessionContext.getSessionTimeout());
 
         SSLEngine engine = context.newEngine(null);

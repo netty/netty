@@ -18,20 +18,24 @@ package io.netty.resolver.dns;
 import io.netty.util.concurrent.FastThreadLocal;
 
 import java.net.InetSocketAddress;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * A thread local based address stream for a specific hostname.
  */
 final class ThreadLocalNameServerAddressStream implements DnsServerAddressStream {
 
+    private static final FastThreadLocal<Map<ThreadLocalNameServerAddressStream, DnsServerAddressStream>>
+            THREAD_LOCAL = new FastThreadLocal<Map<ThreadLocalNameServerAddressStream, DnsServerAddressStream>>() {
+                @Override
+                protected Map<ThreadLocalNameServerAddressStream, DnsServerAddressStream> initialValue() {
+                    return new WeakHashMap<ThreadLocalNameServerAddressStream, DnsServerAddressStream>();
+                }
+            };
+
     private final String hostname;
     private final DnsServerAddressStreamProvider dnsServerAddressStreamProvider;
-    private final FastThreadLocal<DnsServerAddressStream> threadLocal = new FastThreadLocal<DnsServerAddressStream>() {
-        @Override
-        protected DnsServerAddressStream initialValue() {
-            return dnsServerAddressStreamProvider.nameServerAddressStream(hostname);
-        }
-    };
 
     ThreadLocalNameServerAddressStream(DnsServerAddressStreamProvider dnsServerAddressStreamProvider) {
         this(dnsServerAddressStreamProvider, "");
@@ -42,9 +46,21 @@ final class ThreadLocalNameServerAddressStream implements DnsServerAddressStream
         this.hostname = hostname;
     }
 
+    private DnsServerAddressStream threadLocalStream() {
+        Map<ThreadLocalNameServerAddressStream, DnsServerAddressStream> map = THREAD_LOCAL.get();
+        DnsServerAddressStream stream = map.get(this);
+        if (stream == null) {
+            stream = dnsServerAddressStreamProvider.nameServerAddressStream(hostname);
+            if (stream != null) {
+                map.put(this, stream);
+            }
+        }
+        return stream;
+    }
+
     @Override
     public InetSocketAddress next() {
-        return threadLocal.get().next();
+        return threadLocalStream().next();
     }
 
     @Override
@@ -54,6 +70,6 @@ final class ThreadLocalNameServerAddressStream implements DnsServerAddressStream
 
     @Override
     public int size() {
-        return threadLocal.get().size();
+        return threadLocalStream().size();
     }
 }

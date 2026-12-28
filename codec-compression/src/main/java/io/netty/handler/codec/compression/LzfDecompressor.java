@@ -178,18 +178,15 @@ public final class LzfDecompressor extends InputBufferingDecompressor {
         final int originalLength = this.originalLength;
 
         if (isCompressed) {
-            ByteBuf arrayView;
-            if (!in.hasArray()) {
-                arrayView = allocator.heapBuffer(chunkLength, chunkLength);
-                arrayView.writeBytes(in, in.readerIndex(), chunkLength);
-            } else {
-                arrayView = in;
-            }
-            final byte[] inputArray = arrayView.array();
-            final int inPos = arrayView.arrayOffset() + arrayView.readerIndex();
-
+            final ByteBuf arrayView = in.hasArray() ? in : allocator.heapBuffer(chunkLength, chunkLength);
             ByteBuf uncompressed = null;
             try {
+                if (arrayView != in) {
+                    arrayView.writeBytes(in, in.readerIndex(), chunkLength);
+                }
+                final byte[] inputArray = arrayView.array();
+                final int inPos = arrayView.arrayOffset() + arrayView.readerIndex();
+
                 uncompressed = allocator.heapBuffer(originalLength, originalLength);
                 final byte[] outputArray = uncompressed.array();
                 final int outPos = uncompressed.arrayOffset() + uncompressed.writerIndex();
