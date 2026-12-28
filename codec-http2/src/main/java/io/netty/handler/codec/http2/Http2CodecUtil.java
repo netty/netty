@@ -166,18 +166,45 @@ public final class Http2CodecUtil {
     }
 
     /**
-     * Stream property that is set (to {@link Boolean#TRUE}) once a stream's request is known to be an ordinary
-     * CONNECT request (RFC 9113, 8.5), whether it was written by the encoder (client side) or decoded by the decoder
-     * (server side).
+     * The state of the CONNECT tunnel of a stream (RFC 9113, 8.5), see {@link #CONNECT_STREAM_KEY}.
+     */
+    enum ConnectState {
+        /**
+         * The request of the stream is an ordinary CONNECT request, which was not answered with a successful (2xx)
+         * response yet.
+         */
+        REQUESTED,
+        /**
+         * The ordinary CONNECT request was answered with a successful (2xx) response, so the tunnel is established.
+         */
+        ESTABLISHED
+    }
+
+    /**
+     * Stream property that holds the {@link ConnectState} of a stream. It is only set for streams whose request is an
+     * ordinary CONNECT request (RFC 9113, 8.5), whether it was written by the encoder (client side) or decoded by the
+     * decoder (server side), so no state is allocated for all other streams.
      */
     static final Http2Connection.PropertyKey CONNECT_STREAM_KEY = Http2ConnectionPropertyKeys.newGlobalKey();
 
     /**
-     * Stream property that is set (to {@link Boolean#TRUE}) once a stream's final response is known to have used a
-     * successful (2xx) status code, whether it was written by the encoder (server side) or decoded by the decoder
-     * (client side). Combined with {@link #CONNECT_STREAM_KEY} this means the CONNECT tunnel is established.
+     * Remember that the request of the {@code stream} is an ordinary CONNECT request.
      */
-    static final Http2Connection.PropertyKey SUCCESSFUL_RESPONSE_KEY = Http2ConnectionPropertyKeys.newGlobalKey();
+    static void connectRequested(Http2Stream stream) {
+        stream.setProperty(CONNECT_STREAM_KEY, ConnectState.REQUESTED);
+    }
+
+    /**
+     * Remember that the final response of the {@code stream} was successful (2xx), whether it was written by the
+     * encoder (server side) or decoded by the decoder (client side). This establishes the CONNECT tunnel if the
+     * request was an ordinary CONNECT request, and does nothing otherwise.
+     */
+    static void successfulResponse(Http2Stream stream) {
+        Object state = stream.getProperty(CONNECT_STREAM_KEY);
+        if (state == ConnectState.REQUESTED) {
+            stream.setProperty(CONNECT_STREAM_KEY, ConnectState.ESTABLISHED);
+        }
+    }
 
     /**
      * Returns {@code true} if {@code stream} is an established CONNECT tunnel, i.e. an ordinary CONNECT request
@@ -185,7 +212,8 @@ public final class Http2CodecUtil {
      * forbids any further HEADERS frame on the stream.
      */
     static boolean isConnectTunnelEstablished(Http2Stream stream) {
-        return stream.getProperty(CONNECT_STREAM_KEY) != null && stream.getProperty(SUCCESSFUL_RESPONSE_KEY) != null;
+        Object state = stream.getProperty(CONNECT_STREAM_KEY);
+        return state == ConnectState.ESTABLISHED;
     }
 
     /**

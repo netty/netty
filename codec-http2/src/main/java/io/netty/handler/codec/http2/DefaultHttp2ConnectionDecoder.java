@@ -519,13 +519,13 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                         // Remember that this stream's request is an ordinary CONNECT request (RFC 9113, 8.5) so
                         // that, combined with a successful response, any HEADERS frame received once the tunnel
                         // is established can be rejected as a stream error below.
-                        stream.setProperty(Http2CodecUtil.CONNECT_STREAM_KEY, Boolean.TRUE);
+                        Http2CodecUtil.connectRequested(stream);
                     }
                 } else if (!isInformational &&
                         HttpStatusClass.valueOf(headers.status()) == HttpStatusClass.SUCCESS) {
-                    // Remember that this stream's (final) response was successful; combined with the request
-                    // being an ordinary CONNECT request, this establishes the CONNECT tunnel (RFC 9113, 8.5).
-                    stream.setProperty(Http2CodecUtil.SUCCESSFUL_RESPONSE_KEY, Boolean.TRUE);
+                    // A successful (final) response to an ordinary CONNECT request establishes the CONNECT tunnel
+                    // (RFC 9113, 8.5). This does nothing for all other streams.
+                    Http2CodecUtil.successfulResponse(stream);
                 }
                 // extract the content-length header
                 List<? extends CharSequence> contentLength = headers.getAll(HttpHeaderNames.CONTENT_LENGTH);
