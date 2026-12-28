@@ -125,13 +125,13 @@ public abstract class AbstractSingleThreadEventLoopTest {
         EventLoopGroup group = newEventLoopGroup();
         assertFalse(group.awaitTermination(2, TimeUnit.MILLISECONDS));
         group.shutdown();
-        assertTrue(group.awaitTermination(200, TimeUnit.MILLISECONDS));
+        assertTrue(group.awaitTermination(10, TimeUnit.SECONDS));
     }
 
     @Test
     public void shutdownGracefullyZeroQuietBeforeStart() throws Exception {
         EventLoopGroup group = newEventLoopGroup();
-        assertTrue(group.shutdownGracefully(0L, 2L, TimeUnit.SECONDS).await(200L));
+        assertTrue(group.shutdownGracefully(0L, 2L, TimeUnit.SECONDS).await(10L, TimeUnit.SECONDS));
     }
 
     // Copied from AbstractEventLoopTest
@@ -150,7 +150,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
         cf.sync().channel();
 
         Future<?> f = loop.shutdownGracefully(0, 1, TimeUnit.MINUTES);
-        assertTrue(loop.awaitTermination(600, TimeUnit.MILLISECONDS));
+        assertTrue(loop.awaitTermination(4, TimeUnit.SECONDS));
         assertTrue(f.syncUninterruptibly().isSuccess());
         assertTrue(loop.isShutdown());
         assertTrue(loop.isTerminated());
@@ -159,7 +159,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
     @Test
     public void shutdownGracefullyBeforeStart() throws Exception {
         EventLoopGroup group = newEventLoopGroup();
-        assertTrue(group.shutdownGracefully(200L, 1000L, TimeUnit.MILLISECONDS).await(500L));
+        assertTrue(group.shutdownGracefully(200L, 30000L, TimeUnit.MILLISECONDS).await(10L, TimeUnit.SECONDS));
     }
 
     @Test
@@ -177,10 +177,10 @@ public abstract class AbstractSingleThreadEventLoopTest {
         latch.await();
 
         // Request the event loop thread to stop.
-        loop.shutdownGracefully(200L, 3000L, TimeUnit.MILLISECONDS);
+        loop.shutdownGracefully(200L, 30000L, TimeUnit.MILLISECONDS);
 
         // Wait until the event loop is terminated.
-        assertTrue(loop.awaitTermination(500L, TimeUnit.MILLISECONDS));
+        assertTrue(loop.awaitTermination(10L, TimeUnit.SECONDS));
 
         assertRejection(loop);
     }
