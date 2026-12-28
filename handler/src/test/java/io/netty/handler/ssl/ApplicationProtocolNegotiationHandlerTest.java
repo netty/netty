@@ -36,6 +36,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
@@ -44,6 +45,7 @@ import javax.net.ssl.SSLHandshakeException;
 import java.io.IOException;
 import java.nio.channels.ClosedChannelException;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -64,6 +66,58 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class ApplicationProtocolNegotiationHandlerTest {
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void plainJdkEngineNegotiatesApplicationProtocol(boolean useAlpn) throws Exception {
+        assumeTrue(JdkAlpnSslUtils.supportsAlpn());
+        SelfSignedCertificate cert = CachedSelfSignedCertificate.getCachedCertificate();
+        SslContext serverContext = SslContextBuilder.forServer(cert.certificate(), cert.privateKey())
+                .sslProvider(SslProvider.JDK).applicationProtocolConfig(alpn(ApplicationProtocolNames.HTTP_2)).build();
+        SslContext clientContext = SslContextBuilder.forClient().sslProvider(SslProvider.JDK)
+                .trustManager(cert.cert()).build();
+        SSLEngine engine = clientContext.newEngine(UnpooledByteBufAllocator.DEFAULT, "localhost", 443);
+        assertThat(engine).isNotInstanceOf(ApplicationProtocolAccessor.class);
+        if (useAlpn) {
+            JdkAlpnSslUtils.setApplicationProtocols(engine, Collections.singletonList(ApplicationProtocolNames.HTTP_2));
+        }
+        SslHandler sslHandler = new SslHandler(engine);
+        assertThat(sslHandler.applicationProtocol()).isNull();
+        AtomicReference<String> configuredProtocol = new AtomicReference<>();
+        EmbeddedChannel client = new EmbeddedChannel(sslHandler,
+                new ApplicationProtocolNegotiationHandler(ApplicationProtocolNames.HTTP_1_1) {
+                    @Override
+                    protected void configurePipeline(ChannelHandlerContext ctx, String protocol) {
+                        configuredProtocol.set(protocol);
+                    }
+                });
+        SslHandler serverHandler = serverContext.newHandler(UnpooledByteBufAllocator.DEFAULT);
+        EmbeddedChannel server = new EmbeddedChannel(serverHandler);
+        try {
+            for (int i = 0; i < 100 && !(sslHandler.handshakeFuture().isDone() &&
+                    serverHandler.handshakeFuture().isDone()); i++) {
+                transferTlsRecords(client, server);
+                transferTlsRecords(server, client);
+            }
+            assertThat(sslHandler.handshakeFuture().isSuccess()).isTrue();
+            assertThat(serverHandler.handshakeFuture().isSuccess()).isTrue();
+            String expected = useAlpn ? ApplicationProtocolNames.HTTP_2 : null;
+            assertThat(serverHandler.applicationProtocol()).isEqualTo(expected);
+            assertThat(sslHandler.applicationProtocol()).isEqualTo(expected);
+            assertThat(configuredProtocol.get()).isEqualTo(useAlpn ? ApplicationProtocolNames.HTTP_2 :
+                    ApplicationProtocolNames.HTTP_1_1);
+        } finally {
+            client.finishAndReleaseAll();
+            server.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void engineWithoutApplicationProtocolSupport() {
+        // The default SSLEngine.getApplicationProtocol() throws UnsupportedOperationException.
+        SSLEngine engine = Mockito.mock(SSLEngine.class, Mockito.CALLS_REAL_METHODS);
+        assertThat(new SslHandler(engine).applicationProtocol()).isNull();
+    }
 
     @Test
     public void nestedTlsWaitsForInnerHandshake() throws Exception {

@@ -185,6 +185,10 @@ public interface ChannelConfig {
      * If the allocator is a {@link DefaultMaxMessagesRecvByteBufAllocator} whose
      * {@link MaxMessagesRecvByteBufAllocator#maxMessagesPerRead()} was never set, it is modified to use this
      * channel's current value. An instance shared between channels keeps the value of the first channel it was set on.
+     * <p>
+     * Set the allocator before the channel's first read. The channel creates its {@link RecvByteBufAllocator.Handle}
+     * on the first read and keeps using it, so an allocator set after that is returned by
+     * {@link #getRecvByteBufAllocator()} but not used for reads.
      */
     ChannelConfig setRecvByteBufAllocator(RecvByteBufAllocator allocator);
 

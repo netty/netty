@@ -151,7 +151,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             // The monitor should have suspended 2 executors, leaving 1 active.
             assertEquals(1, group.activeExecutorCount());
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -198,7 +198,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             assertEquals(3, group.activeExecutorCount(),
                          "Should scale up to 3 after stressing two executors.");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -211,7 +211,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             Thread.sleep(200);
             assertEquals(2, group.activeExecutorCount(), "Should not scale below minThreads");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -224,7 +224,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             Thread.sleep(200);
             assertEquals(2, group.activeExecutorCount(), "Should not scale below minThreads");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -272,7 +272,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             assertEquals(2, group.activeExecutorCount(),
                          "Should not scale back down while load is high");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -303,7 +303,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                          "Should consolidate the trickle of work onto the single active executor, without" +
                          " waking up the suspended ones");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -371,7 +371,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                                                "Suspended executor should have 0.0 utilization.");
                               });
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -415,7 +415,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             assertEquals(minThreads, group.activeExecutorCount(),
                          "Group should scale down to 0 active executors");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -479,7 +479,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             }
             assertTrue(pausedExecutor.isSuspended(), "Executor that was paused after idle cycles was not suspended.");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -503,7 +503,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             }
             assertEquals(maxThreads, chosen.size());
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -557,7 +557,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             }
         } finally {
             callers.shutdownNow();
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
