@@ -247,6 +247,11 @@ public final class Http2MultiplexHandler extends Http2ChannelDuplexHandler {
             }
             return;
         }
+        if (frame instanceof Http2UnknownFrame) {
+            // Frames of unknown types must be discarded (RFC 9113, section 5.5).
+            ((Http2UnknownFrame) frame).release();
+            return;
+        }
         ReferenceCountUtil.release(frame);
         ChannelHandlerContext codecCtx = ctx.pipeline().context(Http2FrameCodec.class);
         ((Http2FrameCodec) codecCtx.handler()).onError(codecCtx, false, connectionError(INTERNAL_ERROR,
@@ -349,6 +354,8 @@ public final class Http2MultiplexHandler extends Http2ChannelDuplexHandler {
                     ((DefaultHttp2FrameStream) stream).attachment;
             if (childChannel == null) {
                 // The stream has no child channel yet, e.g. a promised stream whose HEADERS were malformed.
+                // Http2FrameCodec leaves the reset to the child channel, so reset the stream here.
+                ctx.writeAndFlush(new DefaultHttp2ResetFrame(exception.error()).stream(stream));
                 ctx.fireExceptionCaught(cause);
                 return;
             }

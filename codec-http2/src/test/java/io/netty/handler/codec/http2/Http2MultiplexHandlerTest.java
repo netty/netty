@@ -235,6 +235,86 @@ public class Http2MultiplexHandlerTest extends Http2MultiplexTest<Http2FrameCode
     }
 
     @Test
+    public void unknownFrameForPromisedStreamBeforeHeadersIsIgnored() {
+        final AtomicInteger pushChannels = new AtomicInteger();
+        EmbeddedChannel parent = new EmbeddedChannel(Http2FrameCodecBuilder.forClient().build(),
+                new Http2MultiplexHandler(new ChannelInitializer<Http2StreamChannel>() {
+                    @Override
+                    protected void initChannel(Http2StreamChannel ch) {
+                        pushChannels.incrementAndGet();
+                    }
+                }));
+        try {
+            Http2FrameInboundWriter frameInboundWriter = new Http2FrameInboundWriter(parent);
+            frameInboundWriter.writeInboundSettings(new Http2Settings());
+
+            Http2StreamChannel requestChannel = new Http2StreamChannelBootstrap(parent)
+                    .handler(new ChannelInboundHandlerAdapter()).open().syncUninterruptibly().getNow();
+            Http2Headers request = new DefaultHttp2Headers()
+                    .method("GET").scheme("https").authority("example.com").path("/");
+            requestChannel.writeAndFlush(new DefaultHttp2HeadersFrame(request, true)).syncUninterruptibly();
+
+            Http2Headers pushRequest = new DefaultHttp2Headers()
+                    .method("GET").scheme("https").authority("example.com").path("/push");
+            frameInboundWriter.writePushPromise(requestChannel.stream().id(), 2, pushRequest, 0);
+            ByteBuf payload = bb("unknown");
+            frameInboundWriter.writeInboundFrame((byte) 0xb, 2, new Http2Flags(), payload);
+
+            parent.checkException();
+            assertTrue(parent.isActive());
+            assertTrue(requestChannel.isActive());
+            assertEquals(0, pushChannels.get());
+        } finally {
+            parent.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void malformedHeadersForPromisedStreamResetTheStream() {
+        final AtomicInteger pushChannels = new AtomicInteger();
+        Http2FrameCodec codec = Http2FrameCodecBuilder.forClient().build();
+        EmbeddedChannel parent = new EmbeddedChannel(codec,
+                new Http2MultiplexHandler(new ChannelInitializer<Http2StreamChannel>() {
+                    @Override
+                    protected void initChannel(Http2StreamChannel ch) {
+                        pushChannels.incrementAndGet();
+                    }
+                }));
+        try {
+            Http2FrameInboundWriter frameInboundWriter = new Http2FrameInboundWriter(parent);
+            frameInboundWriter.writeInboundSettings(new Http2Settings());
+
+            Http2StreamChannel requestChannel = new Http2StreamChannelBootstrap(parent)
+                    .handler(new ChannelInboundHandlerAdapter()).open().syncUninterruptibly().getNow();
+            Http2Headers request = new DefaultHttp2Headers()
+                    .method("GET").scheme("https").authority("example.com").path("/");
+            requestChannel.writeAndFlush(new DefaultHttp2HeadersFrame(request, true)).syncUninterruptibly();
+
+            Http2Headers pushRequest = new DefaultHttp2Headers()
+                    .method("GET").scheme("https").authority("example.com").path("/push");
+            frameInboundWriter.writePushPromise(requestChannel.stream().id(), 2, pushRequest, 0);
+            assertEquals(Http2Stream.State.RESERVED_REMOTE, codec.connection().stream(2).state());
+
+            final Http2Headers malformed = new DefaultHttp2Headers().status("200").add("connection", "close");
+            final Http2FrameInboundWriter writer = frameInboundWriter;
+            // The stream exception reaches the end of the parent pipeline.
+            assertThrows(Http2FrameStreamException.class, new Executable() {
+                @Override
+                public void execute() {
+                    writer.writeInboundHeaders(2, malformed, 0, false);
+                }
+            });
+            Http2Stream promised = codec.connection().stream(2);
+            assertTrue(promised == null || promised.state() == Http2Stream.State.CLOSED);
+            assertTrue(parent.isActive());
+            assertTrue(requestChannel.isActive());
+            assertEquals(0, pushChannels.get());
+        } finally {
+            parent.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void streamExceptionForStreamWithoutChildChannelIsPropagated() {
         EmbeddedChannel parent = new EmbeddedChannel(Http2FrameCodecBuilder.forClient().build(),
                 new Http2MultiplexHandler(new ChannelInboundHandlerAdapter()));
