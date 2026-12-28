@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.nio.charset.Charset;
 import java.util.Arrays;
+import java.util.function.IntToLongFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -239,8 +240,9 @@ public class DelimiterBasedFrameDecoderTest {
         // Warm up the JIT so timing isn't dominated by interpretation/compilation.
         dripFeedNulDelimited(5_000);
 
-        long smallElapsedNanos = dripFeedNulDelimited(25_000);
-        long largeElapsedNanos = dripFeedNulDelimited(200_000);
+        long[] elapsed = measureInterleaved(25_000, 200_000, DelimiterBasedFrameDecoderTest::dripFeedNulDelimited);
+        long smallElapsedNanos = elapsed[0];
+        long largeElapsedNanos = elapsed[1];
 
         double ratio = (double) largeElapsedNanos / Math.max(1, smallElapsedNanos);
         // Linear scaling predicts ~8x for 8x more input; quadratic scaling predicts ~64x.
@@ -260,14 +262,30 @@ public class DelimiterBasedFrameDecoderTest {
         // Warm up the JIT so timing isn't dominated by interpretation/compilation.
         decodeAllEmptyFrames(5_000);
 
-        long smallElapsedNanos = decodeAllEmptyFrames(20_000);
-        long largeElapsedNanos = decodeAllEmptyFrames(160_000);
+        long[] elapsed = measureInterleaved(20_000, 160_000, DelimiterBasedFrameDecoderTest::decodeAllEmptyFrames);
+        long smallElapsedNanos = elapsed[0];
+        long largeElapsedNanos = elapsed[1];
 
         double ratio = (double) largeElapsedNanos / Math.max(1, smallElapsedNanos);
         // Linear scaling predicts ~8x for 8x more input; quadratic scaling predicts ~64x.
         assertTrue(ratio < 24,
                 "runtime scaled by " + ratio + "x for 8x the input; expected roughly linear growth "
                         + "(small=" + smallElapsedNanos + "ns, large=" + largeElapsedNanos + "ns)");
+    }
+
+    /**
+     * Runs the small and the large size interleaved for a few rounds and returns the best (minimum) time of each.
+     * Noise such as GC pauses, safepoints, JIT compilation or CPU throttling can only add time, so the minimum is
+     * the most robust estimate, while a quadratic implementation is slow in every round.
+     */
+    private static long[] measureInterleaved(int smallSize, int largeSize, IntToLongFunction run) {
+        long small = Long.MAX_VALUE;
+        long large = Long.MAX_VALUE;
+        for (int i = 0; i < 5; i++) {
+            small = Math.min(small, run.applyAsLong(smallSize));
+            large = Math.min(large, run.applyAsLong(largeSize));
+        }
+        return new long[] { small, large };
     }
 
     private static long decodeAllEmptyFrames(int byteCount) {
