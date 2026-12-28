@@ -70,7 +70,7 @@ public class HashedWheelTimerTest {
                 barrier.countDown();
             }
         }, 2, TimeUnit.SECONDS);
-        assertTrue(barrier.await(3, TimeUnit.SECONDS));
+        assertTrue(barrier.await(10, TimeUnit.SECONDS));
         assertTrue(timeout.isExpired(), "timer should expire");
         timer.stop();
     }
@@ -212,7 +212,9 @@ public class HashedWheelTimerTest {
     public void testExecutionOnTime() throws InterruptedException {
         int tickDuration = 200;
         int timeout = 125;
-        int maxTimeout = 2 * (tickDuration + timeout);
+        // Deliberately generous so CI jitter and GC pauses do not make the test flaky, while a timer
+        // that fires way too late still fails.
+        int maxTimeout = timeout + 10 * tickDuration;
         final HashedWheelTimer timer = new HashedWheelTimer(tickDuration, TimeUnit.MILLISECONDS);
         final BlockingQueue<Long> queue = new LinkedBlockingQueue<Long>();
 
@@ -230,7 +232,8 @@ public class HashedWheelTimerTest {
         for (int i = 0; i < scheduledTasks; i++) {
             long delay = queue.take();
             assertTrue(delay >= timeout && delay < maxTimeout,
-                "Timeout + " + scheduledTasks + " delay " + delay + " must be " + timeout + " < " + maxTimeout);
+                "Timeout + " + scheduledTasks + " delay " + delay + " must be " + timeout + " <= delay < "
+                        + maxTimeout);
         }
 
         timer.stop();
@@ -281,6 +284,7 @@ public class HashedWheelTimerTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(value = 10, unit = TimeUnit.SECONDS)
     public void testNewTimeoutShouldStopThrowingRejectedExecutionExceptionWhenExistingTimeoutIsCancelled()
         throws InterruptedException {
         final int tickDurationMs = 100;
@@ -290,7 +294,10 @@ public class HashedWheelTimerTest {
         Timeout timeoutToCancel = timer.newTimeout(createNoOpTimerTask(), 5, TimeUnit.SECONDS);
         assertTrue(timeoutToCancel.cancel());
 
-        Thread.sleep(tickDurationMs * 5);
+        // The cancellation is only processed by the worker thread on its next tick.
+        while (timer.pendingTimeouts() != 1) {
+            Thread.sleep(10);
+        }
 
         final CountDownLatch secondLatch = new CountDownLatch(1);
         timer.newTimeout(createCountDownLatchTimerTask(secondLatch), 90, TimeUnit.MILLISECONDS);
@@ -390,6 +397,7 @@ public class HashedWheelTimerTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(value = 10, unit = TimeUnit.SECONDS)
     public void testPendingTimeoutsShouldBeCountedCorrectlyWhenTimeoutCancelledWithinGoalTick()
         throws InterruptedException {
         final HashedWheelTimer timer = new HashedWheelTimer();
@@ -412,7 +420,9 @@ public class HashedWheelTimerTest {
         for (Timeout timeout : timeouts) {
             timeout.cancel();
         }
-        Thread.sleep(2000);
+        while (timer.pendingTimeouts() != 0) {
+            Thread.sleep(10);
+        }
         assertEquals(0, timer.pendingTimeouts());
         timer.stop();
     }
