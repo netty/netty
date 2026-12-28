@@ -60,7 +60,7 @@ public class ByteBufUtilTest {
         case DIRECT_POOLED:
             return PooledByteBufAllocator.DEFAULT.directBuffer(capacity);
         case HEAP_POOLED:
-            return PooledByteBufAllocator.DEFAULT.buffer(capacity);
+            return PooledByteBufAllocator.DEFAULT.heapBuffer(capacity);
         default:
             throw new AssertionError("unexpected buffer type: " + bufferType);
         }
@@ -846,6 +846,93 @@ public class ByteBufUtilTest {
 
         buf.release();
         buf2.release();
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesMustNotWriteOutsideBuffer(BufferType bufferType) {
+        ByteBuf parent = buffer(bufferType, 16);
+        parent.writeZero(16);
+        // A slice can not grow, so there is no room for the 8 bytes the string encodes to.
+        final ByteBuf slice = parent.slice(0, 8);
+        slice.writerIndex(4);
+        try {
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(slice, "\u00e9\u00e9\u00e9\u00e9", 0);
+                }
+            });
+            assertEquals(4, slice.writerIndex());
+            for (int i = 0; i < parent.capacity(); i++) {
+                assertEquals(0, parent.getByte(i), "parent byte at index " + i);
+            }
+        } finally {
+            parent.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesExpandsBuffer(BufferType bufferType) {
+        String string = "\u00e9\u00e9\u00e9\u00e9\u20ac\ud83d\ude00";
+        byte[] expected = string.getBytes(CharsetUtil.UTF_8);
+        ByteBuf buf = buffer(bufferType, 4);
+        try {
+            assertEquals(expected.length, ByteBufUtil.reserveAndWriteUtf8(buf, string, 1));
+            assertThat(buf.writerIndex()).isLessThanOrEqualTo(buf.capacity());
+            assertArrayEquals(expected, ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+
+        AsciiString ascii = new AsciiString("abcdefghijkl");
+        buf = buffer(bufferType, 4);
+        try {
+            assertEquals(ascii.length(), ByteBufUtil.reserveAndWriteUtf8(buf, ascii, 1));
+            assertThat(buf.writerIndex()).isLessThanOrEqualTo(buf.capacity());
+            assertArrayEquals(ascii.toByteArray(), ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesWithEnoughRoom(BufferType bufferType) {
+        String string = "\u00e9\u20ac";
+        byte[] expected = string.getBytes(CharsetUtil.UTF_8);
+        // The buffer has room for the worst case, so the bytes are not counted.
+        ByteBuf buf = buffer(bufferType, 16);
+        try {
+            assertEquals(expected.length, ByteBufUtil.reserveAndWriteUtf8(buf, string, 0));
+            assertArrayEquals(expected, ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8NegativeReservedBytes(BufferType bufferType) {
+        final ByteBuf buf = buffer(bufferType, 16);
+        try {
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(buf, "abc", -1);
+                }
+            });
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(buf, "abc", 0, 3, -1);
+                }
+            });
+            assertEquals(0, buf.writerIndex());
+        } finally {
+            buf.release();
+        }
     }
 
     @Test
