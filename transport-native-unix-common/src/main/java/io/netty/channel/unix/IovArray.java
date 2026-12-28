@@ -161,8 +161,7 @@ public final class IovArray implements MessageProcessor {
                 return add(memoryAddress, Buffer.memoryAddress(nioBuffer) + nioBuffer.position(), len);
             }
         } else {
-            if (PlatformDependent.hasUnsafe() && buf.getClass() == CompositeByteBuf.class &&
-                    offset == 0 && len == buf.capacity()) {
+            if (buf.getClass() == CompositeByteBuf.class && offset == 0 && len == buf.capacity()) {
                 return addComposite((CompositeByteBuf) buf, len);
             }
             return addBuffers(buf, offset, len);
