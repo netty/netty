@@ -158,7 +158,7 @@ public class SnappyFrameDecoderTest {
 
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
-    void consecutiveCompressedChunksPreserveInputBoundsAndMarks(boolean validateChecksums) {
+    void consecutiveCompressedChunksPreserveInputBoundsAndMarks(boolean validateChecksums) throws Exception {
         EmbeddedChannel decoder = new EmbeddedChannel(new SnappyFrameDecoder(validateChecksums));
         ByteBuf in = Unpooled.buffer();
         ByteBuf expected = Unpooled.buffer();

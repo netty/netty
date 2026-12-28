@@ -72,7 +72,7 @@ public class SnappyFrameBenchmark extends AbstractMicrobenchmark {
     private int next;
 
     @Setup
-    public void setup() throws IOException {
+    public void setup() throws Exception {
         boolean direct = buffers.endsWith("DIRECT");
         allocator = buffers.startsWith("POOLED") ? new PooledByteBufAllocator(direct)
                                                 : new AdaptiveByteBufAllocator(direct);
@@ -144,12 +144,12 @@ public class SnappyFrameBenchmark extends AbstractMicrobenchmark {
         }
     }
 
-    private ByteBuf encode(byte[] message) {
+    private ByteBuf encode(byte[] message) throws Exception {
         sender.writeOutbound(allocator.buffer(size).writeBytes(message));
         return sender.readOutbound();
     }
 
-    private ByteBuf transfer(ByteBuf frame) {
+    private ByteBuf transfer(ByteBuf frame) throws Exception {
         int position = frame.readerIndex();
         int remaining = frame.readableBytes();
         int chunk = fragmented ? Math.min(1460, (remaining + 1) / 2) : remaining;
@@ -163,7 +163,7 @@ public class SnappyFrameBenchmark extends AbstractMicrobenchmark {
         return receiver.readInbound();
     }
 
-    private int receive(ByteBuf frame) {
+    private int receive(ByteBuf frame) throws Exception {
         ByteBuf output = transfer(frame);
         try {
             return output.readableBytes() + output.getByte(0);
@@ -173,12 +173,12 @@ public class SnappyFrameBenchmark extends AbstractMicrobenchmark {
     }
 
     @Benchmark
-    public int decode() {
+    public int decode() throws Exception {
         return receive(frames[next++ & (frames.length - 1)]);
     }
 
     @Benchmark
-    public int roundTrip() {
+    public int roundTrip() throws Exception {
         ByteBuf frame = encode(messages[next++ & (messages.length - 1)]);
         try {
             return receive(frame);
@@ -188,7 +188,7 @@ public class SnappyFrameBenchmark extends AbstractMicrobenchmark {
     }
 
     @TearDown
-    public void tearDown() {
+    public void tearDown() throws Exception {
         for (ByteBuf frame : frames) {
             frame.release();
         }
