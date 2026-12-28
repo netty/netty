@@ -16,10 +16,10 @@
 package io.netty.testsuite.svm.client;
 
 import io.netty.util.NetUtil;
+import io.netty.util.internal.PlatformDependent;
 
 /**
- * A client that triggers runtime initialization of NetUtil when
- * built to a native image.
+ * A client that checks NetUtil and direct-memory limits at native image runtime.
  */
 public final class NativeClientWithNettyInitAtRuntime {
     /**
@@ -32,5 +32,21 @@ public final class NativeClientWithNettyInitAtRuntime {
         System.out.println(NetUtil.LOCALHOST4);
         System.out.println(NetUtil.LOCALHOST6);
         System.out.println(NetUtil.LOCALHOST);
+
+        // Expected limits, when supplied, are in MiB.
+        long expectedEstimate = args.length == 0 ? Runtime.getRuntime().maxMemory() : toBytes(args[0]);
+        long expectedLimit = args.length < 2 ? expectedEstimate : toBytes(args[1]);
+        long estimate = PlatformDependent.estimateMaxDirectMemory();
+        if (estimate != expectedEstimate) {
+            throw new AssertionError("Expected direct memory estimate " + expectedEstimate + ", got " + estimate);
+        }
+        long limit = PlatformDependent.maxDirectMemory();
+        if (limit != expectedLimit) {
+            throw new AssertionError("Expected Netty direct memory limit " + expectedLimit + ", got " + limit);
+        }
+    }
+
+    private static long toBytes(String mebibytes) {
+        return Long.parseLong(mebibytes) * 1024 * 1024;
     }
 }

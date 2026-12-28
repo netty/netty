@@ -51,7 +51,7 @@ $argsWithoutClean = @($mavenArgs | Where-Object { $_ -ne 'clean' })
 
 Write-Host "Building affected modules: $affected"
 Write-Host "Pass 1/2: build (and install) $affected and their dependencies without tests"
-$pass1Args = $mavenArgs + @('-pl', $affected, '-am', '-DskipTests=true')
+$pass1Args = $mavenArgs + @('-pl', $affected, '-am', '-DskipTests=true', '-T1C')
 Invoke-Maven @pass1Args
 Write-Host "Pass 2/2: run the tests of $affected"
 $pass2Args = $argsWithoutClean + @('-pl', $affected)

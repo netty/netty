@@ -15,6 +15,9 @@
  */
 package io.netty.handler.codec.http2;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.HttpHeaders;
@@ -184,6 +187,174 @@ public class HttpConversionUtilTest {
     public void connectAuthorityFormInvalid(String uri) {
         HttpRequest msg = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.CONNECT, uri);
         assertThrows(IllegalArgumentException.class, () -> HttpConversionUtil.toHttp2Headers(msg, true));
+    }
+
+    @Test
+    public void toHttpRequestRejectsHttpsAuthorityWithUserInfo() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString("https"));
+        headers.authority(new AsciiString("trusted.example@attacker.example"));
+        headers.path(new AsciiString("/admin"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.toHttpRequest(3, headers, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
+    }
+
+    @Test
+    public void toHttpRequestRejectsHttpAuthorityWithUserInfo() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString("http"));
+        headers.authority(new AsciiString("trusted.example@attacker.example"));
+        headers.path(new AsciiString("/admin"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.toHttpRequest(3, headers, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
+    }
+
+    @Test
+    public void toFullHttpRequestRejectsAuthorityWithUserInfo() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString("https"));
+        headers.authority(new AsciiString("trusted.example@attacker.example"));
+        headers.path(new AsciiString("/admin"));
+
+        assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.toFullHttpRequest(3, headers, UnpooledByteBufAllocator.DEFAULT, true));
+    }
+
+    @Test
+    public void toHttpRequestAllowsAuthorityWithoutUserInfo() throws Exception {
+        Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString("https"));
+        headers.authority(new AsciiString("trusted.example"));
+        headers.path(new AsciiString("/admin"));
+
+        HttpRequest request = HttpConversionUtil.toHttpRequest(3, headers, true);
+        assertEquals("trusted.example", request.headers().get(HOST));
+    }
+
+    @Test
+    public void toHttpRequestAllowsAuthorityWithExplicitPort() throws Exception {
+        Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString("https"));
+        headers.authority(new AsciiString("trusted.example:8443"));
+        headers.path(new AsciiString("/admin"));
+
+        HttpRequest request = HttpConversionUtil.toHttpRequest(3, headers, true);
+        assertEquals("trusted.example:8443", request.headers().get(HOST));
+    }
+
+    @Test
+    public void toHttpRequestAllowsIPv6AuthorityWithPort() throws Exception {
+        Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString("https"));
+        headers.authority(new AsciiString("[::1]:8443"));
+        headers.path(new AsciiString("/admin"));
+
+        HttpRequest request = HttpConversionUtil.toHttpRequest(3, headers, true);
+        assertEquals("[::1]:8443", request.headers().get(HOST));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https", "HTTPS", " https", "https\t",
+            "http", "HTTP", " http", "http\t", "ftp", "foo"})
+    public void toHttpRequestRejectsUserInfoForNonHttpScheme(String scheme) {
+        // The HTTP/1.x Host header has no userinfo component for any scheme
+        // (https://datatracker.ietf.org/doc/html/rfc9110#section-7.2), and the peer controls ":scheme",
+        // so the check must not depend on it.
+        // Value validation is disabled so that whitespace-padded schemes, as they may arrive from a decoder
+        // without value validation, can be constructed.
+        final Http2Headers headers = new DefaultHttp2Headers(true, false, 16);
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString(scheme));
+        headers.authority(new AsciiString("trusted.example@attacker.example"));
+        headers.path(new AsciiString("/admin"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.toHttpRequest(3, headers, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
+    }
+
+    @Test
+    public void toHttpRequestRejectsUserInfoWithoutScheme() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.authority(new AsciiString("trusted.example@attacker.example"));
+        headers.path(new AsciiString("/admin"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.toHttpRequest(3, headers, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
+    }
+
+    @Test
+    public void toHttpRequestRejectsHostHeaderWithUserInfo() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString("http"));
+        headers.add(HOST, new AsciiString("trusted.example@attacker.example"));
+        headers.path(new AsciiString("/admin"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+                () -> HttpConversionUtil.toHttpRequest(3, headers, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
+    }
+
+    @Test
+    public void toHttpRequestRejectsUserInfoInConnectAuthority() {
+        // CONNECT requests do not carry ":scheme", but ":authority" still becomes the Host header
+        // (and the request-target), which is "uri-host [ ':' port ]" and so cannot contain '@'.
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.CONNECT.asciiName());
+        headers.authority(new AsciiString("trusted.example@attacker.example:443"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.toHttpRequest(3, headers, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
+    }
+
+    @Test
+    public void toFullHttpRequestRejectsUserInfoInConnectAuthority() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.CONNECT.asciiName());
+        headers.authority(new AsciiString("trusted.example@attacker.example:443"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.toFullHttpRequest(3, headers, UnpooledByteBufAllocator.DEFAULT, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
+    }
+
+    @Test
+    public void toFullHttpRequestRejectsUserInfoForNonHttpScheme() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.method(HttpMethod.GET.asciiName());
+        headers.scheme(new AsciiString("ftp"));
+        headers.authority(new AsciiString("trusted.example@attacker.example"));
+        headers.path(new AsciiString("/admin"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.toFullHttpRequest(3, headers, UnpooledByteBufAllocator.DEFAULT, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
+    }
+
+    @Test
+    public void addHttp2ToHttpHeadersRejectsAuthorityWithUserInfo() {
+        final Http2Headers headers = new DefaultHttp2Headers();
+        headers.scheme(new AsciiString("foo"));
+        headers.authority(new AsciiString("trusted.example@attacker.example"));
+
+        Http2Exception exception = assertThrows(Http2Exception.class,
+            () -> HttpConversionUtil.addHttp2ToHttpHeaders(3, headers, new DefaultHttpHeaders(),
+                HttpVersion.HTTP_1_1, false, true));
+        assertEquals(Http2Error.PROTOCOL_ERROR, exception.error());
     }
 
     @Test
@@ -670,5 +841,63 @@ public class HttpConversionUtilTest {
         HttpConversionUtil.addHttp2ToHttpHeaders(3, http2Headers, httpHeaders, HttpVersion.HTTP_1_1, false, false);
         assertTrue(httpHeaders.contains(HttpConversionUtil.ExtensionHeaderNames.PATH.text()));
         assertEquals("meow", httpHeaders.get("cat"));
+    }
+
+    @Test
+    public void toFullHttpRequestTestReleasesContentWithMissingMethod() {
+        // missing method throws
+        DefaultHttp2Headers h2Headers = new DefaultHttp2Headers();
+
+        ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, () -> HttpConversionUtil.toFullHttpRequest(2, h2Headers, buffer, true));
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpRequestTestReleasesContentWithIllegalMethod() {
+        DefaultHttp2Headers h2Headers = new DefaultHttp2Headers();
+        h2Headers.path("/");
+        // HttpUtil.validateRequestLineTokens throws
+        h2Headers.method("invalid method");
+
+        ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class,
+                () -> HttpConversionUtil.toFullHttpRequest(2, h2Headers, buffer, true));
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpRequestTestReleasesRequest() {
+        DefaultHttp2Headers h2Headers = new DefaultHttp2Headers(false);
+        h2Headers.method("GET");
+        h2Headers.path("/");
+        // triggers a failure during header conversion after a DefaultFullHttpRequest is constructed
+        h2Headers.add(":fake-pseudo", "value");
+
+        ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, () -> HttpConversionUtil.toFullHttpRequest(2, h2Headers, buffer, true));
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpResponseTestReleasesContentWithIllegalStatus() {
+        DefaultHttp2Headers h2Headers = new DefaultHttp2Headers();
+        h2Headers.status("101");
+
+        ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, () -> HttpConversionUtil.toFullHttpResponse(2, h2Headers, buffer, true));
+        assertEquals(0, buffer.refCnt());
+    }
+
+    @Test
+    public void toFullHttpResponseTestReleasesResponse() {
+        DefaultHttp2Headers h2Headers = new DefaultHttp2Headers(false);
+        h2Headers.status("200");
+        // triggers a failure during header conversion after a DefaultFullHttpResponse is constructed
+        h2Headers.add(":fake-pseudo", "value");
+
+        ByteBuf buffer = Unpooled.buffer();
+        assertThrows(Http2Exception.class, () -> HttpConversionUtil.toFullHttpResponse(2, h2Headers, buffer, true));
+        assertEquals(0, buffer.refCnt());
     }
 }

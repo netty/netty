@@ -20,7 +20,7 @@
   <parent>
     <groupId>io.netty</groupId>
     <artifactId>netty-parent</artifactId>
-    <version>4.2.22.Final-SNAPSHOT</version>
+    <version>4.2.23.Final-SNAPSHOT</version>
   </parent>
 
   <artifactId>netty-codec-compression</artifactId>
@@ -96,11 +96,6 @@
     <dependency>
       <groupId>com.aayushatharva.brotli4j</groupId>
       <artifactId>native-linux-riscv64</artifactId>
-      <optional>true</optional>
-    </dependency>
-    <dependency>
-      <groupId>com.aayushatharva.brotli4j</groupId>
-      <artifactId>native-osx-x86_64</artifactId>
       <optional>true</optional>
     </dependency>
     <dependency>

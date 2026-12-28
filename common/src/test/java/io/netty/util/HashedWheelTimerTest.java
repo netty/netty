@@ -16,6 +16,8 @@
 package io.netty.util;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,8 +26,10 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,6 +73,46 @@ public class HashedWheelTimerTest {
         assertTrue(barrier.await(3, TimeUnit.SECONDS));
         assertTrue(timeout.isExpired(), "timer should expire");
         timer.stop();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testNewTimeoutPreservesInterruptStatusDuringStart(boolean interrupted) throws Exception {
+        Semaphore startWorker = new Semaphore(0);
+        HashedWheelTimer timer = new HashedWheelTimer(worker -> new Thread(() -> {
+            startWorker.acquireUninterruptibly();
+            worker.run();
+        }));
+        CountDownLatch expired = new CountDownLatch(1);
+        FutureTask<Boolean> schedule = new FutureTask<>(() -> {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            timer.newTimeout(timeout -> expired.countDown(), 1, TimeUnit.MILLISECONDS);
+            boolean interruptedAfterStart = Thread.currentThread().isInterrupted();
+            timer.newTimeout(createNoOpTimerTask(), 1, TimeUnit.MILLISECONDS);
+            assertEquals(interruptedAfterStart, Thread.currentThread().isInterrupted());
+            return interruptedAfterStart;
+        });
+        Thread caller = new Thread(schedule);
+        caller.setDaemon(true);
+        caller.start();
+        try {
+            // Keep the worker from initializing until the caller has entered the startup wait.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            Thread.State callerState;
+            while ((callerState = caller.getState()) != Thread.State.WAITING && !schedule.isDone() &&
+                    System.nanoTime() - deadline < 0) {
+                Thread.yield();
+            }
+            assertEquals(Thread.State.WAITING, callerState, "caller did not wait for timer startup");
+            startWorker.release();
+            assertEquals(interrupted, schedule.get(5, TimeUnit.SECONDS));
+            assertTrue(expired.await(5, TimeUnit.SECONDS));
+        } finally {
+            startWorker.release();
+            timer.stop();
+        }
     }
 
     @Test

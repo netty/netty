@@ -25,7 +25,7 @@
 
   <groupId>io.netty</groupId>
   <artifactId>netty-bom</artifactId>
-  <version>4.2.22.Final-SNAPSHOT</version>
+  <version>4.2.23.Final-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>Netty/BOM</name>
@@ -73,7 +73,7 @@
 
   <properties>
     <!-- Keep in sync with ../pom.xml -->
-    <tcnative.version>2.0.86.Final</tcnative.version>
+    <tcnative.version>2.0.87.Final</tcnative.version>
   </properties>
 
   <build>
@@ -83,16 +83,22 @@
         <artifactId>bom-helper-maven-plugin</artifactId>
         <version>0.4.0</version>
       </plugin>
+      <!-- Override the (very old) version inherited from oss-parent -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>3.7.0</version>
+      </plugin>
     </plugins>
     <pluginManagement>
       <plugins>
         <plugin>
           <groupId>org.sonatype.central</groupId>
           <artifactId>central-publishing-maven-plugin</artifactId>
-          <version>0.7.0</version>
+          <version>0.12.0</version>
           <configuration>
             <publishingServerId>central</publishingServerId>
-            <skipPublishing>true</skipPublishing>
+            <skipUpload>true</skipUpload>
             <autoPublish>false</autoPublish>
           </configuration>
         </plugin>
@@ -280,13 +286,6 @@
         <groupId>io.netty</groupId>
         <artifactId>netty-resolver-dns-native-macos</artifactId>
         <version>${project.version}</version>
-        <classifier>osx-x86_64</classifier>
-        <scope>runtime</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.netty</groupId>
-        <artifactId>netty-resolver-dns-native-macos</artifactId>
-        <version>${project.version}</version>
         <classifier>osx-aarch_64</classifier>
         <scope>runtime</scope>
       </dependency>
@@ -314,13 +313,6 @@
         <artifactId>netty-transport-native-unix-common</artifactId>
         <version>${project.version}</version>
         <classifier>linux-x86_64</classifier>
-        <scope>runtime</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.netty</groupId>
-        <artifactId>netty-transport-native-unix-common</artifactId>
-        <version>${project.version}</version>
-        <classifier>osx-x86_64</classifier>
         <scope>runtime</scope>
       </dependency>
       <dependency>
@@ -406,13 +398,6 @@
         <groupId>io.netty</groupId>
         <artifactId>netty-transport-native-kqueue</artifactId>
         <version>${project.version}</version>
-        <classifier>osx-x86_64</classifier>
-        <scope>runtime</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.netty</groupId>
-        <artifactId>netty-transport-native-kqueue</artifactId>
-        <version>${project.version}</version>
         <classifier>osx-aarch_64</classifier>
         <scope>runtime</scope>
       </dependency>
@@ -438,13 +423,6 @@
         <artifactId>netty-codec-native-quic</artifactId>
         <version>${project.version}</version>
         <classifier>linux-aarch_64</classifier>
-        <scope>runtime</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.netty</groupId>
-        <artifactId>netty-codec-native-quic</artifactId>
-        <version>${project.version}</version>
-        <classifier>osx-x86_64</classifier>
         <scope>runtime</scope>
       </dependency>
       <dependency>
@@ -486,13 +464,6 @@
         <groupId>io.netty</groupId>
         <artifactId>netty-tcnative</artifactId>
         <version>${tcnative.version}</version>
-        <classifier>osx-x86_64</classifier>
-        <scope>runtime</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.netty</groupId>
-        <artifactId>netty-tcnative</artifactId>
-        <version>${tcnative.version}</version>
         <classifier>osx-aarch_64</classifier>
         <scope>runtime</scope>
       </dependency>
@@ -513,13 +484,6 @@
         <artifactId>netty-tcnative-boringssl-static</artifactId>
         <version>${tcnative.version}</version>
         <classifier>linux-aarch_64</classifier>
-        <scope>runtime</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.netty</groupId>
-        <artifactId>netty-tcnative-boringssl-static</artifactId>
-        <version>${tcnative.version}</version>
-        <classifier>osx-x86_64</classifier>
         <scope>runtime</scope>
       </dependency>
       <dependency>

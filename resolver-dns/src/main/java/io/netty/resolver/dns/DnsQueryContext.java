@@ -23,6 +23,8 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.ConnectTimeoutException;
+import io.netty.channel.socket.DatagramChannel;
 import io.netty.handler.codec.dns.AbstractDnsOptPseudoRrRecord;
 import io.netty.handler.codec.dns.DefaultDnsOptCookieRecord;
 import io.netty.handler.codec.dns.DnsQuery;
@@ -42,8 +44,11 @@ import io.netty.util.internal.ThrowableUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.nio.channels.UnsupportedAddressTypeException;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
 
@@ -292,6 +297,16 @@ abstract class DnsQueryContext {
 
     private void writeQuery(final DnsQuery query,
                             final boolean flush, ChannelPromise promise) {
+        if (isIncompatibleWithIpv4Channel()) {
+            // Fail early and consistently on all JDKs / transports. Depending on the JDK, a write of an IPv6 address
+            // via an IPv4 datagram socket would otherwise fail with a platform specific SocketException (JDK 8)
+            // or an UnsupportedAddressTypeException (JDK 11+), and the native transports may even silently truncate
+            // the address.
+            ReferenceCountUtil.release(query);
+            promise.setFailure(new UnsupportedAddressTypeException());
+            onQueryWriteCompletion(queryTimeoutMillis, promise);
+            return;
+        }
         final ChannelFuture writeFuture = flush ? channel.writeAndFlush(query, promise) :
                 channel.write(query, promise);
         if (writeFuture.isDone()) {
@@ -300,6 +315,20 @@ abstract class DnsQueryContext {
             writeFuture.addListener((ChannelFutureListener) future ->
                     onQueryWriteCompletion(queryTimeoutMillis, future));
         }
+    }
+
+    /**
+     * Returns {@code true} if the channel is a datagram channel bound to an IPv4 address and the nameserver can
+     * only be reached via IPv6.
+     */
+    private boolean isIncompatibleWithIpv4Channel() {
+        if (!(channel instanceof DatagramChannel) || !(nameServerAddr.getAddress() instanceof Inet6Address)) {
+            return false;
+        }
+        // IPv4-mapped IPv6 addresses are converted to Inet4Address by the JDK, so any Inet6Address here needs an
+        // IPv6 capable socket.
+        InetSocketAddress localAddress = ((DatagramChannel) channel).localAddress();
+        return localAddress != null && localAddress.getAddress() instanceof Inet4Address;
     }
 
     private void onQueryWriteCompletion(final long queryTimeoutMillis,
@@ -420,6 +449,10 @@ abstract class DnsQueryContext {
                 // We did successfully retry with TCP.
                 return false;
             }
+        } else if (cause instanceof ConnectTimeoutException) {
+            // The connection for the TCP retry could not be established in time, so handle it like any other timeout.
+            e = new DnsNameResolverTimeoutException(nameServerAddr, question, buf.toString());
+            e.initCause(cause);
         } else {
             e = new DnsNameResolverException(nameServerAddr, question, buf.toString(), cause);
         }
@@ -534,6 +567,17 @@ abstract class DnsQueryContext {
             promise.tryFailure(error);
         } else {
             finishSuccess((AddressedEnvelope<? extends DnsResponse, InetSocketAddress>) originalResult, false);
+            if (retryWithTcpOnTimeout) {
+                // A timeout does not fail the promise once the TCP retry was started, so we need to do it here if the
+                // truncated response was rejected. This is a no-op if it was accepted.
+                Throwable cause = future.cause();
+                if (cause instanceof DnsNameResolverTimeoutException) {
+                    // Use the timeout as it is, to allow the user to handle it special (like retry the query).
+                    promise.tryFailure(cause);
+                } else {
+                    finishFailure("failed to retry via TCP and the truncated response was rejected", cause, false);
+                }
+            }
         }
     }
 

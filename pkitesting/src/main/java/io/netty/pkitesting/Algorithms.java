@@ -40,10 +40,14 @@ final class Algorithms {
                 return "1.2.840.10045.4.3.2";
             case "sha384withecdsa":
                 return "1.2.840.10045.4.3.3";
+            case "sha512withecdsa":
+                return "1.2.840.10045.4.3.4";
             case "sha256withrsa":
                 return "1.2.840.113549.1.1.11";
             case "sha384withrsa":
                 return "1.2.840.113549.1.1.12";
+            case "sha512withrsa":
+                return "1.2.840.113549.1.1.13";
             case "ed25519":
                 return "1.3.101.112";
             case "ed448":

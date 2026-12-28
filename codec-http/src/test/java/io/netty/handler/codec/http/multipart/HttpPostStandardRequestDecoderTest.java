@@ -219,6 +219,86 @@ class HttpPostStandardRequestDecoderTest {
         decoder.destroy();
     }
 
+    @Test
+    void testDestroyReleasesPartialAttributeOfIncompleteValue() {
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
+        HttpPostStandardRequestDecoder decoder = new HttpPostStandardRequestDecoder(httpDiskDataFactory(), request);
+        offer(decoder, "key=par", false);
+
+        InterfaceHttpData partial = decoder.currentPartialHttpData();
+        assertNotNull(partial);
+        assertEquals(1, partial.refCnt());
+        decoder.destroy();
+        assertEquals(0, partial.refCnt());
+    }
+
+    @Test
+    void testDestroyReleasesPartialAttributeAfterInvalidHexByte() {
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
+        HttpPostStandardRequestDecoder decoder = new HttpPostStandardRequestDecoder(httpDiskDataFactory(), request);
+        assertThrows(HttpPostRequestDecoder.ErrorDataDecoderException.class, () -> offer(decoder, "key=a%zz", true));
+
+        InterfaceHttpData partial = decoder.currentPartialHttpData();
+        assertNotNull(partial);
+        assertEquals(1, partial.refCnt());
+        decoder.destroy();
+        assertEquals(0, partial.refCnt());
+    }
+
+    @Test
+    void testDestroyReleasesPartialAttributeAfterTooManyFields() {
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
+        HttpPostStandardRequestDecoder decoder = new HttpPostStandardRequestDecoder(httpDiskDataFactory(), request,
+                CharsetUtil.UTF_8, 1, HttpPostRequestDecoder.DEFAULT_MAX_BUFFERED_BYTES);
+        assertThrows(HttpPostRequestDecoder.TooManyFormFieldsException.class,
+                () -> offer(decoder, "a=1&b=2", true));
+
+        InterfaceHttpData partial = decoder.currentPartialHttpData();
+        assertNotNull(partial);
+        assertEquals(1, partial.refCnt());
+        decoder.destroy();
+        assertEquals(0, partial.refCnt());
+    }
+
+    @Test
+    void testDestroyReleasesPartialAttributeOnceWithFactoryTrackedAttribute() {
+        // These factories track the attribute for cleanup and would release it a second time if the decoder did not
+        // take it away from them.
+        for (HttpDataFactory factory : new HttpDataFactory[] {
+                new DefaultHttpDataFactory(true), new DefaultHttpDataFactory(1) }) {
+            HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
+            HttpPostStandardRequestDecoder decoder = new HttpPostStandardRequestDecoder(factory, request);
+            offer(decoder, "key=partial", false);
+
+            InterfaceHttpData partial = decoder.currentPartialHttpData();
+            assertNotNull(partial);
+            assertEquals(1, partial.refCnt());
+            decoder.destroy();
+            assertEquals(0, partial.refCnt());
+        }
+    }
+
+    @Test
+    void testDestroyAfterCompleteDecodingDoesNotDoubleRelease() {
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
+        HttpPostStandardRequestDecoder decoder = new HttpPostStandardRequestDecoder(httpDiskDataFactory(), request);
+        offer(decoder, "a=1&b=2", true);
+
+        assertNull(decoder.currentPartialHttpData());
+        assertEquals(2, decoder.getBodyHttpDatas().size());
+        decoder.destroy();
+    }
+
+    private static void offer(HttpPostStandardRequestDecoder decoder, String body, boolean last) {
+        ByteBuf buf = Unpooled.copiedBuffer(body, CharsetUtil.UTF_8);
+        DefaultHttpContent content = last ? new DefaultLastHttpContent(buf) : new DefaultHttpContent(buf);
+        try {
+            decoder.offer(content);
+        } finally {
+            content.release();
+        }
+    }
+
     private static DefaultHttpDataFactory httpDiskDataFactory() {
         return new DefaultHttpDataFactory(false);
     }

@@ -20,7 +20,7 @@
   <parent>
     <groupId>io.netty</groupId>
     <artifactId>netty-parent</artifactId>
-    <version>4.2.22.Final-SNAPSHOT</version>
+    <version>4.2.23.Final-SNAPSHOT</version>
   </parent>
 
   <artifactId>netty-testsuite-jpms</artifactId>
@@ -359,7 +359,7 @@
           <plugins>
             <plugin>
               <artifactId>maven-jlink-plugin</artifactId>
-              <version>3.2.0</version>
+              <version>3.3.0</version>
               <extensions>true</extensions>
               <configuration>
                 <addModules>

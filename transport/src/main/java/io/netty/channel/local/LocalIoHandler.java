@@ -34,6 +34,8 @@ public final class LocalIoHandler implements IoHandler {
     private final Set<LocalIoHandle> registeredChannels = new HashSet<LocalIoHandle>(64);
     private final ThreadAwareExecutor executor;
     private volatile Thread executionThread;
+    // Set once the shutdown started. No new registrations are accepted anymore.
+    private boolean shuttingDown;
 
     private LocalIoHandler(ThreadAwareExecutor executor) {
         this.executor = Objects.requireNonNull(executor, "executor");
@@ -58,7 +60,7 @@ public final class LocalIoHandler implements IoHandler {
         if (executionThread == null) {
             executionThread = Thread.currentThread();
         }
-        if (context.canBlock()) {
+        if (context.canBlockUntilNextDeadline()) {
             // Just block until there is a task ready to process or wakeup(...) is called.
             LockSupport.parkNanos(this, context.delayNanos(System.nanoTime()));
         }
@@ -82,6 +84,7 @@ public final class LocalIoHandler implements IoHandler {
 
     @Override
     public void prepareToDestroy() {
+        shuttingDown = true;
         for (LocalIoHandle handle : registeredChannels) {
             handle.closeNow();
         }
@@ -90,11 +93,15 @@ public final class LocalIoHandler implements IoHandler {
 
     @Override
     public void destroy() {
+        shuttingDown = true;
     }
 
     @Override
     public IoRegistration register(IoHandle handle) {
         LocalIoHandle localHandle = cast(handle);
+        if (shuttingDown) {
+            throw new IllegalStateException("LocalIoHandler is shutting down");
+        }
         if (registeredChannels.add(localHandle)) {
             LocalIoRegistration registration = new LocalIoRegistration(executor, localHandle);
             localHandle.registered();

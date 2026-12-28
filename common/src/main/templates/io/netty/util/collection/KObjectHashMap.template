@@ -286,7 +286,7 @@ public class @K@ObjectHashMap<V> implements @K@ObjectMap<V> {
                 @k@ key = keys[i];
                 Object otherValue = other.get(key);
                 if (value == NULL_VALUE) {
-                    if (otherValue != null) {
+                    if (otherValue != null || !other.containsKey(key)) {
                         return false;
                     }
                 } else if (!value.equals(otherValue)) {
@@ -544,7 +544,9 @@ public class @K@ObjectHashMap<V> implements @K@ObjectMap<V> {
 
         @Override
         public boolean remove(Object o) {
-            return @K@ObjectHashMap.this.remove(o) != null;
+            int oldSize = size();
+            @K@ObjectHashMap.this.remove(o);
+            return size() != oldSize;
         }
 
         @Override

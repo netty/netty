@@ -114,6 +114,8 @@ public final class NioIoHandler implements IoHandler {
     private final ThreadAwareExecutor executor;
     private int cancelledKeys;
     private boolean needsToSelectAgain;
+    // Set once the shutdown started. No new registrations are accepted anymore.
+    private boolean shuttingDown;
 
     private NioIoHandler(ThreadAwareExecutor executor, SelectorProvider selectorProvider,
                          SelectStrategy strategy) {
@@ -393,6 +395,9 @@ public final class NioIoHandler implements IoHandler {
     public IoRegistration register(IoHandle handle)
             throws Exception {
         NioIoHandle nioHandle = nioHandle(handle);
+        if (shuttingDown) {
+            throw new IllegalStateException("NioIoHandler is shutting down");
+        }
         NioIoOps ops = NioIoOps.NONE;
         boolean selected = false;
         for (;;) {
@@ -485,6 +490,7 @@ public final class NioIoHandler implements IoHandler {
 
     @Override
     public void destroy() {
+        shuttingDown = true;
         try {
             selector.close();
         } catch (IOException e) {
@@ -566,6 +572,7 @@ public final class NioIoHandler implements IoHandler {
 
     @Override
     public void prepareToDestroy() {
+        shuttingDown = true;
         selectAgain();
         Set<SelectionKey> keys = selector.keys();
         Collection<DefaultNioRegistration> registrations = new ArrayList<>(keys.size());
@@ -613,7 +620,7 @@ public final class NioIoHandler implements IoHandler {
             // we set the deadline to a bogus (unused) value for us to represent infinity
             long selectDeadLineNanos = Long.MAX_VALUE;
             if (delayNanos != Long.MAX_VALUE) {
-                selectDeadLineNanos = currentTimeNanos + runner.delayNanos(currentTimeNanos);
+                selectDeadLineNanos = currentTimeNanos + delayNanos;
             }
             for (;;) {
                 final long timeoutMillis;
@@ -632,7 +639,7 @@ public final class NioIoHandler implements IoHandler {
                     timeoutMillis = 0;
                 }
                 // Recheck the queue after publishing SELECTING. A later submission can wake the selector.
-                if (!runner.canBlock() || wakeupState.get() == WAKEUP_REQUESTED) {
+                if (!runner.canBlockUntilNextDeadline() || wakeupState.get() == WAKEUP_REQUESTED) {
                     selector.selectNow();
                     selectCnt = 1;
                     break;

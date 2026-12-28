@@ -20,6 +20,7 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.AbstractChannel;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -33,6 +34,7 @@ import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.MultithreadEventLoopGroup;
+import io.netty.channel.RecvByteBufAllocator;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.SingleThreadEventLoop;
 import io.netty.util.ReferenceCountUtil;
@@ -1200,6 +1202,16 @@ public class LocalChannelTest {
     @Test
     @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
     public void testServerMaxMessagesPerReadRespectedWithQueuedConnections() throws Exception {
+        testServerMaxMessagesPerRead(null);
+    }
+
+    @Test
+    @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
+    public void testServerMaxMessagesPerReadRespectedWithUserRecvByteBufAllocator() throws Exception {
+        testServerMaxMessagesPerRead(new AdaptiveRecvByteBufAllocator());
+    }
+
+    private void testServerMaxMessagesPerRead(RecvByteBufAllocator allocator) throws Exception {
         final int maxMessagesPerRead = 2;
         final int connections = 5;
         final CountDownLatch queuedConnections = new CountDownLatch(connections);
@@ -1218,6 +1230,10 @@ public class LocalChannelTest {
                     }
                 });
 
+        if (allocator != null) {
+            // Set before MAX_MESSAGES_PER_READ, which is applied to the allocator.
+            sb.option(ChannelOption.RCVBUF_ALLOCATOR, allocator);
+        }
         sb.group(sharedGroup)
                 .channelFactory(() -> new LocalServerChannel() {
                     @Override
