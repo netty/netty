@@ -31,14 +31,17 @@ final class Http2ConnectionPropertyKeys {
     private static final AtomicInteger nextIndex = new AtomicInteger();
 
     /**
-     * Tracks streams for which the initial (request) HEADERS frame used the HEAD method, so that
-     * {@link DefaultHttp2ConnectionDecoder} can allow a content-length/DATA mismatch on the matching response
-     * (RFC 9113, 8.1.1). This is a global key so it can be shared between the encoder and the decoder, even if the
-     * encoder is wrapped by a {@link DecoratingHttp2ConnectionEncoder}.
+     * Holds the method of the request of a stream, so that {@link DefaultHttp2ConnectionDecoder} can tell if the
+     * matching response is allowed to have a content-length that does not match the DATA received (HEAD, see
+     * RFC 9113, 8.1.1) or has no content at all (a successful response to CONNECT, see RFC 9110, 9.3.6). Only
+     * {@link io.netty.handler.codec.http.HttpMethod#HEAD} and {@link io.netty.handler.codec.http.HttpMethod#CONNECT}
+     * are stored, as the method of all other requests does not matter. This is a global key so it can be shared
+     * between the encoder and the decoder, even if the encoder is wrapped by a
+     * {@link DecoratingHttp2ConnectionEncoder}.
      * <p>
      * Must be declared after {@link #nextIndex} so that it is initialized once the counter is available.
      */
-    static final Http2Connection.PropertyKey METHOD_IS_HEAD_KEY = newGlobalKey();
+    static final Http2Connection.PropertyKey REQUEST_METHOD_KEY = newGlobalKey();
 
     private Http2ConnectionPropertyKeys() { }
 

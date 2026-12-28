@@ -1224,6 +1224,22 @@ public class DefaultHttp2ConnectionDecoderTest {
         verify(lifecycleManager).closeStreamRemote(eq(stream), eq(future));
     }
 
+    // An informational response does not include content, so its content-length must not be applied to the final
+    // response.
+    @Test
+    public void informationalResponseContentLengthIsIgnored() throws Exception {
+        mockFlowControl(0);
+        decode().onHeadersRead(ctx, STREAM_ID, new DefaultHttp2Headers()
+                .status(HttpResponseStatus.EARLY_HINTS.codeAsText())
+                .setLong(HttpHeaderNames.CONTENT_LENGTH, 5L), 0, false);
+        decode().onHeadersRead(ctx, STREAM_ID, new DefaultHttp2Headers()
+                .status(HttpResponseStatus.OK.codeAsText()), 0, false);
+
+        decode().onDataRead(ctx, STREAM_ID, EMPTY_BUFFER, 0, true);
+
+        verify(listener).onDataRead(eq(ctx), eq(STREAM_ID), eq(EMPTY_BUFFER), eq(0), eq(true));
+    }
+
     @Test
     public void dataContentLengthMissmatch() throws Exception {
         dataContentLengthInvalid(false);

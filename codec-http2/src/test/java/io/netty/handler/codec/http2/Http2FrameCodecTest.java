@@ -490,6 +490,96 @@ public class Http2FrameCodecTest {
         assertTrue(channel.isActive());
     }
 
+    // The response to a HEAD request that was promised by the server is handled the same way as the response to a
+    // HEAD request that we sent.
+    @Test
+    public void pushedHeadResponseAllowsContentLengthDataMismatch() throws Exception {
+        setUp(Http2FrameCodecBuilder.forClient(), new Http2Settings(), false);
+        frameInboundWriter.writeInboundSettings(new Http2Settings());
+        assertNotNull(inboundHandler.readInbound());
+
+        final Http2FrameStream stream = frameCodec.newStream();
+        channel.writeAndFlush(new DefaultHttp2HeadersFrame(newRequest(HttpMethod.GET.asciiName()), true)
+                .stream(stream)).syncUninterruptibly();
+
+        int pushPromiseId = 2;
+        frameInboundWriter.writePushPromise(stream.id(), pushPromiseId, newRequest(HttpMethod.HEAD.asciiName()), 0);
+        Http2Headers headResponse = new DefaultHttp2Headers()
+                .status(HttpResponseStatus.OK.codeAsText())
+                .setLong(HttpHeaderNames.CONTENT_LENGTH, 5L);
+        frameInboundWriter.writeInboundHeaders(pushPromiseId, headResponse, 0, false);
+        frameInboundWriter.writeInboundData(pushPromiseId, Unpooled.EMPTY_BUFFER, 0, true);
+
+        releaseInbound();
+        inboundHandler.checkException();
+        assertTrue(channel.isActive());
+    }
+
+    // A pushed response to a request that is not HEAD must still be checked.
+    @Test
+    public void pushedGetResponseContentLengthDataMismatchIsRejected() throws Exception {
+        setUp(Http2FrameCodecBuilder.forClient(), new Http2Settings(), false);
+        frameInboundWriter.writeInboundSettings(new Http2Settings());
+        assertNotNull(inboundHandler.readInbound());
+
+        final Http2FrameStream stream = frameCodec.newStream();
+        channel.writeAndFlush(new DefaultHttp2HeadersFrame(newRequest(HttpMethod.GET.asciiName()), true)
+                .stream(stream)).syncUninterruptibly();
+
+        int pushPromiseId = 2;
+        frameInboundWriter.writePushPromise(stream.id(), pushPromiseId, newRequest(HttpMethod.GET.asciiName()), 0);
+        Http2Headers response = new DefaultHttp2Headers()
+                .status(HttpResponseStatus.OK.codeAsText())
+                .setLong(HttpHeaderNames.CONTENT_LENGTH, 5L);
+        frameInboundWriter.writeInboundHeaders(pushPromiseId, response, 0, false);
+        frameInboundWriter.writeInboundData(pushPromiseId, Unpooled.EMPTY_BUFFER, 0, true);
+
+        releaseInbound();
+        assertThrows(Http2FrameStreamException.class, inboundHandler::checkException);
+    }
+
+    // A successful response to CONNECT establishes a tunnel, so its content-length (which must not be sent) means
+    // nothing. This must not be treated as a mismatch with the data of the tunnel.
+    @Test
+    public void connectSuccessResponseContentLengthIsIgnored() throws Exception {
+        connectResponse(HttpResponseStatus.OK);
+        inboundHandler.checkException();
+        assertTrue(channel.isActive());
+    }
+
+    @Test
+    public void connectErrorResponseContentLengthDataMismatchIsRejected() throws Exception {
+        connectResponse(HttpResponseStatus.FORBIDDEN);
+        assertThrows(Http2FrameStreamException.class, inboundHandler::checkException);
+    }
+
+    private void connectResponse(HttpResponseStatus status) throws Exception {
+        setUp(Http2FrameCodecBuilder.forClient(), new Http2Settings(), false);
+        frameInboundWriter.writeInboundSettings(new Http2Settings());
+        assertNotNull(inboundHandler.readInbound());
+
+        final Http2FrameStream stream = frameCodec.newStream();
+        channel.writeAndFlush(new DefaultHttp2HeadersFrame(new DefaultHttp2Headers().method("CONNECT")
+                .authority("example.org:443"), false).stream(stream)).syncUninterruptibly();
+
+        Http2Headers response = new DefaultHttp2Headers()
+                .status(status.codeAsText())
+                .setLong(HttpHeaderNames.CONTENT_LENGTH, 5L);
+        frameInboundWriter.writeInboundHeaders(stream.id(), response, 0, false);
+        frameInboundWriter.writeInboundData(stream.id(), Unpooled.wrappedBuffer(new byte[2]), 0, true);
+        releaseInbound();
+    }
+
+    private void releaseInbound() {
+        for (;;) {
+            Object msg = inboundHandler.readInbound();
+            if (msg == null) {
+                break;
+            }
+            ReferenceCountUtil.release(msg);
+        }
+    }
+
     // A normal (non-HEAD, non-204/304) response must still be rejected as malformed if its content-length does
     // not match the amount of DATA received, per https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1.
     @Test

@@ -239,12 +239,17 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
                 promise = promise.unvoid();
                 boolean isInformational = validateHeadersSentState(stream, headers, connection.isServer(), endOfStream);
 
-                if (!stream.isHeadersSent() && !stream.isTrailersSent()) {
-                    // This is the initial (request) HEADERS frame for the stream. Remember if it used the
-                    // HEAD method so the decoder can allow a content-length/DATA mismatch on the response.
+                if (!connection.isServer() && !stream.isHeadersSent() && !stream.isTrailersSent()) {
+                    // This is the initial (request) HEADERS frame of the stream, which is only written by clients.
+                    // Remember if it used the HEAD or CONNECT method, so the decoder can handle the content-length
+                    // of the matching response accordingly.
                     CharSequence method = headers.method();
-                    if (method != null && HttpMethod.HEAD.asciiName().contentEquals(method)) {
-                        stream.setProperty(Http2ConnectionPropertyKeys.METHOD_IS_HEAD_KEY, Boolean.TRUE);
+                    if (method != null) {
+                        if (HttpMethod.HEAD.asciiName().contentEquals(method)) {
+                            stream.setProperty(Http2ConnectionPropertyKeys.REQUEST_METHOD_KEY, HttpMethod.HEAD);
+                        } else if (HttpMethod.CONNECT.asciiName().contentEquals(method)) {
+                            stream.setProperty(Http2ConnectionPropertyKeys.REQUEST_METHOD_KEY, HttpMethod.CONNECT);
+                        }
                     }
                 }
 

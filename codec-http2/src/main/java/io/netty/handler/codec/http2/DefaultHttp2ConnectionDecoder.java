@@ -283,6 +283,23 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
     }
 
     /**
+     * Determines whether the content-length header of a response must be ignored as it has no meaning:
+     * <ul>
+     *   <li>for informational (1xx) responses, which do not include content (RFC 9110, 15.2)</li>
+     *   <li>for a successful response to a CONNECT request, which establishes a tunnel and so does not include
+     *   content (RFC 9110, 9.3.6)</li>
+     * </ul>
+     */
+    private boolean isContentLengthIgnored(Http2Stream stream, Http2Headers headers, boolean isInformational) {
+        if (connection.isServer()) {
+            // This only applies to responses, never to requests.
+            return false;
+        }
+        return isInformational || (stream.getProperty(Http2ConnectionPropertyKeys.REQUEST_METHOD_KEY) ==
+                HttpMethod.CONNECT && HttpStatusClass.valueOf(headers.status()) == HttpStatusClass.SUCCESS);
+    }
+
+    /**
      * Determines whether a response is allowed to have a content-length header that does not match the amount of
      * DATA received, per <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1">RFC 9113, 8.1.1</a>:
      * this is only the case for responses that are defined as having no content, such as a 204 or 304 response, or
@@ -298,7 +315,7 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                 HttpResponseStatus.NOT_MODIFIED.codeAsText().contentEquals(status)) {
             return true;
         }
-        return Boolean.TRUE.equals(stream.getProperty(Http2ConnectionPropertyKeys.METHOD_IS_HEAD_KEY));
+        return stream.getProperty(Http2ConnectionPropertyKeys.REQUEST_METHOD_KEY) == HttpMethod.HEAD;
     }
 
     /**
@@ -538,7 +555,8 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                 }
                 // extract the content-length header
                 List<? extends CharSequence> contentLength = headers.getAll(HttpHeaderNames.CONTENT_LENGTH);
-                if (contentLength != null && !contentLength.isEmpty()) {
+                if (contentLength != null && !contentLength.isEmpty() &&
+                        !isContentLengthIgnored(stream, headers, isInformational)) {
                     try {
                         long cLength = HttpUtil.normalizeAndGetContentLength(contentLength, false, true);
                         if (cLength != -1) {
@@ -721,7 +739,7 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
             // Reserve the push stream, with a priority based on the current stream's priority, before running
             // the request verifier below. This ensures the promised stream's existence is tracked even if the
             // request is subsequently rejected, so the stream ID cannot be silently reused or forgotten.
-            connection.remote().reservePushStream(promisedStreamId, parentStream);
+            Http2Stream promisedStream = connection.remote().reservePushStream(promisedStreamId, parentStream);
 
             if (validateRequiredPseudoHeaders) {
                 // A PUSH_PROMISE field block carries a complete set of request header fields, regardless of the
@@ -762,6 +780,13 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                 throw streamError(promisedStreamId, PROTOCOL_ERROR,
                         "Promised request on stream %d for promised stream %d is not known to be safe",
                         streamId, promisedStreamId);
+            }
+
+            // Remember if the promised request uses the HEAD method, so the content-length of the pushed response is
+            // handled the same way as the one of the response to a HEAD request that was sent by us.
+            CharSequence method = headers.method();
+            if (method != null && HttpMethod.HEAD.asciiName().contentEquals(method)) {
+                promisedStream.setProperty(Http2ConnectionPropertyKeys.REQUEST_METHOD_KEY, HttpMethod.HEAD);
             }
 
             listener.onPushPromiseRead(ctx, streamId, promisedStreamId, headers, padding);
