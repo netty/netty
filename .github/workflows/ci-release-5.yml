@@ -187,7 +187,7 @@ jobs:
         working-directory: ./prepare-release-workspace/
         if: ${{ failure() }}
         # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty main
+        run: bash ./.github/scripts/release_rollback.sh netty/netty main
 
   deploy-staged-release:
     runs-on: ubuntu-latest
@@ -283,4 +283,4 @@ jobs:
         working-directory: ./prepare-release-workspace/
         if: ${{ failure() }}
         # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh release.properties netty/netty main
+        run: bash ./.github/scripts/release_rollback.sh netty/netty main
