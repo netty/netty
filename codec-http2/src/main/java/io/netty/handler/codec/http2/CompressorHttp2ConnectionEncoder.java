@@ -486,7 +486,13 @@ public class CompressorHttp2ConnectionEncoder extends DecoratingHttp2ConnectionE
                 super.writeData(ctx, streamId, buf, 0, false, dataPromise);
             }
             return combiner;
-        } catch (Throwable cause) {
+        } catch (Http2Exception cause) {
+            super.writeRstStream(ctx, streamId, INTERNAL_ERROR.code(), ctx.newPromise());
+            throw cause;
+        } catch (RuntimeException cause) {
+            super.writeRstStream(ctx, streamId, INTERNAL_ERROR.code(), ctx.newPromise());
+            throw cause;
+        } catch (Error cause) {
             super.writeRstStream(ctx, streamId, INTERNAL_ERROR.code(), ctx.newPromise());
             throw cause;
         } finally {
