@@ -314,7 +314,10 @@ public final class IoUringIoHandler implements IoHandler {
                 return false;
             }
             if (udata == WAKEUP_TIMEOUT_TOKEN) {
-                // Only there to wake us up, see submitEventFdRead(). res is -ETIME, or -ECANCELED if the read failed.
+                // Only there to wake us up, see submitEventFdRead(). It expires with -ETIME, or is cancelled with
+                // -ECANCELED if the read it is linked to failed. Anything else means we submitted an invalid request.
+                assert res == Native.ERRNO_ETIME_NEGATIVE || res == Native.ERRNO_ECANCELED_NEGATIVE :
+                        "Unexpected result for wakeup timeout: " + res;
                 return false;
             }
             if (udata >= 0) {

@@ -146,7 +146,12 @@ public class SubmissionQueueTest {
         RingBuffer ringBuffer = Native.createRingBuffer(16, Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
         FileDescriptor eventFd = Native.newBlockingEventFd();
+        // A separate eventfd, so the two eventfd reads can't steal the value from each other.
+        FileDescriptor wakeupEventFd = Native.newBlockingEventFd();
         ByteBuffer readBuffer = ByteBuffer.allocateDirect(Long.BYTES);
+        ByteBuffer wakeupReadBuffer = ByteBuffer.allocateDirect(Long.BYTES);
+        // A zeroed __kernel_timespec.
+        ByteBuffer timespecBuffer = ByteBuffer.allocateDirect(16);
         int dupFd = Native.duplicateFd(eventFd.intValue());
         try {
             SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
@@ -167,9 +172,13 @@ public class SubmissionQueueTest {
             // Poll, which channels use to wait for the socket to become writable.
             enqueue(submissionQueue, IoUringIoOps.newPollAdd(
                     eventFd.intValue(), (byte) 0, Native.POLLOUT, 0, (short) 0), 6);
+            // The read with the linked timeout that IoUringIoHandler uses if the minimum wait time is used.
+            Native.eventFdWrite(wakeupEventFd.intValue(), 1L);
+            submissionQueue.addEventFdReadWithLinkedTimeout(wakeupEventFd.intValue(),
+                    Buffer.memoryAddress(wakeupReadBuffer), 0, Long.BYTES, 7, Buffer.memoryAddress(timespecBuffer), 8);
 
             Map<Long, Integer> results = new HashMap<>();
-            while (results.size() < 6) {
+            while (results.size() < 8) {
                 submissionQueue.submitAndGet();
                 completionQueue.process((res, flags, udata, extraCqeData) -> {
                     results.put(udata, res);
@@ -183,11 +192,14 @@ public class SubmissionQueueTest {
             assertThat(results.get(4L)).isEqualTo(Errors.ERRNO_ENOENT_NEGATIVE);
             assertThat(results.get(5L)).isZero();
             assertThat(results.get(6L) & Native.POLLOUT).isEqualTo(Native.POLLOUT);
+            assertThat(results.get(7L)).isEqualTo(Long.BYTES);
+            assertThat(results.get(8L)).isEqualTo(Native.ERRNO_ETIME_NEGATIVE);
         } finally {
             if (dupFd != -1) {
                 Native.close(dupFd);
             }
             eventFd.close();
+            wakeupEventFd.close();
             ringBuffer.close();
         }
     }
