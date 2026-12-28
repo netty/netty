@@ -165,7 +165,7 @@ public class IoUringFileRegionProviderTest {
             if (server != null) {
                 server.close().syncUninterruptibly();
             }
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
         }
     }
 
