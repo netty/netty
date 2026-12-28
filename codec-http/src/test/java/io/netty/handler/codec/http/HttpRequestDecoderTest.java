@@ -587,6 +587,30 @@ public class HttpRequestDecoderTest {
     }
 
     @Test
+    void testInitialLineLimitIndependentOfCrLfSplit() {
+        // "GET / HTTP/1.1" is 14 content bytes, exactly the limit
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder(14, 1024, 1024));
+        assertFalse(channel.writeInbound(Unpooled.copiedBuffer("GET / HTTP/1.1\r", CharsetUtil.US_ASCII)));
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer("\n\r\n", CharsetUtil.US_ASCII)));
+        HttpRequest request = channel.readInbound();
+        assertTrue(request.decoderResult().isSuccess());
+        assertInstanceOf(LastHttpContent.class, channel.readInbound());
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    void testHeaderLimitIndependentOfCrLfSplit() {
+        // "Host: a.b" is 9 content bytes, exactly the limit
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder(1024, 9, 1024));
+        assertFalse(channel.writeInbound(Unpooled.copiedBuffer("GET / HTTP/1.1\r\nHost: a.b\r", CharsetUtil.US_ASCII)));
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer("\n\r\n", CharsetUtil.US_ASCII)));
+        HttpRequest request = channel.readInbound();
+        assertTrue(request.decoderResult().isSuccess());
+        assertInstanceOf(LastHttpContent.class, channel.readInbound());
+        assertFalse(channel.finish());
+    }
+
+    @Test
     void testTotalHeaderLimit() throws Exception {
         String requestStr = "GET /some/path HTTP/1.1\r\n" +
                 "Host: a.b\r\n" + // 9 content bytes
