@@ -75,7 +75,9 @@ abstract class DeflateEncoder extends WebSocketExtensionEncoder {
     DeflateEncoder(int compressionLevel, int windowSize, int memLevel, boolean noContext,
                    WebSocketExtensionFilter extensionEncoderFilter) {
         this.compressionLevel = compressionLevel;
-        this.windowSize = windowSize;
+        // JZlib requires at least 9 bits. Its maximum match distance at 9 bits is
+        // (1 << 9) - MIN_LOOKAHEAD = 250 bytes, which fits an 8-bit peer's 256-byte window.
+        this.windowSize = windowSize == 8 ? 9 : windowSize;
         this.memLevel = memLevel;
         this.noContext = noContext;
         this.extensionEncoderFilter = checkNotNull(extensionEncoderFilter, "extensionEncoderFilter");
