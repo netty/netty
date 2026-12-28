@@ -688,6 +688,7 @@ public class SingleThreadEventExecutorTest {
     static class LazyLatchTask extends LatchTask { }
 
     @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
     public void testLazyExecution() throws Exception {
         final SingleThreadEventExecutor executor = new SingleThreadEventExecutor(null,
                 Executors.defaultThreadFactory(), false) {
@@ -725,11 +726,21 @@ public class SingleThreadEventExecutorTest {
         };
 
         // Ensure event loop is started
-        LatchTask latch0 = new LatchTask();
+        final AtomicReference<Thread> loopThread = new AtomicReference<Thread>();
+        LatchTask latch0 = new LatchTask() {
+            @Override
+            public void run() {
+                loopThread.set(Thread.currentThread());
+                super.run();
+            }
+        };
         executor.execute(latch0);
-        assertTrue(latch0.await(100, TimeUnit.MILLISECONDS));
-        // Pause to ensure it enters waiting state
-        Thread.sleep(100L);
+        assertTrue(latch0.await(5, TimeUnit.SECONDS));
+        // Wait until the event loop is parked in wait()
+        Thread t = loopThread.get();
+        while (t.getState() != Thread.State.WAITING && t.getState() != Thread.State.TIMED_WAITING) {
+            Thread.yield();
+        }
 
         // Submit task via lazyExecute
         LatchTask latch1 = new LatchTask();
