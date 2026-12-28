@@ -16,6 +16,7 @@ package io.netty.handler.codec.http2;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -384,24 +387,54 @@ public class CompressorHttp2ConnectionEncoderTest {
             connection.remote().createStream(STREAM_ID, false);
             when(ctx.channel()).thenReturn(channel);
             when(ctx.executor()).thenReturn(ImmediateEventExecutor.INSTANCE);
-            when(ctx.newPromise()).then(invocation -> CompressorHttp2ConnectionEncoderTest.newPromise());
-            when(mock.connection()).thenReturn(connection);
-            when(mock.writeData(any(), eq(STREAM_ID), any(), anyInt(), anyBoolean(), any())).then(invocation -> {
-                ByteBuf buf = invocation.getArgument(2);
-                buf.readBytes(data, buf.readableBytes());
-                buf.release();
-                ChannelPromise promise = invocation.getArgument(5);
-                return dataFailure == null ? record("DATA", invocation.getArgument(4), promise) :
-                        promise.setFailure(dataFailure);
+            when(ctx.newPromise()).then(new Answer<ChannelPromise>() {
+                @Override
+                public ChannelPromise answer(InvocationOnMock invocation) {
+                    return CompressorHttp2ConnectionEncoderTest.newPromise();
+                }
             });
-            when(mock.writeHeaders(any(), eq(STREAM_ID), any(), anyInt(), anyBoolean(), any()))
-                    .then(invocation -> record("HEADERS", invocation.getArgument(4), invocation.getArgument(5)));
-            when(mock.writeHeaders(any(), eq(STREAM_ID), any(), anyInt(), anyShort(), anyBoolean(), anyInt(),
-                    anyBoolean(), any()))
-                    .then(invocation -> record("HEADERS", invocation.getArgument(7), invocation.getArgument(8)));
-            when(mock.writeRstStream(any(), eq(STREAM_ID), anyLong(), any())).then(invocation -> record(
-                    "RST_STREAM " + Http2Error.valueOf(invocation.<Long>getArgument(2)), false,
-                    invocation.getArgument(3)));
+            when(mock.connection()).thenReturn(connection);
+            when(mock.writeData(any(ChannelHandlerContext.class), eq(STREAM_ID), any(ByteBuf.class), anyInt(),
+                    anyBoolean(), any(ChannelPromise.class))).then(new Answer<ChannelFuture>() {
+                @Override
+                public ChannelFuture answer(InvocationOnMock invocation) throws Throwable {
+                    ByteBuf buf = invocation.getArgument(2);
+                    buf.readBytes(data, buf.readableBytes());
+                    buf.release();
+                    boolean endStream = invocation.getArgument(4);
+                    ChannelPromise promise = invocation.getArgument(5);
+                    return dataFailure == null ? record("DATA", endStream, promise) :
+                            promise.setFailure(dataFailure);
+                }
+            });
+            when(mock.writeHeaders(any(ChannelHandlerContext.class), eq(STREAM_ID), any(Http2Headers.class),
+                    anyInt(), anyBoolean(), any(ChannelPromise.class))).then(new Answer<ChannelFuture>() {
+                @Override
+                public ChannelFuture answer(InvocationOnMock invocation) {
+                    boolean endStream = invocation.getArgument(4);
+                    ChannelPromise promise = invocation.getArgument(5);
+                    return record("HEADERS", endStream, promise);
+                }
+            });
+            when(mock.writeHeaders(any(ChannelHandlerContext.class), eq(STREAM_ID), any(Http2Headers.class),
+                    anyInt(), anyShort(), anyBoolean(), anyInt(), anyBoolean(), any(ChannelPromise.class)))
+                    .then(new Answer<ChannelFuture>() {
+                        @Override
+                        public ChannelFuture answer(InvocationOnMock invocation) {
+                            boolean endStream = invocation.getArgument(7);
+                            ChannelPromise promise = invocation.getArgument(8);
+                            return record("HEADERS", endStream, promise);
+                        }
+                    });
+            when(mock.writeRstStream(any(ChannelHandlerContext.class), eq(STREAM_ID), anyLong(),
+                    any(ChannelPromise.class))).then(new Answer<ChannelFuture>() {
+                @Override
+                public ChannelFuture answer(InvocationOnMock invocation) {
+                    long errorCode = invocation.getArgument(2);
+                    ChannelPromise promise = invocation.getArgument(3);
+                    return record("RST_STREAM " + Http2Error.valueOf(errorCode), false, promise);
+                }
+            });
         }
 
         private ChannelPromise record(String frame, boolean endStream, ChannelPromise promise) {
