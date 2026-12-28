@@ -21,9 +21,9 @@ if [ "$#" -ne 3 ]; then
     exit 1
 fi
 
-TAG=$(grep scm.tag= "$1" | cut -d'=' -f2)
-git remote set-url origin git@github.com:"$2".git
+# The workspace is uploaded without .git/config, so there is no remote yet.
+git remote add origin git@github.com:"$2".git
 git fetch
 git checkout "$3"
+# This also removes the tag.
 ./mvnw -B --file pom.xml release:rollback
-git push origin :"$TAG"
