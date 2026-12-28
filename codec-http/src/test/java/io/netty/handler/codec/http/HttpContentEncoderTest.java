@@ -20,6 +20,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
+import io.netty.channel.ChannelOutboundHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.CodecException;
 import io.netty.handler.codec.DecoderException;
@@ -28,9 +29,12 @@ import io.netty.handler.codec.EncoderException;
 import io.netty.handler.codec.MessageToByteEncoder;
 import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.CompletionHandler;
 import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.netty.handler.codec.http.HttpHeadersTestUtils.of;
@@ -464,7 +468,14 @@ public class HttpContentEncoderTest {
 
     @Test
     public void testPipelineDepthExceededDiscardsInputAndClosesAfterResponse() throws Exception {
-        EmbeddedChannel ch = new EmbeddedChannel(new TestEncoder(2));
+        AtomicBoolean closeSeen = new AtomicBoolean();
+        EmbeddedChannel ch = new EmbeddedChannel(new TestEncoder(2), new ChannelOutboundHandler() {
+            @Override
+            public void close(ChannelHandlerContext ctx, CompletionHandler<Void> handler) {
+                closeSeen.set(true);
+                ctx.close(handler);
+            }
+        });
         assertTrue(ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/1")));
         assertTrue(ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/2")));
         ReferenceCountUtil.release(ch.readInbound());
@@ -494,6 +505,7 @@ public class HttpContentEncoderTest {
 
         assertTrue(ch.writeOutbound(LastHttpContent.EMPTY_LAST_CONTENT));
         assertFalse(ch.isOpen());
+        assertThat(closeSeen.get()).isTrue();
 
         ch.finishAndReleaseAll();
     }
@@ -520,18 +532,50 @@ public class HttpContentEncoderTest {
         }
     }
 
+    private static FullHttpResponse responseWithReadOnlyHeadersAfterOverflow(EmbeddedChannel ch) throws Exception {
+        ch.writeInbound(new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/accepted"));
+        assertThrows(DecoderException.class, () -> ch.writeInbound(
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/rejected")));
+
+        return new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                Unpooled.wrappedBuffer(new byte[1]), new ReadOnlyHttpHeaders(false), new DefaultHttpHeaders());
+    }
+
     @Test
     public void testPipelineDepthExceededAndEncodingFails() throws Exception {
         EmbeddedChannel ch = new EmbeddedChannel(new TestEncoder(1));
         try {
-            ch.writeInbound(new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/accepted"));
-            assertThrows(DecoderException.class, () -> ch.writeInbound(
-                    new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/rejected")));
-
-            FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
-                    Unpooled.wrappedBuffer(new byte[1]), new ReadOnlyHttpHeaders(false), new DefaultHttpHeaders());
+            FullHttpResponse response = responseWithReadOnlyHeadersAfterOverflow(ch);
             Future<Void> future = ch.writeAndFlush(response);
             assertThat(future.cause()).isInstanceOf(EncoderException.class)
+                    .hasCauseInstanceOf(UnsupportedOperationException.class);
+            assertThat(response.refCnt()).isZero();
+            assertThat(ch.isOpen()).isFalse();
+        } finally {
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testPipelineDepthExceededAndEncodingFailsWithCallback() throws Exception {
+        EmbeddedChannel ch = new EmbeddedChannel(new TestEncoder(1));
+        try {
+            FullHttpResponse response = responseWithReadOnlyHeadersAfterOverflow(ch);
+            // A plain callback, unlike a same-executor promise, needs a new promise for the close listener.
+            List<Throwable> completions = new ArrayList<>();
+            ch.writeAndFlush(response, new CompletionHandler<Void>() {
+                @Override
+                public void success(Void result) {
+                    completions.add(null);
+                }
+
+                @Override
+                public void failure(Throwable cause) {
+                    completions.add(cause);
+                }
+            });
+            assertThat(completions).hasSize(1);
+            assertThat(completions.get(0)).isInstanceOf(EncoderException.class)
                     .hasCauseInstanceOf(UnsupportedOperationException.class);
             assertThat(response.refCnt()).isZero();
             assertThat(ch.isOpen()).isFalse();

@@ -108,7 +108,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
         if (pipelineDepthExceeded && msg instanceof LastHttpContent
                 && state != State.PASS_THROUGH_INTERIM && !isInterimResponse(msg)) {
             Promise<Void> closePromise = handler.toPromise(ctx.executor());
-            closePromise.addListener(f -> ctx.close());
+            closePromise.addListener(f -> ctx.channel().close());
             try {
                 super.write(ctx, msg, closePromise);
             } catch (Throwable cause) {
