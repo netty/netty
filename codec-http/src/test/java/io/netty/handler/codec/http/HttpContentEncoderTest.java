@@ -27,6 +27,8 @@ import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.EncoderException;
 import io.netty.handler.codec.MessageToByteEncoder;
 import io.netty.util.CharsetUtil;
+import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -458,6 +460,84 @@ public class HttpContentEncoderTest {
                 .hasMessage("maxPipelineDepth exceeded: 2");
 
         ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void testPipelineDepthExceededDiscardsInputAndClosesAfterResponse() throws Exception {
+        EmbeddedChannel ch = new EmbeddedChannel(new TestEncoder(2));
+        assertTrue(ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/1")));
+        assertTrue(ch.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/2")));
+        ReferenceCountUtil.release(ch.readInbound());
+        ReferenceCountUtil.release(ch.readInbound());
+
+        assertThrows(DecoderException.class, () -> ch.writeInbound(
+                new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/rejected")));
+
+        // The body of the rejected request must not reach the application without its head.
+        HttpContent content = new DefaultHttpContent(Unpooled.copiedBuffer("body", CharsetUtil.US_ASCII));
+        LastHttpContent last = new DefaultLastHttpContent(Unpooled.copiedBuffer("end", CharsetUtil.US_ASCII));
+        assertFalse(ch.writeInbound(content, last));
+        assertEquals(0, content.refCnt());
+        assertEquals(0, last.refCnt());
+
+        // An interim response does not answer a request, so it must not close the connection.
+        assertTrue(ch.writeOutbound(new DefaultFullHttpResponse(
+                HttpVersion.HTTP_1_1, HttpResponseStatus.EARLY_HINTS)));
+        assertTrue(ch.isOpen());
+
+        // The response head frees a slot, but later requests must still not be accepted.
+        assertTrue(ch.writeOutbound(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)));
+        FullHttpRequest later = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/later");
+        assertFalse(ch.writeInbound(later));
+        assertEquals(0, later.refCnt());
+        assertTrue(ch.isOpen());
+
+        assertTrue(ch.writeOutbound(LastHttpContent.EMPTY_LAST_CONTENT));
+        assertFalse(ch.isOpen());
+
+        ch.finishAndReleaseAll();
+    }
+
+    @Test
+    public void testPipelineDepthExceededDuringSplitInterimResponse() throws Exception {
+        EmbeddedChannel ch = new EmbeddedChannel(new HttpResponseEncoder(), new TestEncoder(1));
+        try {
+            ch.writeInbound(new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/accepted"));
+            ch.writeOutbound(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.EARLY_HINTS));
+            assertThrows(DecoderException.class, () -> ch.writeInbound(
+                    new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/rejected")));
+            ch.writeOutbound(LastHttpContent.EMPTY_LAST_CONTENT);
+            assertThat(ch.isOpen()).isTrue();
+
+            ch.writeOutbound(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.CONTINUE));
+            ch.writeOutbound(LastHttpContent.EMPTY_LAST_CONTENT);
+            assertThat(ch.isOpen()).isTrue();
+
+            ch.writeOutbound(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK));
+            assertThat(ch.isOpen()).isFalse();
+        } finally {
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void testPipelineDepthExceededAndEncodingFails() throws Exception {
+        EmbeddedChannel ch = new EmbeddedChannel(new TestEncoder(1));
+        try {
+            ch.writeInbound(new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/accepted"));
+            assertThrows(DecoderException.class, () -> ch.writeInbound(
+                    new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/rejected")));
+
+            FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                    Unpooled.wrappedBuffer(new byte[1]), new ReadOnlyHttpHeaders(false), new DefaultHttpHeaders());
+            Future<Void> future = ch.writeAndFlush(response);
+            assertThat(future.cause()).isInstanceOf(EncoderException.class)
+                    .hasCauseInstanceOf(UnsupportedOperationException.class);
+            assertThat(response.refCnt()).isZero();
+            assertThat(ch.isOpen()).isFalse();
+        } finally {
+            ch.finishAndReleaseAll();
+        }
     }
 
     @Test

@@ -23,6 +23,8 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.MessageToMessageCodec;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.concurrent.CompletionHandler;
+import io.netty.util.concurrent.Promise;
 import io.netty.util.internal.ObjectUtil;
 import io.netty.util.internal.StringUtil;
 
@@ -59,6 +61,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
 
     private enum State {
         PASS_THROUGH,
+        PASS_THROUGH_INTERIM,
         AWAIT_HEADERS,
         AWAIT_CONTENT
     }
@@ -70,6 +73,12 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     private final Queue<CharSequence> acceptEncodingQueue = new ArrayDeque<CharSequence>();
     private EmbeddedChannel encoder;
     private State state = State.AWAIT_HEADERS;
+
+    /**
+     * When set, a request was rejected because of the pipelining limit. As it will never be answered, everything that
+     * follows it is discarded, and the connection is closed after the next final response or protocol switch.
+     */
+    private boolean pipelineDepthExceeded;
 
     public HttpContentEncoder() {
         this(DEFAULT_MAX_PIPELINE_DEPTH);
@@ -86,8 +95,47 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     }
 
     @Override
+    public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(msg);
+            return;
+        }
+        super.channelRead(ctx, msg);
+    }
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, CompletionHandler<Void> handler) {
+        if (pipelineDepthExceeded && msg instanceof LastHttpContent
+                && state != State.PASS_THROUGH_INTERIM && !isInterimResponse(msg)) {
+            Promise<Void> closePromise = handler.toPromise(ctx.executor());
+            closePromise.addListener(f -> ctx.close());
+            try {
+                super.write(ctx, msg, closePromise);
+            } catch (Throwable cause) {
+                // A synchronous failure is thrown instead of being reported to the handler.
+                // Complete the promise here so its exception and close listeners run exactly once.
+                if (!closePromise.tryFailure(cause)) {
+                    throw cause;
+                }
+            }
+        } else {
+            super.write(ctx, msg, handler);
+        }
+    }
+
+    private static boolean isInterimResponse(Object msg) {
+        if (!(msg instanceof HttpResponse)) {
+            return false;
+        }
+        HttpResponseStatus status = ((HttpResponse) msg).status();
+        return status.codeClass() == HttpStatusClass.INFORMATIONAL
+                && status.code() != HttpResponseStatus.SWITCHING_PROTOCOLS.code();
+    }
+
+    @Override
     protected void decode(ChannelHandlerContext ctx, HttpRequest msg, List<Object> out) throws Exception {
         if (maxPipelineDepth <= acceptEncodingQueue.size()) {
+            pipelineDepthExceeded = true;
             throw new HttpPipelineDepthExceededException(maxPipelineDepth);
         }
         CharSequence acceptEncoding;
@@ -157,8 +205,8 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                 if (isPassthru(res.protocolVersion(), code, acceptEncoding)) {
                     out.add(ReferenceCountUtil.retain(res));
                     if (!isFull) {
-                        // Pass through all following contents.
-                        state = State.PASS_THROUGH;
+                        // The separate LastHttpContent has no status. Overflow can occur before it arrives.
+                        state = isInterimResponse(res) ? State.PASS_THROUGH_INTERIM : State.PASS_THROUGH;
                     }
                     break;
                 }
@@ -237,6 +285,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                 }
                 break;
             }
+            case PASS_THROUGH_INTERIM:
             case PASS_THROUGH: {
                 ensureContent(msg);
                 out.add(ReferenceCountUtil.retain(msg));
