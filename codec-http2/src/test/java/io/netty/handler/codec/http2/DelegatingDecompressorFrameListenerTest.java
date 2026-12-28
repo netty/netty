@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -45,6 +46,7 @@ public class DelegatingDecompressorFrameListenerTest {
     private EmbeddedChannel channel;
     private ChannelHandlerContext ctx;
     private DefaultHttp2Connection connection;
+    private Http2FrameListener delegate;
     private DelegatingDecompressorFrameListener listener;
     private final StringBuilder received = new StringBuilder();
     private int endOfStreamCount;
@@ -79,7 +81,7 @@ public class DelegatingDecompressorFrameListenerTest {
         connection.local().flowController(new DefaultHttp2LocalFlowController(connection));
         // The flow controller requires the context to be set before bytes can be returned to it.
         connection.local().flowController().channelHandlerContext(ctx);
-        Http2FrameListener delegate = new Http2FrameAdapter() {
+        delegate = new Http2FrameAdapter() {
             @Override
             public int onDataRead(ChannelHandlerContext ctx, int streamId, ByteBuf data, int padding,
                                   boolean endOfStream) {
@@ -247,6 +249,45 @@ public class DelegatingDecompressorFrameListenerTest {
         assertThat(endOfStreamCount).isZero();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void dataAfterChecksumErrorIsNotReportedAsEndOfStream(boolean empty) throws Exception {
+        final byte[] corrupt = gzip("hello, world");
+        // first byte of the CRC32
+        corrupt[corrupt.length - 8] ^= 1;
+        final byte[] last = empty ? new byte[0] : gzip("more");
+
+        assertThatThrownBy(() -> listener.onDataRead(ctx, STREAM_ID, Unpooled.wrappedBuffer(corrupt), 0, false))
+                .isInstanceOf(Http2Exception.StreamException.class);
+        assertThatThrownBy(() -> listener.onDataRead(ctx, STREAM_ID, Unpooled.wrappedBuffer(last), 0, true))
+                .isInstanceOf(Http2Exception.StreamException.class);
+
+        assertThat(received.toString()).doesNotContain("more");
+        assertThat(endOfStreamCount).isZero();
+    }
+
+    @Test
+    public void contentEncodingOfInformationalResponseIsNotUsedForFinalResponse() throws Exception {
+        openClientStream();
+        readResponse("103", "gzip");
+        readResponse("200", null);
+        listener.onDataRead(ctx, STREAM_ID, Unpooled.copiedBuffer("hello, world", CharsetUtil.US_ASCII), 0, true);
+
+        assertThat(received.toString()).isEqualTo("hello, world");
+        assertThat(endOfStreamCount).isEqualTo(1);
+    }
+
+    @Test
+    public void finalResponseIsDecompressedAfterInformationalResponse() throws Exception {
+        openClientStream();
+        readResponse("103", "deflate");
+        readResponse("200", "gzip");
+        listener.onDataRead(ctx, STREAM_ID, Unpooled.wrappedBuffer(gzip("hello, world")), 0, true);
+
+        assertThat(received.toString()).isEqualTo("hello, world");
+        assertThat(endOfStreamCount).isEqualTo(1);
+    }
+
     @Test
     public void inputLeftAfterDecodingErrorIsNotDecodedWhenTrailersAreRead() throws Exception {
         byte[] gz = gzip("hello, world");
@@ -286,11 +327,33 @@ public class DelegatingDecompressorFrameListenerTest {
 
     @Test
     public void dataDeliveredWhileFinishingIsFollowedByTrailers() throws Exception {
+        final AtomicBoolean trailersBeforeData = new AtomicBoolean();
         openStream(OTHER_STREAM_ID, DATA_ON_CLOSE);
+        onData = () -> trailersBeforeData.set(receivedTrailers != null);
         readTrailers(OTHER_STREAM_ID, false);
 
+        assertThat(trailersBeforeData).isFalse();
         assertThat(received.toString()).isEqualTo("late");
         assertThat(endOfStreamCount).isEqualTo(1);
+    }
+
+    /**
+     * Replace the server connection with one of a client that waits for the response of a request.
+     */
+    private void openClientStream() throws Http2Exception {
+        connection = new DefaultHttp2Connection(false);
+        connection.local().flowController(new DefaultHttp2LocalFlowController(connection));
+        connection.local().flowController().channelHandlerContext(ctx);
+        listener = new DelegatingDecompressorFrameListener(connection, delegate, false, 0);
+        connection.local().createStream(STREAM_ID, false);
+    }
+
+    private void readResponse(String status, String contentEncoding) throws Http2Exception {
+        Http2Headers headers = new DefaultHttp2Headers().status(status);
+        if (contentEncoding != null) {
+            headers.set("content-encoding", contentEncoding);
+        }
+        listener.onHeadersRead(ctx, STREAM_ID, headers, 0, false);
     }
 
     private void openStream(int streamId, String contentEncoding) throws Http2Exception {

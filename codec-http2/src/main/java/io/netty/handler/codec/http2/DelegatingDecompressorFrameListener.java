@@ -29,6 +29,7 @@ import io.netty.handler.codec.compression.ZstdDecoder;
 import io.netty.handler.codec.compression.ZlibCodecFactory;
 import io.netty.handler.codec.compression.ZlibWrapper;
 import io.netty.handler.codec.compression.SnappyFrameDecoder;
+import io.netty.handler.codec.http.HttpStatusClass;
 
 import java.nio.channels.ClosedChannelException;
 
@@ -255,6 +256,10 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
         if (stream == null) {
             return;
         }
+        if (!connection.isServer() && HttpStatusClass.valueOf(headers.status()) == HttpStatusClass.INFORMATIONAL) {
+            // The data belongs to the final response, which has its own content-encoding.
+            return;
+        }
 
         Http2Decompressor decompressor = decompressor(stream);
         if (decompressor == null && !endOfStream) {
@@ -408,7 +413,7 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
         // after finish() returned successfully: if the compressed input was truncated, finish() throws after the
         // channel became inactive, and the stream must not be reported as complete.
         private boolean endOfStreamPending;
-        // Set once decompression failed. Trailers must not make the data look complete after that.
+        // Set once decompression failed. Nothing may make the data look complete after that.
         private boolean failed;
 
         Http2Decompressor(EmbeddedChannel decompressor,  Http2Connection connection, Http2FrameListener listener) {
@@ -471,6 +476,12 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
                 this.dataDecompressed = false;
                 this.targetCtx = ctx;
 
+                if (failed) {
+                    // The data is discarded, so allow the caller to return all of it to the flow controller.
+                    incrementDecompressedBytes(compressedBytes);
+                    throw streamError(stream.id(), INTERNAL_ERROR,
+                            "Data read on streamId %d after a decompressor error", stream.id());
+                }
                 if (!decompressor.isOpen()) {
                     // Fail fast without retaining the data. EmbeddedChannel would also release a message written
                     // after it was closed, so the retain() below would still be balanced; this just avoids the
