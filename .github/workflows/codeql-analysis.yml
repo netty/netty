@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      languages: ${{ steps.detect.outputs.languages }}
+      analyze-cpp: ${{ steps.detect.outputs.analyze-cpp }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -62,18 +62,18 @@ jobs:
       - name: Detect languages
         id: detect
         run: |
-          languages='["java", "cpp"]'
+          analyze_cpp=true
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             if changed=$(git diff --name-only HEAD^1 HEAD); then
               if ! echo "$changed" | grep -qE '(^|/)src/main/c/|^\.github/workflows/codeql-analysis\.yml$'; then
-                languages='["java"]'
+                analyze_cpp=false
               fi
             else
               echo "::warning::Could not detect the changed files, analyzing all languages"
             fi
           fi
-          echo "languages=$languages" >> "$GITHUB_OUTPUT"
-          echo "Languages: $languages" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "analyze-cpp=$analyze_cpp" >> "$GITHUB_OUTPUT"
+          echo "Analyze C/C++: $analyze_cpp" | tee -a "$GITHUB_STEP_SUMMARY"
 
   analyze:
     name: Analyze
@@ -85,7 +85,12 @@ jobs:
       fail-fast: false
       matrix:
         # Supported options are ['csharp', 'cpp', 'go', 'java', 'javascript', 'python']
-        language: ${{ fromJSON(needs.languages.outputs.languages) }}
+        language: ['java', 'cpp']
+
+    # When the C/C++ analysis is skipped, an empty result is uploaded instead. Code scanning compares the pull request
+    # against every configuration of the base branch, and if one is missing it cannot tell which alerts are new.
+    env:
+      SKIP_ANALYSIS: ${{ matrix.language == 'cpp' && needs.languages.outputs.analyze-cpp != 'true' }}
 
     steps:
       - name: Checkout repository
@@ -93,6 +98,7 @@ jobs:
 
       # Pinned to v6.1.0
       - name: Restore local Maven repository
+        if: ${{ env.SKIP_ANALYSIS != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         continue-on-error: true
         with:
@@ -102,6 +108,7 @@ jobs:
             cache-maven-linux-
 
       - name: Setup Java
+        if: ${{ env.SKIP_ANALYSIS != 'true' }}
         uses: actions/setup-java@v5
         with:
           distribution: 'zulu'
@@ -109,6 +116,7 @@ jobs:
 
       # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
       - name: Use Google Maven Central mirror
+        if: ${{ env.SKIP_ANALYSIS != 'true' }}
         shell: bash
         run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
 
@@ -116,6 +124,7 @@ jobs:
       # C/C++ needs the native code to be compiled.
       # Pinned to v4.38.0
       - name: Initialize CodeQL
+        if: ${{ env.SKIP_ANALYSIS != 'true' }}
         uses: github/codeql-action/init@b96794f015dfd88f77b49b1c93e0fa7110f94c63
         with:
           tools: linked
@@ -123,9 +132,22 @@ jobs:
           languages: ${{ matrix.language }}
 
       - name: Compile project
-        if: ${{ matrix.language == 'cpp' }}
+        if: ${{ matrix.language == 'cpp' && env.SKIP_ANALYSIS != 'true' }}
         run: ./mvnw -B -ntp clean package -DskipTests=true
 
       # Pinned to v4.38.0
       - name: Perform CodeQL Analysis
+        if: ${{ env.SKIP_ANALYSIS != 'true' }}
         uses: github/codeql-action/analyze@b96794f015dfd88f77b49b1c93e0fa7110f94c63
+
+      - name: Create empty analysis result
+        if: ${{ env.SKIP_ANALYSIS == 'true' }}
+        run: |
+          echo '{"version":"2.1.0","$schema":"https://json.schemastore.org/sarif-2.1.0.json","runs":[{"tool":{"driver":{"name":"CodeQL"}},"results":[]}]}' > "$RUNNER_TEMP/empty.sarif"
+
+      # Pinned to v4.38.0
+      - name: Upload empty analysis result
+        if: ${{ env.SKIP_ANALYSIS == 'true' }}
+        uses: github/codeql-action/upload-sarif@b96794f015dfd88f77b49b1c93e0fa7110f94c63
+        with:
+          sarif_file: ${{ runner.temp }}/empty.sarif
