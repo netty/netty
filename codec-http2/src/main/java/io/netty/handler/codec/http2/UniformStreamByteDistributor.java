@@ -105,7 +105,7 @@ public final class UniformStreamByteDistributor implements StreamByteDistributor
                 }
                 if (maxBytes == 0 && state.streamableBytes > 0) {
                     if (blocked == null) {
-                        blocked = new ArrayDeque<State>(4);
+                        blocked = new ArrayDeque<State>();
                     }
                     // Defer blocked streams without preventing write callbacks from adding more empty frames.
                     state.enqueued = true;
