@@ -962,7 +962,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
 
                         if (res == Native.ERRNO_ECANCELED_NEGATIVE) {
                             // The readComplete(...) was triggered because the previous read was cancelled.
-                            // In this case we we need to check if the user did signal the desire to read again
+                            // In this case we need to check if the user did signal the desire to read again
                             // in the meantime. If this is the case we need to schedule the read to ensure
                             // we do not stall.
                             if (pending) {
@@ -980,7 +980,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                     }
                 } else if (res == Native.ERRNO_ECANCELED_NEGATIVE) {
                     // The readComplete(...) was triggered because the previous read was cancelled.
-                    // In this case we we need to check if the user did signal the desire to read again
+                    // In this case we need to check if the user did signal the desire to read again
                     // in the meantime. If this is the case we need to schedule the read to ensure
                     // we do not stall.
                     if (pending) {
