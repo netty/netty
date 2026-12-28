@@ -50,6 +50,7 @@ public final class IoUring {
     private static final boolean IORING_REGISTER_BUFFER_RING_SUPPORTED;
     private static final boolean IORING_REGISTER_BUFFER_RING_INC_SUPPORTED;
     private static final boolean IORING_ENTER_NO_IOWAIT_SUPPORTED;
+    private static final boolean IORING_FEAT_MIN_TIMEOUT_SUPPORTED;
     private static final boolean IORING_ACCEPT_MULTISHOT_ENABLED;
     private static final boolean IORING_RECV_MULTISHOT_ENABLED;
     private static final boolean IORING_RECVSEND_BUNDLE_ENABLED;
@@ -86,6 +87,7 @@ public final class IoUring {
         boolean registerBufferRingSupported = false;
         boolean registerBufferRingIncSupported = false;
         boolean enterNoIoWaitSupported = false;
+        boolean minTimeoutSupported = false;
         int numElementsIoVec = 10;
         int pendingOpsInitialCapacity;
 
@@ -121,6 +123,7 @@ public final class IoUring {
                         spliceSupported = Native.isSpliceSupported(ioUringProbe);
                         recvsendBundleSupported = (ringBuffer.features() & Native.IORING_FEAT_RECVSEND_BUNDLE) != 0;
                         enterNoIoWaitSupported = (ringBuffer.features() & Native.IORING_FEAT_NO_IOWAIT) != 0;
+                        minTimeoutSupported = (ringBuffer.features() & Native.IORING_FEAT_MIN_TIMEOUT) != 0;
                         sendZcSupported = Native.isSendZcSupported(ioUringProbe);
                         sendmsgZcSupported =  Native.isSendmsgZcSupported(ioUringProbe);
                         // IORING_FEAT_RECVSEND_BUNDLE was added in the same release.
@@ -180,6 +183,7 @@ public final class IoUring {
         IORING_REGISTER_BUFFER_RING_SUPPORTED = registerBufferRingSupported;
         IORING_REGISTER_BUFFER_RING_INC_SUPPORTED = registerBufferRingIncSupported;
         IORING_ENTER_NO_IOWAIT_SUPPORTED = enterNoIoWaitSupported;
+        IORING_FEAT_MIN_TIMEOUT_SUPPORTED = minTimeoutSupported;
 
         IORING_ACCEPT_MULTISHOT_ENABLED = IORING_ACCEPT_MULTISHOT_SUPPORTED && SystemPropertyUtil.getBoolean(
                 "io.netty.iouring.acceptMultiShotEnabled", true);
@@ -355,6 +359,18 @@ public final class IoUring {
         return IORING_REGISTER_BUFFER_RING_INC_SUPPORTED;
     }
 
+    /**
+     * Returns if it is supported to wait for a batch of completions for a minimum time before the event loop wakes
+     * up, see {@link IoUringIoHandlerConfig#setMinWaitTimeout(long, java.util.concurrent.TimeUnit, int)}.
+     * This needs Linux 6.12 or later. It also needs {@link IoUringIoHandlerConfig#setSingleIssuer(boolean)
+     * setSingleIssuer(true)}, which is the default.
+     *
+     * @return {@code true} if supported, {@code false} otherwise.
+     */
+    public static boolean isMinWaitTimeoutSupported() {
+        return IORING_FEAT_MIN_TIMEOUT_SUPPORTED;
+    }
+
     static boolean isIoringEnterNoIoWaitSupported() {
         return IORING_ENTER_NO_IOWAIT_SUPPORTED;
     }
@@ -451,7 +467,8 @@ public final class IoUring {
                 + ", REGISTER_BUFFER_RING_INC_SUPPORTED=" + IORING_REGISTER_BUFFER_RING_INC_SUPPORTED
                 + ", SEND_ZC_SUPPORTED=" + IORING_SEND_ZC_SUPPORTED
                 + ", SENDMSG_ZC_SUPPORTED=" + IORING_SENDMSG_ZC_SUPPORTED
-                + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED;
+                + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED
+                + ", MIN_TIMEOUT_SUPPORTED=" + IORING_FEAT_MIN_TIMEOUT_SUPPORTED;
     }
 
     /**
