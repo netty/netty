@@ -16,6 +16,7 @@
 package io.netty.channel.unix;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelOutboundBuffer.MessageProcessor;
 import io.netty.util.internal.CleanableDirectBuffer;
@@ -160,17 +161,47 @@ public final class IovArray implements MessageProcessor {
                 return add(memoryAddress, Buffer.memoryAddress(nioBuffer) + nioBuffer.position(), len);
             }
         } else {
-            ByteBuffer[] buffers = buf.nioBuffers(offset, len);
-            for (ByteBuffer nioBuffer : buffers) {
-                final int remaining = nioBuffer.remaining();
-                if (remaining != 0 &&
-                        (!add(memoryAddress, Buffer.memoryAddress(nioBuffer) + nioBuffer.position(), remaining)
-                                || count == IOV_MAX)) {
-                    return false;
-                }
+            if (PlatformDependent.hasUnsafe() && buf.getClass() == CompositeByteBuf.class &&
+                    offset == 0 && len == buf.capacity()) {
+                return addComposite((CompositeByteBuf) buf, len);
             }
-            return true;
+            return addBuffers(buf, offset, len);
         }
+    }
+
+    private boolean addComposite(CompositeByteBuf buf, int length) {
+        int offset = 0;
+        for (int i = 0, n = buf.numComponents(); i < n; i++) {
+            // The composite owns the range. Do not use or change the cached slice's reader/writer indices.
+            int end = i + 1 == n ? length : buf.toByteIndex(i + 1);
+            int bytes = end - offset;
+            if (bytes == 0) {
+                continue;
+            }
+            ByteBuf component = buf.internalComponent(i);
+            if (!component.hasMemoryAddress() || component.nioBufferCount() != 1 || component.capacity() < bytes) {
+                // A nested composite may contribute multiple buffers. Only expand the remaining range.
+                return addBuffers(buf, offset, length - offset);
+            }
+            if (!add(memoryAddress, component.memoryAddress(), bytes) || count == IOV_MAX) {
+                return false;
+            }
+            offset = end;
+        }
+        return true;
+    }
+
+    private boolean addBuffers(ByteBuf buf, int offset, int len) {
+        ByteBuffer[] buffers = buf.nioBuffers(offset, len);
+        for (ByteBuffer nioBuffer : buffers) {
+            final int remaining = nioBuffer.remaining();
+            if (remaining != 0 &&
+                    (!add(memoryAddress, Buffer.memoryAddress(nioBuffer) + nioBuffer.position(), remaining)
+                            || count == IOV_MAX)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
