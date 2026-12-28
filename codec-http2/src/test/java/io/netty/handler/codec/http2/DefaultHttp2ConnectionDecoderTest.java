@@ -53,7 +53,6 @@ import static io.netty.handler.codec.http2.Http2Stream.State.RESERVED_REMOTE;
 import static io.netty.util.CharsetUtil.UTF_8;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -498,22 +497,38 @@ public class DefaultHttp2ConnectionDecoderTest {
         final int padding = 10;
         // The application still holds 100 bytes of earlier frames.
         final AtomicInteger unconsumed = new AtomicInteger(100 + data.readableBytes() + padding);
-        when(localFlow.unconsumedBytes(eq(stream))).thenAnswer(in -> unconsumed.get());
-        when(localFlow.consumeBytes(eq(stream), anyInt())).thenAnswer(in -> {
-            int numBytes = in.getArgument(1);
-            assertThat(numBytes).isNotNegative();
-            unconsumed.addAndGet(-numBytes);
-            return false;
+        when(localFlow.unconsumedBytes(eq(stream))).thenAnswer(new Answer<Integer>() {
+            @Override
+            public Integer answer(InvocationOnMock in) {
+                return unconsumed.get();
+            }
+        });
+        when(localFlow.consumeBytes(eq(stream), anyInt())).thenAnswer(new Answer<Boolean>() {
+            @Override
+            public Boolean answer(InvocationOnMock in) {
+                int numBytes = in.getArgument(1);
+                assertThat(numBytes).isNotNegative();
+                unconsumed.addAndGet(-numBytes);
+                return false;
+            }
         });
         final Http2Exception error = Http2Exception.streamError(STREAM_ID, Http2Error.INTERNAL_ERROR, "corrupt");
         when(listener.onDataRead(eq(ctx), eq(STREAM_ID), any(ByteBuf.class), eq(padding), eq(false)))
-                .thenAnswer(in -> {
-                    // Return everything, including the bytes of the earlier frames, and then fail.
-                    localFlow.consumeBytes(stream, unconsumed.get());
-                    throw error;
+                .thenAnswer(new Answer<Integer>() {
+                    @Override
+                    public Integer answer(InvocationOnMock in) throws Throwable {
+                        // Return everything, including the bytes of the earlier frames, and then fail.
+                        localFlow.consumeBytes(stream, unconsumed.get());
+                        throw error;
+                    }
                 });
         try {
-            assertThatThrownBy(() -> decode().onDataRead(ctx, STREAM_ID, data, padding, false)).isSameAs(error);
+            try {
+                decode().onDataRead(ctx, STREAM_ID, data, padding, false);
+                fail("Expected an exception");
+            } catch (Http2Exception e) {
+                assertThat(e).isSameAs(error);
+            }
             assertThat(unconsumed).hasValue(0);
         } finally {
             data.release();
