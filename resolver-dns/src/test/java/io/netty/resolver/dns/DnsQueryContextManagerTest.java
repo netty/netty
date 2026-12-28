@@ -18,6 +18,7 @@ package io.netty.resolver.dns;
 import io.netty.channel.AddressedEnvelope;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.dns.DefaultDnsQuestion;
+import io.netty.handler.codec.dns.DnsMessage;
 import io.netty.handler.codec.dns.DnsRecord;
 import io.netty.handler.codec.dns.DnsRecordType;
 import io.netty.handler.codec.dns.DnsResponse;
@@ -32,6 +33,7 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -177,6 +179,26 @@ public class DnsQueryContextManagerTest {
 
         assertThat(manager.get(ipv4Loopback, ipv6Id)).isSameAs(ipv6Ctx);
         assertThat(manager.get(ipv6Loopback, ipv4Id)).isSameAs(ipv4Ctx);
+    }
+
+    @Test
+    public void timedOutQueryIdIsReleasedAfterDelay() throws Exception {
+        channel.freezeTime();
+        InetSocketAddress server = address("127.0.0.1");
+        DnsQueryContext ctx = newContext(server);
+        ctx.writeQuery(true);
+        int id = ((DnsMessage) channel.outboundMessages().element()).id();
+
+        long queryTimeoutNanos = channel.runScheduledPendingTasks();
+        channel.advanceTimeBy(queryTimeoutNanos, TimeUnit.NANOSECONDS);
+        long reuseDelayNanos = channel.runScheduledPendingTasks();
+        assertThat(ctx.isDone()).isTrue();
+        assertThat(manager.get(server, id)).isSameAs(ctx);
+        assertThat(reuseDelayNanos).isPositive();
+
+        channel.advanceTimeBy(reuseDelayNanos, TimeUnit.NANOSECONDS);
+        channel.runScheduledPendingTasks();
+        assertThat(manager.get(server, id)).isNull();
     }
 
     private DnsQueryContext newContext(InetSocketAddress nameServerAddr) {
