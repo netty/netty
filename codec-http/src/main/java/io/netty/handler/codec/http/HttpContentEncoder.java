@@ -61,6 +61,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
 
     private enum State {
         PASS_THROUGH,
+        PASS_THROUGH_INTERIM,
         AWAIT_HEADERS,
         AWAIT_CONTENT
     }
@@ -75,7 +76,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
 
     /**
      * When set, a request was rejected because of the pipelining limit. As it will never be answered, everything that
-     * follows it is discarded, and the connection is closed after the next response is written.
+     * follows it is discarded, and the connection is closed after the next final response or protocol switch.
      */
     private boolean pipelineDepthExceeded;
 
@@ -104,7 +105,8 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-        if (pipelineDepthExceeded && msg instanceof LastHttpContent && !isInterimResponse(msg)) {
+        if (pipelineDepthExceeded && msg instanceof LastHttpContent
+                && state != State.PASS_THROUGH_INTERIM && !isInterimResponse(msg)) {
             promise = promise.unvoid().addListener(ChannelFutureListener.CLOSE);
         }
         super.write(ctx, msg, promise);
@@ -192,8 +194,8 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                 if (isPassthru(res.protocolVersion(), code, acceptEncoding)) {
                     out.add(ReferenceCountUtil.retain(res));
                     if (!isFull) {
-                        // Pass through all following contents.
-                        state = State.PASS_THROUGH;
+                        // The separate LastHttpContent has no status. Overflow can occur before it arrives.
+                        state = isInterimResponse(res) ? State.PASS_THROUGH_INTERIM : State.PASS_THROUGH;
                     }
                     break;
                 }
@@ -272,6 +274,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                 }
                 break;
             }
+            case PASS_THROUGH_INTERIM:
             case PASS_THROUGH: {
                 ensureContent(msg);
                 out.add(ReferenceCountUtil.retain(msg));

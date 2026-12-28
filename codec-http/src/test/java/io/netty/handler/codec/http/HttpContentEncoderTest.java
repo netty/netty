@@ -504,6 +504,28 @@ public class HttpContentEncoderTest {
     }
 
     @Test
+    public void testPipelineDepthExceededDuringSplitInterimResponse() {
+        EmbeddedChannel ch = new EmbeddedChannel(new HttpResponseEncoder(), new TestEncoder(1));
+        try {
+            ch.writeInbound(new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/accepted"));
+            ch.writeOutbound(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.EARLY_HINTS));
+            assertThrows(DecoderException.class, () -> ch.writeInbound(
+                    new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/rejected")));
+            ch.writeOutbound(LastHttpContent.EMPTY_LAST_CONTENT);
+            assertThat(ch.isOpen()).isTrue();
+
+            ch.writeOutbound(new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.CONTINUE));
+            ch.writeOutbound(LastHttpContent.EMPTY_LAST_CONTENT);
+            assertThat(ch.isOpen()).isTrue();
+
+            ch.writeOutbound(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK));
+            assertThat(ch.isOpen()).isFalse();
+        } finally {
+            ch.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void testHeaderMutationFailureReleasesContentEncoder() {
         TestEncoder encoder = new TestEncoder();
         EmbeddedChannel channel = new EmbeddedChannel(encoder);
