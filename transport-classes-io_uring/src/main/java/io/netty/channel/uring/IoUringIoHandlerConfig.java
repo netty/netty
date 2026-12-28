@@ -99,12 +99,20 @@ import java.util.Set;
  *       </td>
  *     </tr>
  *     <tr>
- *       <td>{@link #setChannelDrainTimeoutMillis}</td>
- *       <td>Limits the wait for Netty channel I/O during shutdown.</td>
+ *       <td>{@link IoUringIoHandlerConfig#setChannelDrainTimeoutMillis}</td>
+ *       <td>Sets the maximum time to wait for Netty channel I/O during shutdown.
+ *        <br>
+ *        All Netty channels share this timeout. The wait ends as soon as their outstanding I/O completes.
+ *        The default value is 1000 ms.
+ *       </td>
  *     </tr>
  *     <tr>
- *       <td>{@link #setCustomHandleDrainTimeoutMillis}</td>
- *       <td>Limits the subsequent wait for custom handle I/O during shutdown.</td>
+ *       <td>{@link IoUringIoHandlerConfig#setCustomHandleDrainTimeoutMillis}</td>
+ *       <td>Sets the maximum time to wait for custom handle I/O during shutdown.
+ *        <br>
+ *        This wait starts after the channel drain phase and ends as soon as all custom handle I/O completes.
+ *        The default value is 1000 ms.
+ *       </td>
  *     </tr>
  *   </tbody>
  * </table>
@@ -112,12 +120,14 @@ import java.util.Set;
 
 public final class IoUringIoHandlerConfig {
 
+    private static final int DEFAULT_DRAIN_TIMEOUT_MILLIS = 1000;
+
     private int ringSize = IoUring.DEFAULT_RING_SIZE;
     private int cqSize = IoUring.DEFAULT_CQ_SIZE;
     private int maxBoundedWorker;
     private int maxUnboundedWorker;
-    private int channelDrainTimeoutMillis = 200;
-    private int customHandleDrainTimeoutMillis = 200;
+    private int channelDrainTimeoutMillis = DEFAULT_DRAIN_TIMEOUT_MILLIS;
+    private int customHandleDrainTimeoutMillis = DEFAULT_DRAIN_TIMEOUT_MILLIS;
     private Set<IoUringBufferRingConfig> bufferRingConfigs;
     private boolean singleIssuer = true;
 
@@ -166,41 +176,53 @@ public final class IoUringIoHandlerConfig {
     }
 
     /**
-     * Returns the shutdown timeout for Netty channel I/O in milliseconds (default 200).
+     * Returns the shutdown timeout for Netty channel I/O in milliseconds (default 1000),
+     * or {@code -1} to wait indefinitely.
      */
     public int getChannelDrainTimeoutMillis() {
         return channelDrainTimeoutMillis;
     }
 
     /**
-     * Returns the shutdown timeout for custom {@link IoUringIoHandle} I/O in milliseconds (default 200).
+     * Returns the shutdown timeout for custom {@link IoUringIoHandle} I/O in milliseconds (default 1000),
+     * or {@code -1} to wait indefinitely.
      */
     public int getCustomHandleDrainTimeoutMillis() {
         return customHandleDrainTimeoutMillis;
     }
 
     /**
-     * Limits the total time spent waiting for Netty channel I/O in
-     * {@link IoUringIoHandler#prepareToDestroy()} and {@link IoUringIoHandler#destroy()}.
-     * If the timeout expires, pending closes and resource cleanup may not complete.
+     * Sets the maximum time to wait for Netty channel I/O during shutdown (default 1000 ms).
+     * All channels share this timeout across calls to {@link IoUringIoHandler#prepareToDestroy()}
+     * and {@link IoUringIoHandler#destroy()}.
+     * <p>
+     * If the timeout expires, file descriptors and buffers may leak. Waiting indefinitely can prevent
+     * the event loop from terminating if an operation never completes.
      *
-     * @param timeoutMillis the timeout in milliseconds, or zero to skip waiting
+     * @param timeoutMillis the timeout in milliseconds, {@code 0} to skip waiting, or {@code -1} to wait indefinitely
      * @return this configuration
+     * @throws IllegalArgumentException if {@code timeoutMillis} is less than {@code -1}
+     * @see #setCustomHandleDrainTimeoutMillis(int)
      */
     public IoUringIoHandlerConfig setChannelDrainTimeoutMillis(int timeoutMillis) {
-        channelDrainTimeoutMillis = ObjectUtil.checkPositiveOrZero(timeoutMillis, "timeoutMillis");
+        channelDrainTimeoutMillis = ObjectUtil.checkInRange(timeoutMillis, -1, Integer.MAX_VALUE, "timeoutMillis");
         return this;
     }
 
     /**
-     * Limits the time spent waiting for custom {@link IoUringIoHandle} implementations during shutdown.
+     * Sets the maximum time to wait for custom {@link IoUringIoHandle} I/O during shutdown (default 1000 ms).
      * All custom handles share this timeout, which starts after the channel drain phase.
+     * <p>
+     * If the timeout expires, file descriptors and buffers may leak. Waiting indefinitely can prevent
+     * the event loop from terminating if a handle leaves an operation such as a poll pending.
      *
-     * @param timeoutMillis the timeout in milliseconds, or zero to skip waiting
+     * @param timeoutMillis the timeout in milliseconds, {@code 0} to skip waiting, or {@code -1} to wait indefinitely
      * @return this configuration
+     * @throws IllegalArgumentException if {@code timeoutMillis} is less than {@code -1}
+     * @see #setChannelDrainTimeoutMillis(int)
      */
     public IoUringIoHandlerConfig setCustomHandleDrainTimeoutMillis(int timeoutMillis) {
-        customHandleDrainTimeoutMillis = ObjectUtil.checkPositiveOrZero(timeoutMillis, "timeoutMillis");
+        customHandleDrainTimeoutMillis = ObjectUtil.checkInRange(timeoutMillis, -1, Integer.MAX_VALUE, "timeoutMillis");
         return this;
     }
 

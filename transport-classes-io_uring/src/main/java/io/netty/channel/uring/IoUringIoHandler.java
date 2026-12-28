@@ -417,11 +417,11 @@ public final class IoUringIoHandler implements IoHandler {
 
         // Let closeNow() enqueue deregistration while the event loop still accepts tasks. Share one
         // budget across all channels and calls to prepareToDestroy(), excluding time between calls.
-        long deadlineNanos = System.nanoTime() + remainingChannelDrainNanos;
+        long startNanos = System.nanoTime();
         for (DefaultIoUringIoRegistration registration : copy) {
             while (registration.isCloseDelayed()) {
-                long remainingNanos = deadlineNanos - System.nanoTime();
-                if (remainingNanos <= 0) {
+                long remainingNanos = remainingDrainNanos(startNanos, remainingChannelDrainNanos);
+                if (remainingNanos == 0) {
                     remainingChannelDrainNanos = 0;
                     return;
                 }
@@ -429,7 +429,7 @@ public final class IoUringIoHandler implements IoHandler {
                 processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
             }
         }
-        remainingChannelDrainNanos = Math.max(0, deadlineNanos - System.nanoTime());
+        remainingChannelDrainNanos = remainingDrainNanos(startNanos, remainingChannelDrainNanos);
     }
 
     @Override
@@ -438,22 +438,32 @@ public final class IoUringIoHandler implements IoHandler {
         drain(true, remainingChannelDrainNanos);
         // Only custom handles can extend the wait beyond the channel deadline.
         drain(false, customHandleDrainTimeoutNanos);
+        // The last completion in either drain may have queued a CLOSE. Submit it and reap ready CQEs
+        // without waiting. Late completions can still prevent this best-effort pass from releasing all resources.
+        SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+        submitAndClearNow(submissionQueue);
+        processCompletionsAndHandleOverflow(submissionQueue, ringBuffer.ioUringCompletionQueue(), completionCallback);
         for (IoUringBufferRing ioUringBufferRing : registeredIoUringBufferRing.values()) {
             ioUringBufferRing.close();
         }
         completeRingClose();
     }
 
+    private static long remainingDrainNanos(long startNanos, long timeoutNanos) {
+        // submitAndWaitWithTimeout expects exactly -1 for an unbounded wait, even after converting ms to ns.
+        return timeoutNanos < 0 ? -1 : Math.max(0, timeoutNanos - (System.nanoTime() - startNanos));
+    }
+
     private void drain(boolean channels, long timeoutNanos) {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
-        long deadlineNanos = System.nanoTime() + timeoutNanos;
+        long startNanos = System.nanoTime();
         while (needsDrain(channels)) {
-            long remainingNanos = deadlineNanos - System.nanoTime();
+            long remainingNanos = remainingDrainNanos(startNanos, timeoutNanos);
             // Even with no time left, submit queued closes and reap any ready completions once.
-            submitAndWaitWithTimeout(submissionQueue, Math.max(0, remainingNanos));
+            submitAndWaitWithTimeout(submissionQueue, remainingNanos);
             processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
-            if (remainingNanos <= 0) {
+            if (remainingNanos == 0) {
                 for (DefaultIoUringIoRegistration registration : registrations.values()) {
                     if (registration.needsDrain(channels)) {
                         registration.warnDrainTimeout();
