@@ -26,6 +26,7 @@ permissions:
 jobs:
   cancel:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Cancel running and queued workflows for the merged PR
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8

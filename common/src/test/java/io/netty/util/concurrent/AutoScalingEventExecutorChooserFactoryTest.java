@@ -146,12 +146,11 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         try {
             startAllExecutors(group);
             assertEquals(3, group.activeExecutorCount());
-            Thread.sleep(200);
 
             // The monitor should have suspended 2 executors, leaving 1 active.
-            assertEquals(1, group.activeExecutorCount());
+            awaitActiveCount(group, 1);
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -161,8 +160,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         TestEventExecutorGroup group = new TestEventExecutorGroup(1, 3, 50, TimeUnit.MILLISECONDS);
         try {
             startAllExecutors(group);
-            Thread.sleep(200);
-            assertEquals(1, group.activeExecutorCount());
+            awaitActiveCount(group, 1);
 
             TestEventExecutor activeExecutor = null;
             for (EventExecutor exec : group) {
@@ -198,7 +196,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             assertEquals(3, group.activeExecutorCount(),
                          "Should scale up to 3 after stressing two executors.");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -211,7 +209,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             Thread.sleep(200);
             assertEquals(2, group.activeExecutorCount(), "Should not scale below minThreads");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -224,7 +222,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             Thread.sleep(200);
             assertEquals(2, group.activeExecutorCount(), "Should not scale below minThreads");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -234,8 +232,8 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         TestEventExecutorGroup group = new TestEventExecutorGroup(1, 2, 50, TimeUnit.MILLISECONDS);
         try {
             startAllExecutors(group);
-            Thread.sleep(200); // Allow time for initial scale-down to minThreads
-            assertEquals(1, group.activeExecutorCount());
+            // Wait for the initial scale-down to minThreads
+            awaitActiveCount(group, 1);
 
             TestEventExecutor activeExecutor = null;
             for (EventExecutor exec : group) {
@@ -272,7 +270,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             assertEquals(2, group.activeExecutorCount(),
                          "Should not scale back down while load is high");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -303,7 +301,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                          "Should consolidate the trickle of work onto the single active executor, without" +
                          " waking up the suspended ones");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -371,7 +369,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                                                "Suspended executor should have 0.0 utilization.");
                               });
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -415,7 +413,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             assertEquals(minThreads, group.activeExecutorCount(),
                          "Group should scale down to 0 active executors");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -479,7 +477,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             }
             assertTrue(pausedExecutor.isSuspended(), "Executor that was paused after idle cycles was not suspended.");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -503,7 +501,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             }
             assertEquals(maxThreads, chosen.size());
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -557,8 +555,17 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             }
         } finally {
             callers.shutdownNow();
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
+    }
+
+    private static void awaitActiveCount(MultithreadEventExecutorGroup group, int expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (group.activeExecutorCount() != expected && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertEquals(expected, group.activeExecutorCount());
     }
 
     private static void startAllExecutors(MultithreadEventExecutorGroup group) throws InterruptedException {

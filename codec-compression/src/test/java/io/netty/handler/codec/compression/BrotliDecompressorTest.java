@@ -20,6 +20,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
+import io.netty.util.ByteProcessor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -134,9 +135,7 @@ public class BrotliDecompressorTest extends AbstractDecompressorTest {
         while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
             ByteBuf output = decompressor.takeOutput();
             try {
-                for (int i = output.readerIndex(); i < output.writerIndex(); i++) {
-                    assertEquals(0, output.getByte(i));
-                }
+                assertEquals(-1, output.forEachByte(ByteProcessor.FIND_NON_NUL));
                 n += output.readableBytes();
             } finally {
                 output.release();

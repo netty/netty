@@ -19,16 +19,22 @@ package io.netty.util.concurrent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class GlobalEventExecutorTest {
@@ -176,6 +182,88 @@ public class GlobalEventExecutorTest {
         // fillInStackTrace() must be a no-op; otherwise it would repopulate the backtrace with native frames.
         cause.fillInStackTrace();
         assertArrayEquals(before, cause.getStackTrace());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
+    public void testThreadStartFailure(boolean failOnStart) throws Exception {
+        FailingThreadFactory threadFactory = new FailingThreadFactory(failOnStart);
+        GlobalEventExecutor executor = new GlobalEventExecutor(threadFactory);
+        TestRunnable task1 = new TestRunnable(0);
+        TestRunnable task2 = new TestRunnable(0);
+        TestRunnable task3 = new TestRunnable(0);
+
+        threadFactory.fail = true;
+        assertExecuteFails(executor, task1);
+        assertExecuteFails(executor, task2);
+        assertThat(executor.thread).isNull();
+
+        // The first two tasks are still queued and must run as well.
+        threadFactory.fail = false;
+        executor.execute(task3);
+        assertThat(executor.awaitInactivity(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(task1.ran).isTrue();
+        assertThat(task2.ran).isTrue();
+        assertThat(task3.ran).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
+    public void testThreadRestartFailure(boolean failOnStart) throws Exception {
+        FailingThreadFactory threadFactory = new FailingThreadFactory(failOnStart);
+        GlobalEventExecutor executor = new GlobalEventExecutor(threadFactory);
+        TestRunnable task1 = new TestRunnable(0);
+        TestRunnable task2 = new TestRunnable(0);
+
+        executor.execute(new TestRunnable(0));
+        Thread oldThread = executor.thread;
+        assertThat(executor.awaitInactivity(5, TimeUnit.SECONDS)).isTrue();
+
+        threadFactory.fail = true;
+        assertExecuteFails(executor, task1);
+        assertThat(executor.thread).isSameAs(oldThread);
+
+        threadFactory.fail = false;
+        executor.execute(task2);
+        assertThat(executor.awaitInactivity(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(task1.ran).isTrue();
+        assertThat(task2.ran).isTrue();
+    }
+
+    private static void assertExecuteFails(final GlobalEventExecutor executor, final Runnable task) {
+        assertThrows(OutOfMemoryError.class, new Executable() {
+            @Override
+            public void execute() {
+                executor.execute(task);
+            }
+        });
+    }
+
+    private static final class FailingThreadFactory implements ThreadFactory {
+        private final boolean failOnStart;
+        volatile boolean fail;
+
+        FailingThreadFactory(boolean failOnStart) {
+            this.failOnStart = failOnStart;
+        }
+
+        @Override
+        public Thread newThread(Runnable r) {
+            if (fail && !failOnStart) {
+                throw new OutOfMemoryError("newThread");
+            }
+            return new Thread(r) {
+                @Override
+                public void start() {
+                    if (fail) {
+                        throw new OutOfMemoryError("start");
+                    }
+                    super.start();
+                }
+            };
+        }
     }
 
     private static final class TestRunnable implements Runnable {

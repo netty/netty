@@ -61,6 +61,7 @@ import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -114,7 +115,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             } else {
                 channel.unsafe().closeForcibly();
             }
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -171,7 +172,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             assertFalse(f3.isSuccess());
             assertInstanceOf(ClosedChannelException.class, f3.cause());
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -210,7 +211,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
 
             s.close();
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -308,7 +309,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             if (sc != null) {
                 sc.close();
             }
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -344,7 +345,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             } catch (IOException ignore) {
                 // ignore
             }
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
