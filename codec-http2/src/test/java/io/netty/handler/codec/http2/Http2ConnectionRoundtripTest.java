@@ -224,6 +224,10 @@ public class Http2ConnectionRoundtripTest {
                 anyLong(), any(ByteBuf.class));
         verify(serverListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(),
                 anyLong());
+        verify(clientListener, never()).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(),
+                anyLong(), any(ByteBuf.class));
+        verify(clientListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(),
+                anyLong());
 
         // The server will not respond, and so don't wait for graceful shutdown
         setClientGracefulShutdownTime(0);
