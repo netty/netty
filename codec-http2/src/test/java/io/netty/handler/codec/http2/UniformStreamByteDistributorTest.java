@@ -270,6 +270,66 @@ public class UniformStreamByteDistributorTest {
         verifyNoMoreInteractions(writer);
     }
 
+    @Test
+    public void queuedStreamBecomingEmptyIsWrittenWithZeroBudget() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 10, true);
+
+        TestStreamByteDistributorStreamState state = stateMap.get(STREAM_B);
+        state.pendingBytes = 0;
+        distributor.updateStreamableBytes(state);
+
+        assertThat(write(0)).isTrue();
+        verifyWrite(STREAM_B, 0);
+        verifyNoMoreInteractions(writer);
+
+        resetWriter();
+
+        assertThat(write(10)).isFalse();
+        verifyWrite(STREAM_A, 10);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @Test
+    public void queuedStreamLeavingNegativeWindowIsWrittenWithZeroBudget() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 0, true);
+
+        TestStreamByteDistributorStreamState state = stateMap.get(STREAM_B);
+        state.isWriteAllowed = false;
+        distributor.updateStreamableBytes(state);
+
+        assertThat(write(0)).isTrue();
+        verifyNoMoreInteractions(writer);
+
+        state.isWriteAllowed = true;
+        distributor.updateStreamableBytes(state);
+
+        assertThat(write(0)).isTrue();
+        verifyWrite(STREAM_B, 0);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @Test
+    public void closingQueuedEmptyStreamDoesNotHideOtherEmptyStreams() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 0, true);
+        initState(STREAM_C, 10, true);
+        initState(STREAM_D, 0, true);
+        stream(STREAM_B).close();
+
+        assertThat(write(0)).isTrue();
+        verifyWrite(STREAM_D, 0);
+        verifyNoMoreInteractions(writer);
+
+        resetWriter();
+
+        assertThat(write(20)).isFalse();
+        verifyWrite(STREAM_A, 10);
+        verifyWrite(STREAM_C, 10);
+        verifyNoMoreInteractions(writer);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     public void zeroBudgetWritesEmptyFramesEnqueuedDuringWrite(boolean blockedStream) throws Http2Exception {
