@@ -1308,8 +1308,8 @@ public abstract class SSLEngineTest {
         final ByteBuf clientMessage = Unpooled.copiedBuffer("I am a client".getBytes());
         final ByteBuf serverMessage = Unpooled.copiedBuffer("I am a server".getBytes());
         try {
-            writeAndVerifyReceived(clientMessage.retain(), clientChannel, serverLatch, serverReceiver);
-            writeAndVerifyReceived(serverMessage.retain(), serverConnectedChannel, clientLatch, clientReceiver);
+            writeAndVerifyReceived(clientMessage.retain(), clientChannel, serverReceiver);
+            writeAndVerifyReceived(serverMessage.retain(), serverConnectedChannel, clientReceiver);
             verifyApplicationLevelProtocol(clientChannel, expectedApplicationProtocol);
             verifyApplicationLevelProtocol(serverConnectedChannel, expectedApplicationProtocol);
         } finally {
@@ -1351,22 +1351,21 @@ public abstract class SSLEngineTest {
         }
     }
 
-    private static void writeAndVerifyReceived(ByteBuf message, Channel sendChannel, CountDownLatch receiverLatch,
+    private static void writeAndVerifyReceived(ByteBuf message, Channel sendChannel,
                                                MessageReceiver receiver) throws Exception {
         ByteBuf buf = null;
         try {
             assertTrue(sendChannel.writeAndFlush(message.duplicate())
                     .await(10, TimeUnit.SECONDS));
-            receiverLatch.await(10, TimeUnit.SECONDS);
-            assertFalse(receiver.messages.isEmpty());
 
             buf = Unpooled.buffer();
-            ByteBuf buffer = receiver.messages.take();
+            ByteBuf buffer = receiver.messages.poll(10, TimeUnit.SECONDS);
+            assertNotNull(buffer, "no message received");
             for (;;) {
                 buf.writeBytes(buffer);
                 buffer.release();
                 if (buf.readableBytes() < message.readableBytes()) {
-                    buffer = receiver.messages.poll(1, TimeUnit.SECONDS);
+                    buffer = receiver.messages.poll(10, TimeUnit.SECONDS);
                     if (buffer == null) {
                         break;
                     }

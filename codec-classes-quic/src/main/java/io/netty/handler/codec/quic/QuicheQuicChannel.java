@@ -2182,6 +2182,10 @@ final class QuicheQuicChannel extends AbstractChannel implements QuicChannel {
                             break;
                         }
                         pipeline().fireExceptionCaught(Quiche.convertToException(written));
+                        // The buffer was released and nothing was read, so we must not touch it again or fire it.
+                        // Stop reading datagrams until the next time we are notified about readable datagrams.
+                        datagramReadable = false;
+                        break;
                     }
                     recvHandle.lastBytesRead(written);
                     recvHandle.incMessagesRead(1);

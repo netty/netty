@@ -33,6 +33,8 @@ import io.netty.handler.codec.http.multipart.HttpPostRequestEncoder.ErrorDataEnc
 import io.netty.util.CharsetUtil;
 import io.netty.util.internal.StringUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -240,6 +242,130 @@ public class HttpPostRequestEncoderTest {
                 CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
                 "\r\n" +
                 "File 02" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartMixedBoundary + "--" + "\r\n" +
+                "--" + multipartDataBoundary + "--" + "\r\n";
+
+        assertEquals(expected, content);
+    }
+
+    @ParameterizedTest
+    @EnumSource(EncoderMode.class)
+    public void testAttributeBetweenFileUploadsOfSameField(EncoderMode mode) throws Exception {
+        checkAttributeBetweenFileUploads(mode, "quux", "foo", "quux");
+    }
+
+    @ParameterizedTest
+    @EnumSource(EncoderMode.class)
+    public void testAttributeBetweenFileUploadsAllOfSameField(EncoderMode mode)
+            throws Exception {
+        checkAttributeBetweenFileUploads(mode, "quux", "quux", "quux");
+    }
+
+    @ParameterizedTest
+    @EnumSource(EncoderMode.class)
+    public void testAttributeBetweenFileUploadsOfDifferentFields(EncoderMode mode)
+            throws Exception {
+        checkAttributeBetweenFileUploads(mode, "quux", "foo", "corge");
+    }
+
+    private void checkAttributeBetweenFileUploads(EncoderMode mode, String firstFileField,
+                                                  String attributeField, String secondFileField) throws Exception {
+        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1,
+                HttpMethod.POST, "http://localhost");
+
+        HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(
+                new DefaultHttpDataFactory(DefaultHttpDataFactory.MINSIZE), request, true, CharsetUtil.UTF_8, mode);
+        File file1 = new File(getClass().getResource("/file-01.txt").toURI());
+        File file2 = new File(getClass().getResource("/file-02.txt").toURI());
+        encoder.addBodyFileUpload(firstFileField, file1, "text/plain", false);
+        encoder.addBodyAttribute(attributeField, "bar");
+        encoder.addBodyFileUpload(secondFileField, file2, "text/plain", false);
+
+        String multipartDataBoundary = encoder.multipartDataBoundary;
+        String content = getRequestBody(encoder);
+
+        // The files are not adjacent, so they must not be grouped into a multipart/mixed part.
+        String expected = "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"" + firstFileField + "\"; filename=\"file-01.txt\"\r\n" +
+                CONTENT_LENGTH + ": " + file1.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 01" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"" + attributeField + "\"\r\n" +
+                CONTENT_LENGTH + ": 3" + "\r\n" +
+                CONTENT_TYPE + ": text/plain; charset=UTF-8" + "\r\n" +
+                "\r\n" +
+                "bar" + "\r\n" +
+                "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"" + secondFileField + "\"; filename=\"file-02.txt\"\r\n" +
+                CONTENT_LENGTH + ": " + file2.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 02" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartDataBoundary + "--" + "\r\n";
+
+        assertEquals(expected, content);
+    }
+
+    @Test
+    public void testMixedModeOnlyGroupsFileUploadsAfterAttribute() throws Exception {
+        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1,
+                HttpMethod.POST, "http://localhost");
+
+        HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(request, true);
+        File file1 = new File(getClass().getResource("/file-01.txt").toURI());
+        File file2 = new File(getClass().getResource("/file-02.txt").toURI());
+        File file3 = new File(getClass().getResource("/file-03.txt").toURI());
+        encoder.addBodyFileUpload("quux", file1, "text/plain", false);
+        encoder.addBodyAttribute("foo", "bar");
+        encoder.addBodyFileUpload("quux", file2, "text/plain", false);
+        encoder.addBodyFileUpload("quux", file3, "text/plain", false);
+
+        // We have to query the value of these two fields before finalizing
+        // the request, which unsets one of them.
+        String multipartDataBoundary = encoder.multipartDataBoundary;
+        String multipartMixedBoundary = encoder.multipartMixedBoundary;
+        String content = getRequestBody(encoder);
+
+        String expected = "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"quux\"; filename=\"file-01.txt\"" + "\r\n" +
+                CONTENT_LENGTH + ": " + file1.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 01" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"foo\"" + "\r\n" +
+                CONTENT_LENGTH + ": 3" + "\r\n" +
+                CONTENT_TYPE + ": text/plain; charset=UTF-8" + "\r\n" +
+                "\r\n" +
+                "bar" + "\r\n" +
+                "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"quux\"" + "\r\n" +
+                CONTENT_TYPE + ": multipart/mixed; boundary=" + multipartMixedBoundary + "\r\n" +
+                "\r\n" +
+                "--" + multipartMixedBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": attachment; filename=\"file-02.txt\"" + "\r\n" +
+                CONTENT_LENGTH + ": " + file2.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 02" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartMixedBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": attachment; filename=\"file-03.txt\"" + "\r\n" +
+                CONTENT_LENGTH + ": " + file3.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 03" + StringUtil.NEWLINE +
                 "\r\n" +
                 "--" + multipartMixedBoundary + "--" + "\r\n" +
                 "--" + multipartDataBoundary + "--" + "\r\n";
@@ -519,6 +645,34 @@ public class HttpPostRequestEncoderTest {
 
         assertTrue(encoder.isEndOfInput());
         assertEquals(expectQueryStr.toString(), chunks.toString());
+        encoder.cleanFiles();
+    }
+
+    @Test
+    public void testMultipartNameCannotBreakOutOfContentDisposition() throws Exception {
+        final HttpRequest req = new DefaultHttpRequest(HTTP_1_1, POST, "/");
+        final HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(req, true);
+        File file1 = new File(getClass().getResource("/file-01.txt").toURI());
+        assertThrows(ErrorDataEncoderException.class,
+                () -> encoder.addBodyAttribute("x\"; filename=\"evil.sh", "data"));
+        assertThrows(ErrorDataEncoderException.class,
+                () -> encoder.addBodyAttribute("x\\", "data"));
+        assertThrows(ErrorDataEncoderException.class,
+                () -> encoder.addBodyFileUpload("x\"; a=\"b", file1, "text/plain", false));
+        assertThrows(ErrorDataEncoderException.class,
+                () -> encoder.addBodyAttribute("x\u0000y", "data"));
+        assertTrue(encoder.getBodyListAttributes().isEmpty());
+        encoder.cleanFiles();
+    }
+
+    @Test
+    public void testUrlEncodedNameMayContainQuote() throws Exception {
+        final HttpRequest req = new DefaultHttpRequest(HTTP_1_1, POST, "/");
+        final HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(req, false);
+        encoder.addBodyAttribute("a\"b", "c");
+        final FullHttpRequest finalized = assertInstanceOf(FullHttpRequest.class, encoder.finalizeRequest());
+        assertEquals("a%22b=c", finalized.content().toString(UTF_8));
+        finalized.release();
         encoder.cleanFiles();
     }
 

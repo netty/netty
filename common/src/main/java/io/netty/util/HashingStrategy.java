@@ -30,8 +30,8 @@ public interface HashingStrategy<T> {
      * then the return value for this method for parameters {@code a} and {@code b} must return the same result</li>
      * <li>If {@link #equals(Object, Object)} with parameters {@code a} and {@code b} returns {@code false}
      * then the return value for this method for parameters {@code a} and {@code b} does <strong>not</strong> have to
-     * return different results results. However this property is desirable.</li>
-     * <li>if {@code obj} is {@code null} then this method return {@code 0}</li>
+     * return different results. However this property is desirable.</li>
+     * <li>if {@code obj} is {@code null} then this method returns {@code 0}</li>
      * </ul>
      */
     int hashCode(T obj);
