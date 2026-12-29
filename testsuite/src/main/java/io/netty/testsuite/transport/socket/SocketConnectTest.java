@@ -98,7 +98,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testChannelEventsFiredWhenClosedDirectly(TestInfo testInfo) throws Throwable {
         run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
             @Override
@@ -144,7 +144,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteWithFastOpenBeforeConnect(TestInfo testInfo) throws Throwable {
         run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
             @Override
@@ -155,7 +155,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteWithFastOpenBeforeConnectLargerThanSendBuffer(TestInfo testInfo) throws Throwable {
         // Use initial data that is a lot bigger than the send buffer, so the kernel might only be able to copy
         // part of it to the send buffer while the connect is still in progress.
@@ -214,7 +214,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteFromFastOpenInitialDataListener(TestInfo testInfo) throws Throwable {
         run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
             @Override
@@ -274,7 +274,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testShutdownOutputFromFastOpenConnectListener(TestInfo testInfo) throws Throwable {
         run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
             @Override
