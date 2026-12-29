@@ -38,6 +38,7 @@
     <bundle>mvn:io.netty/netty5-resolver/${project.version}</bundle>
     <bundle>mvn:io.netty/netty5-resolver-dns/${project.version}</bundle>
     <bundle>mvn:io.netty/netty5-resolver-dns-classes-macos/${project.version}</bundle>
+    <bundle>mvn:io.netty/netty5-resolver-dns-classes-windows/${project.version}</bundle>
     <bundle>mvn:io.netty/netty5-transport/${project.version}</bundle>
     <bundle>mvn:io.netty/netty5-transport-classes-epoll/${project.version}</bundle>
     <bundle>mvn:io.netty/netty5-transport-classes-kqueue/${project.version}</bundle>

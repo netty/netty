@@ -175,8 +175,9 @@ public class DnsNameResolver extends InetNameResolver {
 
         String[] searchDomains;
         try {
-            List<String> list = PlatformDependent.isWindows() ? Collections.emptyList() :
-                    UnixResolverDnsServerAddressStreamProvider.parseEtcResolverSearchDomains();
+            List<String> list = PlatformDependent.isWindows()
+                    ? getWindowsSearchDomains()
+                    : UnixResolverDnsServerAddressStreamProvider.parseEtcResolverSearchDomains();
             searchDomains = normalizeSearchDomains(list.toArray(EmptyArrays.EMPTY_STRINGS));
         } catch (Exception ignore) {
             // Failed to get the system name search domain list.
@@ -216,6 +217,12 @@ public class DnsNameResolver extends InetNameResolver {
             }
         }
         return false;
+    }
+
+    private static List<String> getWindowsSearchDomains() throws Exception {
+        // Use netty5-resolver-dns-native-windows if it is available, otherwise there are no search domains.
+        List<String> searchDomains = DnsServerAddressStreamProviders.platformSearchDomains();
+        return searchDomains != null ? searchDomains : Collections.emptyList();
     }
 
     /**
