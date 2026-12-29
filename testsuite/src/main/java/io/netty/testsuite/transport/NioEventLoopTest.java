@@ -30,7 +30,7 @@ public class NioEventLoopTest extends AbstractSingleThreadEventLoopTest {
 
     @Override
     protected EventLoopGroup newEventLoopGroup() {
-        return new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
+        return new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
     }
 
     @Override
