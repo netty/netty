@@ -1603,9 +1603,9 @@
                   <code>java.method.finalMethodAddedToNonFinalClass</code>
                   <classQualifiedName>io.netty.handler.codec.quic.QuicCodecBuilder</classQualifiedName>
                   <justification>QuicCodecBuilder can't be extended outside of its package, as all its constructors are package-private.</justification>
-              </item>
-              <item>
-                <ignore>true</ignore>
+                </item>
+                <item>
+                  <ignore>true</ignore>
                   <code>java.annotation.removed</code>
                   <old>method void io.netty.channel.ChannelDuplexHandler::read(io.netty.channel.ChannelHandlerContext) throws java.lang.Exception @ io.netty.handler.logging.LoggingHandler</old>
                   <new>method void io.netty.handler.logging.LoggingHandler::read(io.netty.channel.ChannelHandlerContext) throws java.lang.Exception</new>
