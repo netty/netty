@@ -68,6 +68,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
      * Reproduces the issue #1600
      */
     @Test
+    @Timeout(30)
     public void testFlushCloseReentrance() throws Exception {
         NioEventLoopGroup group = new NioEventLoopGroup(1);
         try {
@@ -110,6 +111,9 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             ChannelFuture f2 = futures.poll();
             ChannelFuture f3 = futures.poll();
             assertTrue(f1.isSuccess());
+            // The socket is closed before the pending writes are failed on the EventLoop, so wait for the futures.
+            f2.awaitUninterruptibly();
+            f3.awaitUninterruptibly();
             assertTrue(f2.isDone());
             assertFalse(f2.isSuccess());
             assertInstanceOf(ClosedChannelException.class, f2.cause());
