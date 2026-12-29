@@ -102,6 +102,12 @@
           <scope>runtime</scope>
         </dependency>
         <dependency>
+          <groupId>${project.groupId}</groupId>
+          <artifactId>netty5-resolver-dns-native-windows</artifactId>
+          <classifier>windows-x86_64</classifier>
+          <scope>runtime</scope>
+        </dependency>
+        <dependency>
           <groupId>io.netty</groupId>
           <artifactId>netty5-codec-native-quic</artifactId>
           <classifier>linux-x86_64</classifier>
@@ -457,6 +463,11 @@
     <dependency>
       <groupId>${project.groupId}</groupId>
       <artifactId>netty5-resolver-dns-classes-macos</artifactId>
+      <scope>compile</scope>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty5-resolver-dns-classes-windows</artifactId>
       <scope>compile</scope>
     </dependency>
     <dependency>
