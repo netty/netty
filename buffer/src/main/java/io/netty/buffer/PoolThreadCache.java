@@ -37,7 +37,7 @@ import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
 /**
  * Acts a Thread cache for allocations. This implementation is moduled after
  * <a href="https://people.freebsd.org/~jasone/jemalloc/bsdcan2006/jemalloc.pdf">jemalloc</a> and the descripted
- * technics of
+ * techniques of
  * <a href="https://www.facebook.com/notes/facebook-engineering/scalable-memory-allocation-using-jemalloc/480222803919">
  * Scalable memory allocation using jemalloc</a>.
  */
@@ -484,8 +484,6 @@ final class PoolThreadCache {
         @Override
         protected void finalize() throws Throwable {
             try {
-                super.finalize();
-            } finally {
                 PoolThreadCache cache = this.cache;
                 // this can race with a non-finalizer thread calling free: regardless who wins, the cache will be
                 // null out
@@ -493,6 +491,8 @@ final class PoolThreadCache {
                 if (cache != null) {
                     cache.free(true);
                 }
+            } finally {
+                super.finalize();
             }
         }
     }

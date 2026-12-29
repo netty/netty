@@ -53,6 +53,11 @@
 #define UDP_SEGMENT 103
 #endif
 
+// SO_INQ was added in Linux 6.17. Define it here so we can compile with older kernel headers.
+#ifndef SO_INQ
+#define SO_INQ 84
+#endif
+
 // Add define if NETTY_IO_URING_BUILD_STATIC is defined so it is picked up in netty_jni_util.c
 #ifdef NETTY_IO_URING_BUILD_STATIC
 #define NETTY_JNI_UTIL_BUILD_STATIC
@@ -72,10 +77,10 @@
 #define STATICALLY_CLASSNAME "io/netty/channel/uring/NativeStaticallyReferencedJniMethods"
 #define LIBRARYNAME "netty_transport_native_io_uring42"
 
-static jclass longArrayClass = NULL;
-static char* staticPackagePrefix = NULL;
+static const char* staticPackagePrefix = NULL;
 static int register_unix_called = 0;
 
+static jclass fileChannelImplClass = NULL;
 static jfieldID fileChannelFieldId = NULL;
 static jfieldID fdFieldId = NULL;
 static jfieldID fileDescriptorFieldId = NULL;
@@ -86,8 +91,6 @@ static void netty_io_uring_native_JNI_OnUnLoad(JNIEnv* env, const char* packageP
     netty_unix_filedescriptor_JNI_OnUnLoad(env, packagePrefix);
     netty_unix_socket_JNI_OnUnLoad(env, packagePrefix);
     netty_unix_buffer_JNI_OnUnLoad(env, packagePrefix);
-
-    NETTY_JNI_UTIL_UNLOAD_CLASS(env, longArrayClass);
 }
 
 void io_uring_setup_ring_pointers(struct io_uring_params *p,
@@ -132,12 +135,19 @@ static void io_uring_unmap_rings(struct io_uring_sq *sq, struct io_uring_cq *cq)
 
 static int io_uring_mmap(int fd, struct io_uring_params *p, struct io_uring_sq *sq, struct io_uring_cq *cq) {
     size_t size;
+    size_t cqe_size = sizeof(struct io_uring_cqe);
     int ret;
 
-    sq->ring_sz = p->sq_off.array + p->sq_entries * sizeof(unsigned);
-    cq->ring_sz = p->cq_off.cqes + p->cq_entries * sizeof(struct io_uring_cqe);
+    // When IORING_SETUP_CQE32 is used every CQE is 32 bytes and so twice as large as struct io_uring_cqe.
+    // This matches what the kernel (rings_size(...)) and liburing (io_uring_mmap(...)) do.
+    if ((p->flags & IORING_SETUP_CQE32) != 0) {
+        cqe_size += sizeof(struct io_uring_cqe);
+    }
 
-    if ((p->features & IORING_FEAT_SINGLE_MMAP) == 1) {
+    sq->ring_sz = p->sq_off.array + p->sq_entries * sizeof(unsigned);
+    cq->ring_sz = p->cq_off.cqes + p->cq_entries * cqe_size;
+
+    if ((p->features & IORING_FEAT_SINGLE_MMAP) != 0) {
         if (cq->ring_sz > sq->ring_sz) {
             sq->ring_sz = cq->ring_sz;
         }
@@ -148,7 +158,7 @@ static int io_uring_mmap(int fd, struct io_uring_params *p, struct io_uring_sq *
         return -errno;
     }
 
-    if ((p->features & IORING_FEAT_SINGLE_MMAP) == 1) {
+    if ((p->features & IORING_FEAT_SINGLE_MMAP) != 0) {
         cq->ring_ptr = sq->ring_ptr;
     } else {
         cq->ring_ptr = mmap(0, cq->ring_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_CQ_RING);
@@ -187,6 +197,61 @@ static jint netty_io_uring_enter(JNIEnv *env, jclass class1, jint ring_fd, jint 
     return -err;
 }
 
+// Same layout as struct __kernel_timespec and struct io_uring_getevents_arg in linux/io_uring.h. We define our own
+// copies so we don't depend on the io_uring.h version we compile against. Both use fixed size fields, so the layout
+// is the same on all architectures.
+struct netty_io_uring_kernel_timespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+};
+
+struct netty_io_uring_getevents_arg {
+    uint64_t sigmask;
+    uint32_t sigmask_sz;
+    uint32_t min_wait_usec;
+    uint64_t ts;
+};
+
+static jint netty_io_uring_enter_with_timeout(JNIEnv *env, jclass class1, jint ring_fd, jint to_submit,
+                                              jint min_complete, jint flags, jlong timeout_nanos,
+                                              jint min_wait_usec) {
+    struct netty_io_uring_kernel_timespec ts;
+    struct netty_io_uring_getevents_arg arg;
+    int result;
+    int err;
+
+    if (timeout_nanos < 0) {
+        timeout_nanos = 0;
+    }
+    ts.tv_sec = timeout_nanos / 1000000000LL;
+    // The kernel adds the relative timeout to the current time without checking for overflow. A huge timeout (it is
+    // saturated to KTIME_MAX) would overflow and so expire immediately, which would make the event loop spin. Cap the
+    // seconds to about 68 years, which can't overflow.
+    if (ts.tv_sec > INT32_MAX) {
+        ts.tv_sec = INT32_MAX;
+    }
+    ts.tv_nsec = timeout_nanos % 1000000000LL;
+
+    memset(&arg, 0, sizeof(arg));
+    arg.ts = (uint64_t) (uintptr_t) &ts;
+    // Only supported since Linux 6.12 (IORING_FEAT_MIN_TIMEOUT), older kernels reject a non-zero value with EINVAL.
+    arg.min_wait_usec = (uint32_t) min_wait_usec;
+
+    // The kernel copies the timespec when we enter, so it can live on the stack.
+    result = sys_io_uring_enter2(ring_fd, to_submit, min_complete, flags, &arg, sizeof(arg));
+    if (result >= 0) {
+        return result;
+    }
+    err = errno;
+    // ETIME: the timeout expired before anything was submitted or completed.
+    // EINTR: we were interrupted before anything was submitted. We don't retry, as that would restart the relative
+    //        timeout and so could delay scheduled tasks. The caller treats this like a spurious wakeup.
+    if (err == ETIME || err == EINTR) {
+        return 0;
+    }
+    return -err;
+}
+
 static jstring netty_io_uring_kernel_version(JNIEnv* env, jclass clazz) {
     struct utsname u;
     uname(&u);
@@ -217,10 +282,36 @@ static void netty_io_uring_eventFdWrite(JNIEnv* env, jclass clazz, jint fd, jlon
     netty_unix_errors_throwChannelExceptionErrorNo(env, "eventfd_write(...) failed: ", err);
 }
 
+static jint netty_io_uring_duplicateFd(JNIEnv* env, jclass clazz, jint fd) {
+    int duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    return duplicate < 0 ? -errno : duplicate;
+}
+
+static jint netty_io_uring_close(JNIEnv* env, jclass clazz, jint fd) {
+    if (close(fd) < 0) {
+        // There is really nothing "sane" we can do when EINTR was reported on close. So just ignore it and
+        // "assume" everything is fine == we closed the file descriptor.
+        //
+        // For more details see:
+        //     - https://bugs.chromium.org/p/chromium/issues/detail?id=269623
+        //     - https://lwn.net/Articles/576478/
+        if (errno != EINTR) {
+            return -errno;
+        }
+    }
+    return 0;
+}
+
 static jint netty_io_uring_getFd0(JNIEnv* env, jclass clazz, jobject fileRegion) {
     jobject fileChannel = (*env)->GetObjectField(env, fileRegion, fileChannelFieldId);
     if (fileChannel == NULL) {
         netty_unix_errors_throwRuntimeException(env, "failed to get DefaultFileRegion.file");
+        return -1;
+    }
+    // The field id of FileChannelImpl.fd is only valid for instances of this class. Using it with any other
+    // FileChannel implementation is undefined behaviour.
+    if ((*env)->IsInstanceOf(env, fileChannel, fileChannelImplClass) == JNI_FALSE) {
+        netty_unix_errors_throwRuntimeException(env, "DefaultFileRegion.file is not a sun.nio.ch.FileChannelImpl");
         return -1;
     }
     jobject fileDescriptor = (*env)->GetObjectField(env, fileChannel, fileDescriptorFieldId);
@@ -279,11 +370,26 @@ static jboolean netty_io_uring_setup_supports_flags(JNIEnv *env, jclass clazz, j
     return JNI_TRUE;
 }
 
+static jboolean netty_io_uring_is_unix_domain_socket_inq_supported(JNIEnv *env, jclass clazz) {
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return JNI_FALSE;
+    }
+
+    int enable = 1;
+    int ret = setsockopt(fd, SOL_SOCKET, SO_INQ, &enable, sizeof(enable));
+    close(fd);
+    return ret == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
 static jintArray netty_io_uring_probe0(JNIEnv *env, jclass clazz, jint ring_fd) {
     jintArray array = NULL;
     struct io_uring_probe *probe;
     size_t mallocLen = sizeof(*probe) + 256 * sizeof(struct io_uring_probe_op);
-    probe = malloc(mallocLen);
+    if ((probe = malloc(mallocLen)) == NULL) {
+        netty_unix_errors_throwOutOfMemoryError(env);
+        goto cleanup;
+    }
     memset(probe, 0, mallocLen);
 
     if (sys_io_uring_register(ring_fd, IORING_REGISTER_PROBE, probe, 256) < 0) {
@@ -350,7 +456,7 @@ static jlongArray netty_io_uring_setup(JNIEnv *env, jclass clazz, jint entries, 
     if (ret != 0) {
         // Close ring fd before return.
         close(ring_fd);
-        netty_unix_errors_throwRuntimeExceptionErrorNo(env, "failed to mmap io_uring ring buffer: ", ret);
+        netty_unix_errors_throwRuntimeExceptionErrorNo(env, "failed to mmap io_uring ring buffer: ", -ret);
         return NULL;
     }
 
@@ -400,11 +506,15 @@ static jint netty_io_uring_register_iowq_max_workers(JNIEnv *env, jclass clazz, 
      int values[2];
      values[0] = maxBoundedValue;
      values[1] = maxUnboundedValue;
-     return sys_io_uring_register(ringFd, IORING_REGISTER_IOWQ_MAX_WORKERS, values, 2);
+     int res = sys_io_uring_register(ringFd, IORING_REGISTER_IOWQ_MAX_WORKERS, values, 2);
+     // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+     return res < 0 ? -errno : res;
 }
 
 static jint netty_io_uring_register_enable_rings(JNIEnv *env, jclass clazz, jint ringFd) {
-     return sys_io_uring_register(ringFd, IORING_REGISTER_ENABLE_RINGS, NULL, 0);
+     int res = sys_io_uring_register(ringFd, IORING_REGISTER_ENABLE_RINGS, NULL, 0);
+     // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+     return res < 0 ? -errno : res;
 }
 
 static jint netty_io_uring_register_ring_fds(JNIEnv *env, jclass clazz, jint ringFd) {
@@ -416,7 +526,9 @@ static jint netty_io_uring_register_ring_fds(JNIEnv *env, jclass clazz, jint rin
     if (ret == 1) {
         return up.offset;
     }
-    return -1;
+    // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+    // On success the number of registered ring fds is returned, which must be 1 as we only registered one.
+    return ret < 0 ? -errno : -EINVAL;
 }
 
 static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
@@ -439,10 +551,12 @@ static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
     reg.flags |= (__u16) flags;
 
     int registerRes = sys_io_uring_register(ringFd, IORING_REGISTER_PBUF_RING, &reg, 1);
-
-    if (registerRes) {
+    if (registerRes < 0) {
+        // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+        // Capture errno before calling munmap(...) as it might change it.
+        int err = errno;
         munmap(br, ring_size);
-        return registerRes;
+        return -err;
     }
     br->tail = 0;
     return (jlong) br;
@@ -457,8 +571,9 @@ static jint netty_io_uring_unregister_buf_ring(JNIEnv* env, jclass clazz,
                                         jint nentries, jshort bgid) {
     struct io_uring_buf_reg reg = { .bgid = (__u16) bgid };
     int registerRes = sys_io_uring_register(ringFd, IORING_UNREGISTER_PBUF_RING, &reg, 1);
-    if (registerRes) {
-        return registerRes;
+    if (registerRes < 0) {
+        // syscall(...) returns -1 and sets errno, so we need to return -errno to be able to report the real error.
+        return -errno;
     }
     size_t ring_size = nentries * sizeof(struct io_uring_buf);
 
@@ -471,8 +586,10 @@ static jint netty_io_uring_unregister_buf_ring(JNIEnv* env, jclass clazz,
 
 static jint netty_create_file(JNIEnv *env, jclass class, jstring filename) {
     const char *file = (*env)->GetStringUTFChars(env, filename, 0);
-
-    int fd =  open(file, O_RDWR | O_TRUNC | O_CREAT, 0644);
+    if (file == NULL) {
+        return -1;
+    }
+    int fd = open(file, O_RDWR | O_TRUNC | O_CREAT, 0644);
     (*env)->ReleaseStringUTFChars(env, filename, file);
     return fd;
 }
@@ -577,6 +694,10 @@ static jint netty_io_uring_max_sun_path_len(JNIEnv* env, jclass clazz) {
 
 static jint netty_io_uring_sizeofSizeT(JNIEnv* env, jclass clazz) {
     return sizeof(size_t);
+}
+
+static jint netty_io_uring_sizeofInt(JNIEnv* env, jclass clazz) {
+    return sizeof(int);
 }
 
 static jint netty_io_uring_sizeofIovec(JNIEnv* env, jclass clazz) {
@@ -689,6 +810,10 @@ static jint netty_io_uring_ecanceled(JNIEnv* env, jclass clazz) {
     return ECANCELED;
 }
 
+static jint netty_io_uring_econnaborted(JNIEnv* env, jclass clazz) {
+    return ECONNABORTED;
+}
+
 static jint netty_io_uring_enobufs(JNIEnv* env, jclass clazz) {
     return ENOBUFS;
 }
@@ -717,6 +842,10 @@ static jint netty_io_uring_iosqeLink(JNIEnv* env, jclass clazz) {
     return IOSQE_IO_LINK;
 }
 
+static jint netty_io_uring_iosqeHardlink(JNIEnv* env, jclass clazz) {
+    return IOSQE_IO_HARDLINK;
+}
+
 static jint netty_io_uring_iosqeDrain(JNIEnv* env, jclass clazz) {
     return IOSQE_IO_DRAIN;
 }
@@ -731,6 +860,10 @@ static jint netty_io_uring_msgDontwait(JNIEnv* env, jclass clazz) {
 
 static jint netty_io_uring_msgFastopen(JNIEnv* env, jclass clazz) {
     return MSG_FASTOPEN;
+}
+
+static jint netty_io_uring_msgCtrunc(JNIEnv* env, jclass clazz) {
+    return MSG_CTRUNC;
 }
 
 static jint netty_io_uring_cmsgSpace(JNIEnv* env, jclass clazz) {
@@ -796,6 +929,7 @@ static const JNINativeMethod statically_referenced_fixed_method_table[] = {
   { "sockaddrUnOffsetofSunPath", "()I", (void *) netty_io_uring_sockaddrUnOffsetofSunPath },
   { "maxSunPathLen", "()I", (void *) netty_io_uring_max_sun_path_len },
   { "sizeofSizeT", "()I", (void *) netty_io_uring_sizeofSizeT },
+  { "sizeofInt", "()I", (void *) netty_io_uring_sizeofInt },
   { "sizeofIovec", "()I", (void *) netty_io_uring_sizeofIovec },
   { "cmsgSpace", "()I", (void *) netty_io_uring_cmsgSpace},
   { "cmsgSpaceForFd", "()I", (void *) netty_io_uring_cmsgSpace_for_fd},
@@ -814,6 +948,7 @@ static const JNINativeMethod statically_referenced_fixed_method_table[] = {
   { "msghdrOffsetofMsgFlags", "()I", (void *) netty_io_uring_msghdrOffsetofMsgFlags },
   { "etime", "()I", (void *) netty_io_uring_etime },
   { "ecanceled", "()I", (void *) netty_io_uring_ecanceled },
+  { "econnaborted", "()I", (void *) netty_io_uring_econnaborted },
   { "enobufs", "()I", (void*) netty_io_uring_enobufs},
   { "pollin", "()I", (void *) netty_io_uring_pollin },
   { "pollout", "()I", (void *) netty_io_uring_pollout },
@@ -821,10 +956,12 @@ static const JNINativeMethod statically_referenced_fixed_method_table[] = {
   { "ioringEnterGetevents", "()I", (void *) netty_io_uring_ioringEnterGetevents },
   { "iosqeAsync", "()I", (void *) netty_io_uring_iosqeAsync },
   { "iosqeLink", "()I", (void *) netty_io_uring_iosqeLink },
+  { "iosqeHardlink", "()I", (void *) netty_io_uring_iosqeHardlink },
   { "iosqeDrain", "()I", (void *) netty_io_uring_iosqeDrain },
   { "iosqeBufferSelect", "()I", (void *) netty_io_uring_BufferSelect },
   { "msgDontwait", "()I", (void *) netty_io_uring_msgDontwait },
   { "msgFastopen", "()I", (void *) netty_io_uring_msgFastopen },
+  { "msgCtrunc", "()I", (void *) netty_io_uring_msgCtrunc },
   { "solUdp", "()I", (void *) netty_io_uring_solUdp },
   { "solSocket", "()I", (void *) netty_io_uring_solSocket },
   { "udpSegment", "()I", (void *) netty_io_uring_udpSegment },
@@ -844,6 +981,8 @@ static const jint statically_referenced_fixed_method_table_size = sizeof(statica
 
 static const JNINativeMethod method_table[] = {
     {"ioUringSetupSupportsFlags", "(I)Z", (void *) netty_io_uring_setup_supports_flags },
+    {"isUnixDomainSocketInqSupported", "()Z",
+        (void *) netty_io_uring_is_unix_domain_socket_inq_supported },
     {"ioUringSetup", "(III)[J", (void *) netty_io_uring_setup},
     {"ioUringRegisterIoWqMaxWorkers","(III)I", (void*) netty_io_uring_register_iowq_max_workers },
     {"ioUringRegisterEnableRings","(I)I", (void*) netty_io_uring_register_enable_rings },
@@ -852,12 +991,15 @@ static const JNINativeMethod method_table[] = {
     {"ioUringExit", "(JIJIJIII)V", (void *) netty_io_uring_ring_buffer_exit},
     {"createFile", "(Ljava/lang/String;)I", (void *) netty_create_file},
     {"ioUringEnter", "(IIII)I", (void *) netty_io_uring_enter},
+    {"ioUringEnterWithTimeout", "(IIIIJI)I", (void *) netty_io_uring_enter_with_timeout},
     {"blockingEventFd", "()I", (void *) netty_epoll_native_blocking_event_fd},
     {"eventFdWrite", "(IJ)V", (void *) netty_io_uring_eventFdWrite },
+    {"close", "(I)I", (void *) netty_io_uring_close },
     {"registerUnix", "()I", (void *) netty_io_uring_registerUnix },
     {"cmsghdrData", "(J)J", (void *) netty_io_uring_cmsghdrData},
     {"kernelVersion", "()Ljava/lang/String;", (void *) netty_io_uring_kernel_version },
     {"getFd0", "(Ljava/lang/Object;)I", (void *) netty_io_uring_getFd0 },
+    {"duplicateFd", "(I)I", (void *) netty_io_uring_duplicateFd },
     {"ioUringRegisterBufRing", "(IISI)J", (void *) netty_io_uring_register_buf_ring },
     {"ioUringUnRegisterBufRing", "(IJIS)I", (void *) netty_io_uring_unregister_buf_ring },
     {"ioUringBufRingSize", "(I)I", (void *) netty_io_uring_buf_ring_size }
@@ -873,7 +1015,6 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
     int linuxsocketOnLoadCalled = 0;
     char* nettyClassName = NULL;
     jclass fileRegionCls = NULL;
-    jclass fileChannelCls = NULL;
     jclass fileDescriptorCls = NULL;
     // We must register the statically referenced methods first!
     if (netty_jni_util_register_natives(env,
@@ -883,25 +1024,19 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
             statically_referenced_fixed_method_table_size) != 0) {
         goto done;
     }
-    nativeRegistered = 1;
+    staticallyRegistered = 1;
 
     if (netty_jni_util_register_natives(env, packagePrefix,
                                        NATIVE_CLASSNAME,
                                        method_table, method_table_size) != 0) {
         goto done;
     }
-    staticallyRegistered = 1;
+    nativeRegistered = 1;
 
     if (netty_io_uring_linuxsocket_JNI_OnLoad(env, packagePrefix) == JNI_ERR) {
         goto done;
     }
     linuxsocketOnLoadCalled = 1;
-
-    NETTY_JNI_UTIL_LOAD_CLASS(env, longArrayClass, "[J", done);
-
-    if (packagePrefix != NULL) {
-        staticPackagePrefix = strdup(packagePrefix);
-    }
 
     NETTY_JNI_UTIL_PREPEND(packagePrefix, "io/netty/channel/DefaultFileRegion", nettyClassName, done);
     NETTY_JNI_UTIL_FIND_CLASS(env, fileRegionCls, nettyClassName, done);
@@ -909,8 +1044,8 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
 
     NETTY_JNI_UTIL_GET_FIELD(env, fileRegionCls, fileChannelFieldId, "file", "Ljava/nio/channels/FileChannel;", done);
 
-    NETTY_JNI_UTIL_FIND_CLASS(env, fileChannelCls, "sun/nio/ch/FileChannelImpl", done);
-    NETTY_JNI_UTIL_GET_FIELD(env, fileChannelCls, fileDescriptorFieldId, "fd", "Ljava/io/FileDescriptor;", done);
+    NETTY_JNI_UTIL_LOAD_CLASS(env, fileChannelImplClass, "sun/nio/ch/FileChannelImpl", done);
+    NETTY_JNI_UTIL_GET_FIELD(env, fileChannelImplClass, fileDescriptorFieldId, "fd", "Ljava/io/FileDescriptor;", done);
 
     NETTY_JNI_UTIL_FIND_CLASS(env, fileDescriptorCls, "java/io/FileDescriptor", done);
     NETTY_JNI_UTIL_TRY_GET_FIELD(env, fileDescriptorCls, fdFieldId, "fd", "I");
@@ -919,25 +1054,33 @@ static jint netty_iouring_native_JNI_OnLoad(JNIEnv* env, const char* packagePref
          NETTY_JNI_UTIL_GET_FIELD(env, fileDescriptorCls, fdFieldId, "descriptor", "I", done);
     }
     ret = NETTY_JNI_UTIL_JNI_VERSION;
+    // We take ownership of packagePrefix, it will be freed in netty_iouring_native_JNI_OnUnload.
+    staticPackagePrefix = packagePrefix;
 done:
     if (ret == JNI_ERR) {
-        if (nativeRegistered == 1) {
-            netty_jni_util_unregister_natives(env, packagePrefix, NATIVE_CLASSNAME);
-        }
         if (staticallyRegistered == 1) {
             netty_jni_util_unregister_natives(env, packagePrefix, STATICALLY_CLASSNAME);
+        }
+        if (nativeRegistered == 1) {
+            netty_jni_util_unregister_natives(env, packagePrefix, NATIVE_CLASSNAME);
         }
         if (linuxsocketOnLoadCalled == 1) {
             netty_io_uring_linuxsocket_JNI_OnUnLoad(env, packagePrefix);
         }
+        NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
+        // We own packagePrefix but will never be unloaded, so free it now.
+        free((void *) packagePrefix);
     }
+    free(nettyClassName);
     return ret;
 }
 
 static void netty_iouring_native_JNI_OnUnload(JNIEnv* env) {
     netty_jni_util_unregister_natives(env, staticPackagePrefix, NATIVE_CLASSNAME);
     netty_jni_util_unregister_natives(env, staticPackagePrefix, STATICALLY_CLASSNAME);
+    netty_io_uring_linuxsocket_JNI_OnUnLoad(env, staticPackagePrefix);
     netty_io_uring_native_JNI_OnUnLoad(env, staticPackagePrefix);
+    NETTY_JNI_UTIL_UNLOAD_CLASS(env, fileChannelImplClass);
 
     if (register_unix_called == 1) {
         register_unix_called = 0;
@@ -969,4 +1112,3 @@ JNIEXPORT void JNI_OnUnload(JavaVM* vm, void* reserved) {
     netty_jni_util_JNI_OnUnload(vm, reserved, netty_iouring_native_JNI_OnUnload);
 }
 #endif /* NETTY_IO_URING_BUILD_STATIC */
-

@@ -30,6 +30,8 @@ import java.util.List;
 import static io.netty.buffer.ByteBufUtil.*;
 import static io.netty.handler.codec.mqtt.MqttCodecUtil.getMqttVersion;
 import static io.netty.handler.codec.mqtt.MqttCodecUtil.isValidClientId;
+import static io.netty.handler.codec.mqtt.MqttCodecUtil.isValidPublishTopicName;
+import static io.netty.handler.codec.mqtt.MqttCodecUtil.isValidUserName;
 import static io.netty.handler.codec.mqtt.MqttCodecUtil.setMqttVersion;
 import static io.netty.handler.codec.mqtt.MqttConstant.DEFAULT_MAX_CLIENT_ID_LENGTH;
 import static io.netty.handler.codec.mqtt.MqttProperties.ASSIGNED_CLIENT_IDENTIFIER;
@@ -70,6 +72,11 @@ import static io.netty.handler.codec.mqtt.MqttProperties.WILL_DELAY_INTERVAL;
 public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
 
     public static final MqttEncoder INSTANCE = new MqttEncoder();
+
+    // Strings and binary data are prefixed with a two byte length.
+    private static final int MAX_FIELD_LENGTH = 65535;
+    // A Variable Byte Integer uses at most four bytes, which limits it to 268,435,455.
+    private static final int MAX_VARIABLE_LENGTH_INT = 268_435_455;
 
     private MqttEncoder() {
         super(MqttMessage.class);
@@ -147,17 +154,18 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
                 (byte) variableHeader.version());
         setMqttVersion(ctx, mqttVersion);
 
-        // as MQTT 3.1 & 3.1.1 spec, If the User Name Flag is set to 0, the Password Flag MUST be set to 0
-        if (!variableHeader.hasUserName() && variableHeader.hasPassword()) {
+        // MQTT 3.1 and 3.1.1 require the Password Flag to be 0 when the User Name Flag is 0.
+        if ((mqttVersion == MqttVersion.MQTT_3_1 || mqttVersion == MqttVersion.MQTT_3_1_1) &&
+                !variableHeader.hasUserName() && variableHeader.hasPassword()) {
             throw new EncoderException("Without a username, the password MUST be not set");
         }
 
         // Client id
         String clientIdentifier = payload.clientIdentifier();
-        if (!isValidClientId(mqttVersion, DEFAULT_MAX_CLIENT_ID_LENGTH, clientIdentifier)) {
-            throw new MqttIdentifierRejectedException("invalid clientIdentifier: " + clientIdentifier);
+        if (!isValidClientId(mqttVersion, DEFAULT_MAX_CLIENT_ID_LENGTH, clientIdentifier, false)) {
+            throw new MqttIdentifierRejectedException("invalid clientIdentifier");
         }
-        int clientIdentifierBytes = utf8Bytes(clientIdentifier);
+        int clientIdentifierBytes = checkFieldLength(utf8Bytes(clientIdentifier), "clientIdentifier");
         payloadBufferSize += 2 + clientIdentifierBytes;
 
         // Will topic and message
@@ -166,6 +174,11 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         byte[] willMessage = payload.willMessageInBytes();
         byte[] willMessageBytes = willMessage != null ? willMessage : EmptyArrays.EMPTY_BYTES;
         if (variableHeader.isWillFlag()) {
+            if (!isValidPublishTopicName(willTopic)) {
+                throw new MqttIdentifierRejectedException("invalid willTopic");
+            }
+            checkFieldLength(willTopicBytes, "willTopic");
+            checkFieldLength(willMessageBytes.length, "willMessage");
             payloadBufferSize += 2 + willTopicBytes;
             payloadBufferSize += 2 + willMessageBytes.length;
         }
@@ -173,12 +186,17 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         String userName = payload.userName();
         int userNameBytes = nullableUtf8Bytes(userName);
         if (variableHeader.hasUserName()) {
+            if (!isValidUserName(userName)) {
+                throw new MqttIdentifierRejectedException("invalid userName");
+            }
+            checkFieldLength(userNameBytes, "userName");
             payloadBufferSize += 2 + userNameBytes;
         }
 
         byte[] password = payload.passwordInBytes();
         byte[] passwordBytes = password != null ? password : EmptyArrays.EMPTY_BYTES;
         if (variableHeader.hasPassword()) {
+            checkFieldLength(passwordBytes.length, "password");
             payloadBufferSize += 2 + passwordBytes.length;
         }
 
@@ -267,9 +285,11 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
                 message.variableHeader().properties());
 
         try {
-            ByteBuf buf = ctx.alloc().buffer(4 + propertiesBuf.readableBytes());
+            final int variablePartSize = 2 + propertiesBuf.readableBytes();
+            final int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
+            ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
             buf.writeByte(getFixedHeaderByte1(message.fixedHeader()));
-            writeVariableLengthInt(buf, 2 + propertiesBuf.readableBytes());
+            writeVariableLengthInt(buf, variablePartSize);
             buf.writeByte(message.variableHeader().isSessionPresent() ? 0x01 : 0x00);
             buf.writeByte(message.variableHeader().connectReturnCode().byteValue());
             buf.writeBytes(propertiesBuf);
@@ -297,7 +317,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
 
             for (MqttTopicSubscription topic : payload.topicSubscriptions()) {
                 String topicName = topic.topicName();
-                int topicNameBytes = utf8Bytes(topicName);
+                int topicNameBytes = checkFieldLength(utf8Bytes(topicName), "topicName");
                 payloadBufferSize += 2 + topicNameBytes;
                 payloadBufferSize += 1;
             }
@@ -358,7 +378,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             MqttUnsubscribePayload payload = message.payload();
 
             for (String topicName : payload.topics()) {
-                int topicNameBytes = utf8Bytes(topicName);
+                int topicNameBytes = checkFieldLength(utf8Bytes(topicName), "topicName");
                 payloadBufferSize += 2 + topicNameBytes;
             }
 
@@ -417,13 +437,18 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             MqttUnsubAckMessage message) {
         if (message.variableHeader() instanceof  MqttMessageIdAndPropertiesVariableHeader) {
             MqttVersion mqttVersion = getMqttVersion(ctx);
+            // Reason Codes were introduced in MQTT 5.0 only. MQTT 3.1.1 (and 3.1) UNSUBACK packets
+            // have no payload, so reason codes must be suppressed for older protocol versions
+            // even when the caller populated them via MqttMessageBuilders.
+            final boolean writeReasonCodes = mqttVersion == MqttVersion.MQTT_5;
             ByteBuf propertiesBuf = encodePropertiesIfNeeded(mqttVersion,
                     ctx.alloc(),
                     message.idAndPropertiesVariableHeader().properties());
             try {
                 int variableHeaderBufferSize = 2 + propertiesBuf.readableBytes();
                 MqttUnsubAckPayload payload = message.payload();
-                int payloadBufferSize = payload == null ? 0 : payload.unsubscribeReasonCodes().size();
+                int payloadBufferSize = writeReasonCodes && payload != null
+                        ? payload.unsubscribeReasonCodes().size() : 0;
                 int variablePartSize = variableHeaderBufferSize + payloadBufferSize;
                 int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
                 ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
@@ -432,7 +457,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
                 buf.writeShort(message.variableHeader().messageId());
                 buf.writeBytes(propertiesBuf);
 
-                if (payload != null) {
+                if (writeReasonCodes && payload != null) {
                     for (Short reasonCode : payload.unsubscribeReasonCodes()) {
                         buf.writeByte(reasonCode);
                     }
@@ -456,7 +481,10 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         ByteBuf payload = message.payload().duplicate();
 
         String topicName = variableHeader.topicName();
-        int topicNameBytes = utf8Bytes(topicName);
+        if (!isValidPublishTopicName(topicName)) {
+            throw new MqttIdentifierRejectedException("invalid topicName");
+        }
+        int topicNameBytes = checkFieldLength(utf8Bytes(topicName), "topicName");
 
         ByteBuf propertiesBuf = encodePropertiesIfNeeded(mqttVersion,
                 ctx.alloc(),
@@ -677,6 +705,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
                         case AUTHENTICATION_DATA:
                             writeVariableLengthInt(propertiesBuf, propertyId);
                             final byte[] binaryPropValue = ((MqttProperties.BinaryProperty) property).value;
+                            checkFieldLength(binaryPropValue.length, "property");
                             propertiesBuf.writeShort(binaryPropValue.length);
                             propertiesBuf.writeBytes(binaryPropValue, 0, binaryPropValue.length);
                             break;
@@ -712,6 +741,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
     }
 
     private static void writeVariableLengthInt(ByteBuf buf, int num) {
+        checkVariableLengthInt(num);
         do {
             int digit = num & 0x7F;
             num >>>= 7;
@@ -746,10 +776,26 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         final int startUtf8String = writerIndex + 2;
         buf.writerIndex(startUtf8String);
         final int utf8Length = s != null? reserveAndWriteUtf8(buf, s, maxUtf8Length) : 0;
-        buf.setShort(writerIndex, utf8Length);
+        buf.setShort(writerIndex, checkFieldLength(utf8Length, "string"));
+    }
+
+    private static int checkFieldLength(int length, String name) {
+        if (length > MAX_FIELD_LENGTH) {
+            throw new EncoderException(name + " too long: " + length + " bytes (max: " + MAX_FIELD_LENGTH + ')');
+        }
+        return length;
+    }
+
+    private static void checkVariableLengthInt(int num) {
+        // A negative value means that the computed size overflowed.
+        if (num < 0 || num > MAX_VARIABLE_LENGTH_INT) {
+            throw new EncoderException("Variable Byte Integer out of range: " + num +
+                    " (max: " + MAX_VARIABLE_LENGTH_INT + ')');
+        }
     }
 
     private static int getVariableLengthInt(int num) {
+        checkVariableLengthInt(num);
         if (num < 128) {
             return 1;
         }

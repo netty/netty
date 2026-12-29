@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
@@ -29,6 +30,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -40,14 +42,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public class ByteBufUtilTest {
     private static final String PARAMETERIZED_NAME = "bufferType = {0}";
+    private final AdaptiveByteBufAllocator adaptiveByteBufAllocator = new AdaptiveByteBufAllocator();
 
     private enum BufferType {
-        DIRECT_UNPOOLED, DIRECT_POOLED, HEAP_POOLED, HEAP_UNPOOLED
+        DIRECT_UNPOOLED, DIRECT_POOLED, DIRECT_ADAPTIVE, HEAP_POOLED, HEAP_UNPOOLED, HEAP_ADAPTIVE
     }
 
     private ByteBuf buffer(BufferType bufferType, int capacity) {
@@ -60,9 +62,33 @@ public class ByteBufUtilTest {
         case DIRECT_POOLED:
             return PooledByteBufAllocator.DEFAULT.directBuffer(capacity);
         case HEAP_POOLED:
-            return PooledByteBufAllocator.DEFAULT.buffer(capacity);
+            return PooledByteBufAllocator.DEFAULT.heapBuffer(capacity);
+        case DIRECT_ADAPTIVE:
+            return adaptiveByteBufAllocator.directBuffer(capacity);
+        case HEAP_ADAPTIVE:
+            return adaptiveByteBufAllocator.heapBuffer(capacity);
         default:
             throw new AssertionError("unexpected buffer type: " + bufferType);
+        }
+    }
+
+    private CompositeByteBuf compositeByteBuf(BufferType bufferType) {
+        switch (bufferType) {
+
+            case DIRECT_UNPOOLED:
+                return  UnpooledByteBufAllocator.DEFAULT.compositeDirectBuffer();
+            case HEAP_UNPOOLED:
+                return  UnpooledByteBufAllocator.DEFAULT.compositeHeapBuffer();
+            case DIRECT_POOLED:
+                return PooledByteBufAllocator.DEFAULT.compositeDirectBuffer();
+            case HEAP_POOLED:
+                return PooledByteBufAllocator.DEFAULT.compositeHeapBuffer();
+            case DIRECT_ADAPTIVE:
+                return adaptiveByteBufAllocator.compositeDirectBuffer();
+            case HEAP_ADAPTIVE:
+                return adaptiveByteBufAllocator.compositeHeapBuffer();
+            default:
+                throw new AssertionError("unexpected buffer type: " + bufferType);
         }
     }
 
@@ -71,7 +97,9 @@ public class ByteBufUtilTest {
                 { BufferType.DIRECT_POOLED },
                 { BufferType.DIRECT_UNPOOLED },
                 { BufferType.HEAP_POOLED },
-                { BufferType.HEAP_UNPOOLED }
+                { BufferType.HEAP_UNPOOLED },
+                { BufferType.DIRECT_ADAPTIVE },
+                { BufferType.HEAP_ADAPTIVE }
         });
     }
 
@@ -87,13 +115,44 @@ public class ByteBufUtilTest {
 
     private static void decodeRandomHexBytes(int len) {
         byte[] b = new byte[len];
-        Random rand = new Random();
-        rand.nextBytes(b);
+        ThreadLocalRandom.current().nextBytes(b);
         String hexDump = ByteBufUtil.hexDump(b);
         for (int i = 0; i <= len; i++) {  // going over sub-strings of various lengths including empty byte[].
             byte[] b2 = Arrays.copyOfRange(b, i, b.length);
             byte[] decodedBytes = ByteBufUtil.decodeHexDump(hexDump, i * 2, (len - i) * 2);
             assertArrayEquals(b2, decodedBytes);
+        }
+    }
+
+    @Test
+    public void toStringRejectsRangeOutsideSlice() {
+        ByteBuf owner = Unpooled.wrappedBuffer(new byte[] {'S', 'A', 'F', 'E', '!'});
+        final ByteBuf view = owner.slice(1, 3);
+        try {
+            assertEquals("AFE", view.toString(CharsetUtil.UTF_8));
+            assertEquals("A", view.toString(0, 1, CharsetUtil.UTF_8));
+            assertEquals("", view.toString(3, 0, CharsetUtil.UTF_8));
+            // The bytes before and after the slice are in the same backing array, so they must not be decoded.
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    view.toString(-1, 1, CharsetUtil.UTF_8);
+                }
+            });
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    view.toString(2, 2, CharsetUtil.UTF_8);
+                }
+            });
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    view.toString(-1, 0, CharsetUtil.US_ASCII);
+                }
+            });
+        } finally {
+            owner.release();
         }
     }
 
@@ -153,12 +212,74 @@ public class ByteBufUtilTest {
     }
 
     @Test
+    public void testIndexOfNeedleWithReaderIndex() {
+        ByteBuf needle = Unpooled.copiedBuffer("abc123", CharsetUtil.US_ASCII);
+        needle.readerIndex(3);
+        ByteBuf haystack = Unpooled.copiedBuffer("ab1123", CharsetUtil.US_ASCII);
+        assertEquals(3, ByteBufUtil.indexOf(needle, haystack));
+        haystack.release();
+        needle.release();
+
+        needle = Unpooled.copiedBuffer("xab", CharsetUtil.US_ASCII);
+        needle.readerIndex(1);
+        haystack = Unpooled.copiedBuffer("aab", CharsetUtil.US_ASCII);
+        assertEquals(1, ByteBufUtil.indexOf(needle, haystack));
+        haystack.release();
+        needle.release();
+    }
+
+    @Test
+    public void testIndexOfEmptyNeedle() {
+        ByteBuf haystack = Unpooled.copiedBuffer("abc", CharsetUtil.US_ASCII);
+        assertEquals(0, ByteBufUtil.indexOf(Unpooled.EMPTY_BUFFER, haystack));
+        haystack.readerIndex(1);
+        assertEquals(1, ByteBufUtil.indexOf(Unpooled.EMPTY_BUFFER, haystack));
+        haystack.readerIndex(3);
+        assertEquals(3, ByteBufUtil.indexOf(Unpooled.EMPTY_BUFFER, haystack));
+        haystack.release();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 0, 1, 2, 3 })
+    public void testIndexOfMatchesNaiveSearch(int needleReaderIndex) {
+        Random random = new Random(needleReaderIndex);
+        for (int i = 0; i < 10000; i++) {
+            byte[] needleBytes = new byte[2 + random.nextInt(5)];
+            byte[] haystackBytes = new byte[random.nextInt(16)];
+            byte[] prefix = new byte[needleReaderIndex];
+            for (byte[] bytes : Arrays.asList(needleBytes, haystackBytes, prefix)) {
+                for (int j = 0; j < bytes.length; j++) {
+                    bytes[j] = (byte) random.nextInt(3);
+                }
+            }
+            ByteBuf needle = Unpooled.buffer().writeBytes(prefix).writeBytes(needleBytes);
+            needle.readerIndex(prefix.length);
+            ByteBuf haystack = Unpooled.wrappedBuffer(haystackBytes);
+            assertEquals(naiveIndexOf(needleBytes, haystackBytes), ByteBufUtil.indexOf(needle, haystack));
+            needle.release();
+            haystack.release();
+        }
+    }
+
+    private static int naiveIndexOf(byte[] needle, byte[] haystack) {
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            int j = 0;
+            while (j < needle.length && haystack[i + j] == needle[j]) {
+                j++;
+            }
+            if (j == needle.length) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    @Test
     public void equalsBufferSubsections() {
         byte[] b1 = new byte[128];
         byte[] b2 = new byte[256];
-        Random rand = new Random();
-        rand.nextBytes(b1);
-        rand.nextBytes(b2);
+        ThreadLocalRandom.current().nextBytes(b1);
+        ThreadLocalRandom.current().nextBytes(b2);
         final int iB1 = b1.length / 2;
         final int iB2 = iB1 + b1.length;
         final int length = b1.length - iB1;
@@ -166,24 +287,23 @@ public class ByteBufUtilTest {
         assertTrue(ByteBufUtil.equals(Unpooled.wrappedBuffer(b1), iB1, Unpooled.wrappedBuffer(b2), iB2, length));
     }
 
-    private static int random(Random r, int min, int max) {
-        return r.nextInt((max - min) + 1) + min;
+    private static int random(int min, int max) {
+        return ThreadLocalRandom.current().nextInt((max - min) + 1) + min;
     }
 
     @Test
     public void notEqualsBufferSubsections() {
         byte[] b1 = new byte[50];
         byte[] b2 = new byte[256];
-        Random rand = new Random();
-        rand.nextBytes(b1);
-        rand.nextBytes(b2);
+        ThreadLocalRandom.current().nextBytes(b1);
+        ThreadLocalRandom.current().nextBytes(b2);
         final int iB1 = b1.length / 2;
         final int iB2 = iB1 + b1.length;
         final int length = b1.length - iB1;
         System.arraycopy(b1, iB1, b2, iB2, length);
         // Randomly pick an index in the range that will be compared and make the value at that index differ between
         // the 2 arrays.
-        int diffIndex = random(rand, iB1, iB1 + length - 1);
+        int diffIndex = random(iB1, iB1 + length - 1);
         ++b1[diffIndex];
         assertFalse(ByteBufUtil.equals(Unpooled.wrappedBuffer(b1), iB1, Unpooled.wrappedBuffer(b2), iB2, length));
     }
@@ -192,9 +312,8 @@ public class ByteBufUtilTest {
     public void notEqualsBufferOverflow() {
         byte[] b1 = new byte[8];
         byte[] b2 = new byte[16];
-        Random rand = new Random();
-        rand.nextBytes(b1);
-        rand.nextBytes(b2);
+        ThreadLocalRandom.current().nextBytes(b1);
+        ThreadLocalRandom.current().nextBytes(b2);
         final int iB1 = b1.length / 2;
         final int iB2 = iB1 + b1.length;
         final int length = b1.length - iB1;
@@ -207,9 +326,8 @@ public class ByteBufUtilTest {
     public void notEqualsBufferUnderflow() {
         final byte[] b1 = new byte[8];
         final byte[] b2 = new byte[16];
-        Random rand = new Random();
-        rand.nextBytes(b1);
-        rand.nextBytes(b2);
+        ThreadLocalRandom.current().nextBytes(b1);
+        ThreadLocalRandom.current().nextBytes(b2);
         final int iB1 = b1.length / 2;
         final int iB2 = iB1 + b1.length;
         final int length = b1.length - iB1;
@@ -403,7 +521,7 @@ public class ByteBufUtilTest {
         String usAscii = "NettyRocks";
         ByteBuf buf = buffer(bufferType, 16);
         buf.writeBytes(usAscii.getBytes(CharsetUtil.US_ASCII));
-        ByteBuf buf2 = Unpooled.compositeBuffer().addComponent(
+        ByteBuf buf2 = compositeByteBuf(bufferType).addComponent(
                 buffer(bufferType, 8)).addComponent(buffer(bufferType, 24));
         // write some byte so we start writing with an offset.
         buf2.writeByte(1);
@@ -422,7 +540,7 @@ public class ByteBufUtilTest {
         String usAscii = "NettyRocks";
         ByteBuf buf = buffer(bufferType, 16);
         buf.writeBytes(usAscii.getBytes(CharsetUtil.US_ASCII));
-        ByteBuf buf2 = new WrappedCompositeByteBuf(Unpooled.compositeBuffer().addComponent(
+        ByteBuf buf2 = new WrappedCompositeByteBuf(compositeByteBuf(bufferType).addComponent(
                 buffer(bufferType, 8)).addComponent(buffer(bufferType, 24)));
         // write some byte so we start writing with an offset.
         buf2.writeByte(1);
@@ -456,7 +574,7 @@ public class ByteBufUtilTest {
         String utf8 = "Some UTF-8 like äÄ∏ŒŒ";
         ByteBuf buf = buffer(bufferType, 16);
         buf.writeBytes(utf8.getBytes(CharsetUtil.UTF_8));
-        ByteBuf buf2 = Unpooled.compositeBuffer().addComponent(
+        ByteBuf buf2 = compositeByteBuf(bufferType).addComponent(
                 buffer(bufferType, 8)).addComponent(buffer(bufferType, 24));
         // write some byte so we start writing with an offset.
         buf2.writeByte(1);
@@ -475,7 +593,7 @@ public class ByteBufUtilTest {
         String utf8 = "Some UTF-8 like äÄ∏ŒŒ";
         ByteBuf buf = buffer(bufferType, 16);
         buf.writeBytes(utf8.getBytes(CharsetUtil.UTF_8));
-        ByteBuf buf2 = new WrappedCompositeByteBuf(Unpooled.compositeBuffer().addComponent(
+        ByteBuf buf2 = new WrappedCompositeByteBuf(compositeByteBuf(bufferType).addComponent(
                 buffer(bufferType, 8)).addComponent(buffer(bufferType, 24)));
         // write some byte so we start writing with an offset.
         buf2.writeByte(1);
@@ -650,6 +768,28 @@ public class ByteBufUtilTest {
 
     @ParameterizedTest(name = PARAMETERIZED_NAME)
     @MethodSource("noUnsafe")
+    public void testWriteUtf8InvalidLeadingSurrogateFollowedByNonAscii(BufferType bufferType) {
+        // The character after an unpaired leading surrogate must still be encoded, like the JDK does.
+        checkWriteUtf8SameAsJdk(bufferType, "a\uD800\u00E9b");
+        checkWriteUtf8SameAsJdk(bufferType, "a\uD800\u4E2Db");
+        checkWriteUtf8SameAsJdk(bufferType, "a\uD800\uD83D\uDE00b");
+    }
+
+    private void checkWriteUtf8SameAsJdk(BufferType bufferType, String seq) {
+        ByteBuf expected = Unpooled.wrappedBuffer(seq.getBytes(CharsetUtil.UTF_8));
+        ByteBuf buf = buffer(bufferType, 16);
+        try {
+            ByteBufUtil.writeUtf8(buf, seq);
+            assertEquals(ByteBufUtil.hexDump(expected), ByteBufUtil.hexDump(buf));
+            assertEquals(expected.readableBytes(), ByteBufUtil.utf8Bytes(seq));
+        } finally {
+            buf.release();
+            expected.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
     public void testWriteUsAsciiString(BufferType bufferType) {
         AsciiString usAscii = new AsciiString("NettyRocks");
         int expectedCapacity = usAscii.length();
@@ -731,6 +871,93 @@ public class ByteBufUtilTest {
         buf2.release();
     }
 
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesMustNotWriteOutsideBuffer(BufferType bufferType) {
+        ByteBuf parent = buffer(bufferType, 16);
+        parent.writeZero(16);
+        // A slice can not grow, so there is no room for the 8 bytes the string encodes to.
+        final ByteBuf slice = parent.slice(0, 8);
+        slice.writerIndex(4);
+        try {
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(slice, "\u00e9\u00e9\u00e9\u00e9", 0);
+                }
+            });
+            assertEquals(4, slice.writerIndex());
+            for (int i = 0; i < parent.capacity(); i++) {
+                assertEquals(0, parent.getByte(i), "parent byte at index " + i);
+            }
+        } finally {
+            parent.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesExpandsBuffer(BufferType bufferType) {
+        String string = "\u00e9\u00e9\u00e9\u00e9\u20ac\ud83d\ude00";
+        byte[] expected = string.getBytes(CharsetUtil.UTF_8);
+        ByteBuf buf = buffer(bufferType, 4);
+        try {
+            assertEquals(expected.length, ByteBufUtil.reserveAndWriteUtf8(buf, string, 1));
+            assertThat(buf.writerIndex()).isLessThanOrEqualTo(buf.capacity());
+            assertArrayEquals(expected, ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+
+        AsciiString ascii = new AsciiString("abcdefghijkl");
+        buf = buffer(bufferType, 4);
+        try {
+            assertEquals(ascii.length(), ByteBufUtil.reserveAndWriteUtf8(buf, ascii, 1));
+            assertThat(buf.writerIndex()).isLessThanOrEqualTo(buf.capacity());
+            assertArrayEquals(ascii.toByteArray(), ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesWithEnoughRoom(BufferType bufferType) {
+        String string = "\u00e9\u20ac";
+        byte[] expected = string.getBytes(CharsetUtil.UTF_8);
+        // The buffer has room for the worst case, so the bytes are not counted.
+        ByteBuf buf = buffer(bufferType, 16);
+        try {
+            assertEquals(expected.length, ByteBufUtil.reserveAndWriteUtf8(buf, string, 0));
+            assertArrayEquals(expected, ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8NegativeReservedBytes(BufferType bufferType) {
+        final ByteBuf buf = buffer(bufferType, 16);
+        try {
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(buf, "abc", -1);
+                }
+            });
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(buf, "abc", 0, 3, -1);
+                }
+            });
+            assertEquals(0, buf.writerIndex());
+        } finally {
+            buf.release();
+        }
+    }
+
     @Test
     public void testUtf8BytesSubsequence() {
         String usAscii = "Some UTF-8 like äÄ∏ŒŒ";
@@ -750,10 +977,8 @@ public class ByteBufUtilTest {
         for (int [] range : INVALID_RANGES) {
             ByteBuf buf = buffer(bufferType, 16);
             try {
-                method.invoke(buf, "Some UTF-8 like äÄ∏ŒŒ", range[0], range[1]);
-                fail("Did not throw IndexOutOfBoundsException for range (" + range[0] + ", " + range[1] + ")");
-            } catch (IndexOutOfBoundsException iiobe) {
-                // expected
+                assertThrows(IndexOutOfBoundsException.class, () ->
+                        method.invoke(buf, "Some UTF-8 like äÄ∏ŒŒ", range[0], range[1]));
             } finally {
                 assertFalse(buf.isReadable());
                 buf.release();
@@ -816,7 +1041,7 @@ public class ByteBufUtilTest {
     @ParameterizedTest(name = PARAMETERIZED_NAME)
     @MethodSource("noUnsafe")
     public void testToStringDoesNotThrowIndexOutOfBounds(BufferType bufferType) {
-        CompositeByteBuf buffer = Unpooled.compositeBuffer();
+        CompositeByteBuf buffer = compositeByteBuf(bufferType);
         try {
             byte[] bytes = "1234".getBytes(CharsetUtil.UTF_8);
             buffer.addComponent(buffer(bufferType, bytes.length).writeBytes(bytes));
@@ -905,12 +1130,8 @@ public class ByteBufUtilTest {
                     {1, 5},
             };
             for (int[] pair : invalidIndexLengthPairs) {
-                try {
-                    ByteBufUtil.isText(buffer, pair[0], pair[1], CharsetUtil.US_ASCII);
-                    fail("Expected IndexOutOfBoundsException");
-                } catch (IndexOutOfBoundsException e) {
-                    // expected
-                }
+                assertThrows(IndexOutOfBoundsException.class, () ->
+                        ByteBufUtil.isText(buffer, pair[0], pair[1], CharsetUtil.US_ASCII));
             }
         } finally {
             buffer.release();

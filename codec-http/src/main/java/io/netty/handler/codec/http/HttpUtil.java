@@ -45,7 +45,7 @@ public final class HttpUtil {
 
     /**
      * Determine if a uri is in origin-form according to
-     * <a href="https://tools.ietf.org/html/rfc7230#section-5.3">rfc7230, 5.3</a>.
+     * <a href="https://datatracker.ietf.org/doc/html/rfc9112#section-3.2.1">RFC 9112, 3.2.1</a>.
      */
     public static boolean isOriginForm(URI uri) {
         return isOriginForm(uri.toString());
@@ -53,7 +53,7 @@ public final class HttpUtil {
 
     /**
      * Determine if a string uri is in origin-form according to
-     * <a href="https://tools.ietf.org/html/rfc7230#section-5.3">rfc7230, 5.3</a>.
+     * <a href="https://datatracker.ietf.org/doc/html/rfc9112#section-3.2.1">RFC 9112, 3.2.1</a>.
      */
     public static boolean isOriginForm(String uri) {
         return uri.startsWith("/");
@@ -61,7 +61,7 @@ public final class HttpUtil {
 
     /**
      * Determine if a uri is in asterisk-form according to
-     * <a href="https://tools.ietf.org/html/rfc7230#section-5.3">rfc7230, 5.3</a>.
+     * <a href="https://datatracker.ietf.org/doc/html/rfc9112#section-3.2.4">RFC 9112, 3.2.4</a>.
      */
     public static boolean isAsteriskForm(URI uri) {
         return isAsteriskForm(uri.toString());
@@ -69,16 +69,56 @@ public final class HttpUtil {
 
     /**
      * Determine if a string uri is in asterisk-form according to
-     * <a href="https://tools.ietf.org/html/rfc7230#section-5.3">rfc7230, 5.3</a>.
+     * <a href="https://datatracker.ietf.org/doc/html/rfc9112#section-3.2.4">RFC 9112, 3.2.4</a>.
      */
     public static boolean isAsteriskForm(String uri) {
         return "*".equals(uri);
     }
 
+    static void validateRequestLineTokens(HttpMethod method, String uri) {
+        // The HttpVersion class does its own validation, and it's not possible for subclasses to circumvent it.
+        // The HttpMethod class does its own validation, but subclasses might circumvent it.
+        if (method.getClass() != HttpMethod.class) {
+            if (!isEncodingSafeStartLineToken(method.asciiName())) {
+                throw new IllegalArgumentException(
+                        "The HTTP method name contain illegal characters: " + method.asciiName());
+            }
+        }
+
+        if (!isEncodingSafeStartLineToken(uri)) {
+            throw new IllegalArgumentException("The URI contain illegal characters: " + uri);
+        }
+    }
+
+    /**
+     * Validate that the given request line token is safe for verbatim encoding to the network.
+     * This does not fully check that the token – HTTP method, version, or URI – is valid and formatted correctly.
+     * Only that the token does not contain characters that would break or
+     * desynchronize HTTP message parsing of the start line wherein the token would be included.
+     * <p>
+     * See <a href="https://datatracker.ietf.org/doc/html/rfc9112#name-request-line">RFC 9112, 3.</a>
+     *
+     * @param token The token to check.
+     * @return {@code true} if the token is safe to encode verbatim into the HTTP message output stream,
+     * otherwise {@code false}.
+     */
+    public static boolean isEncodingSafeStartLineToken(CharSequence token) {
+        int lenBytes = token.length();
+        for (int i = 0; i < lenBytes; i++) {
+            char ch = token.charAt(i);
+            // Reject all control characters (0x00-0x1F), SP (0x20) and DEL (0x7F).
+            // Lenient parsers may treat any of these (e.g. HTAB, VT, FF, bare CR) as separators in the start line,
+            // and C-string based parsers will truncate at NUL.
+            if (ch <= ' ' || ch == 0x7F) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Returns {@code true} if and only if the connection can remain open and
-     * thus 'kept alive'.  This methods respects the value of the.
-     *
+     * thus 'kept alive'. This method respects the value of the
      * {@code "Connection"} header first and then the return value of
      * {@link HttpVersion#isKeepAliveDefault()}.
      */
@@ -244,9 +284,11 @@ public final class HttpUtil {
 
     /**
      * Sets the {@code "Content-Length"} header.
+     *
+     * @throws IllegalArgumentException if {@code length} is negative
      */
     public static void setContentLength(HttpMessage message, long length) {
-        message.headers().set(HttpHeaderNames.CONTENT_LENGTH, length);
+        message.headers().set(HttpHeaderNames.CONTENT_LENGTH, checkPositiveOrZero(length, "length"));
     }
 
     public static boolean isContentLengthSet(HttpMessage m) {
@@ -408,6 +450,18 @@ public final class HttpUtil {
         if (contentTypeValue != null) {
             CharSequence charsetRaw = getCharsetAsSequence(contentTypeValue);
             if (charsetRaw != null) {
+                // Remove only the trailing optional whitespace (OWS) that RFC 9110 allows before
+                // the semicolon starting the next parameter, see
+                // https://www.rfc-editor.org/rfc/rfc9110#section-5.6.6
+                // Leading whitespace after '=' is not grammar-legal and is deliberately kept, so
+                // such values keep failing the charset lookup below.
+                int end = charsetRaw.length();
+                while (end > 0 && isOws(charsetRaw.charAt(end - 1))) {
+                    end--;
+                }
+                if (end < charsetRaw.length()) {
+                    charsetRaw = charsetRaw.subSequence(0, end);
+                }
                 if (charsetRaw.length() > 2) { // at least contains 2 quotes(")
                     if (charsetRaw.charAt(0) == '"' && charsetRaw.charAt(charsetRaw.length() - 1) == '"') {
                         charsetRaw = charsetRaw.subSequence(1, charsetRaw.length() - 1);
@@ -421,6 +475,14 @@ public final class HttpUtil {
             }
         }
         return defaultCharset;
+    }
+
+    /**
+     * Whether the given character is optional whitespace (OWS) as defined by
+     * <a href="https://www.rfc-editor.org/rfc/rfc9110#section-5.6.3">RFC 9110 section 5.6.3</a>.
+     */
+    private static boolean isOws(char c) {
+        return c == ' ' || c == '\t';
     }
 
     /**
@@ -527,7 +589,13 @@ public final class HttpUtil {
 
         int indexOfSemicolon = AsciiString.indexOfIgnoreCaseAscii(contentTypeValue, SEMICOLON, 0);
         if (indexOfSemicolon != AsciiString.INDEX_NOT_FOUND) {
-            return contentTypeValue.subSequence(0, indexOfSemicolon);
+            // Remove the trailing optional whitespace (OWS) that RFC 9110 allows before the semicolon
+            // starting the next parameter, see https://www.rfc-editor.org/rfc/rfc9110#section-8.3.1
+            int end = indexOfSemicolon;
+            while (end > 0 && isOws(contentTypeValue.charAt(end - 1))) {
+                end--;
+            }
+            return contentTypeValue.subSequence(0, end);
         } else {
             return contentTypeValue.length() > 0 ? contentTypeValue : null;
         }
@@ -560,13 +628,13 @@ public final class HttpUtil {
      * general use, but is here to be shared between HTTP/1 and HTTP/2 parsing.
      *
      * @param contentLengthFields the content-length header fields.
-     * @param isHttp10OrEarlier {@code true} if we are handling HTTP/1.0 or earlier
+     * @param isHttp10OrEarlier unused
      * @param allowDuplicateContentLengths {@code true}  if multiple, identical-value content lengths should be allowed.
      * @return the normalized content length from the headers or {@code -1} if the fields were empty.
      * @throws IllegalArgumentException if the content-length fields are not valid
      */
     public static long normalizeAndGetContentLength(
-            List<? extends CharSequence> contentLengthFields, boolean isHttp10OrEarlier,
+            List<? extends CharSequence> contentLengthFields, @SuppressWarnings("unused") boolean isHttp10OrEarlier,
             boolean allowDuplicateContentLengths) {
         if (contentLengthFields.isEmpty()) {
             return -1;
@@ -589,7 +657,7 @@ public final class HttpUtil {
         boolean multipleContentLengths =
                 contentLengthFields.size() > 1 || firstField.indexOf(COMMA) >= 0;
 
-        if (multipleContentLengths && !isHttp10OrEarlier) {
+        if (multipleContentLengths) {
             if (allowDuplicateContentLengths) {
                 // Find and enforce that all Content-Length values are the same
                 String firstValue = null;
@@ -674,8 +742,10 @@ public final class HttpUtil {
      */
     private static int validateCharSequenceToken(CharSequence token) {
         for (int i = 0, len = token.length(); i < len; i++) {
-            byte value = (byte) token.charAt(i);
-            if (!isValidTokenChar(value)) {
+            int value = token.charAt(i);
+            // 1. Check for truncation (anything above 255)
+            // 2. Check against the BitSet (isValidTokenChar handles 128-255 via bit < 0)
+            if (value > 0xFF || !isValidTokenChar((byte) value)) {
                 return i;
             }
         }
@@ -759,18 +829,17 @@ public final class HttpUtil {
     //        .bits('-', '.', '_', '~') // Unreserved characters.
     //        .bits('!', '#', '$', '%', '&', '\'', '*', '+', '^', '`', '|'); // Token special characters.
 
-    //this constants calculated by the above code
+    // This constants calculated by the above code
     private static final long TOKEN_CHARS_HIGH = 0x57ffffffc7fffffeL;
     private static final long TOKEN_CHARS_LOW = 0x3ff6cfa00000000L;
 
-    private static boolean isValidTokenChar(byte bit) {
-        if (bit < 0) {
+    static boolean isValidTokenChar(byte octet) {
+        if (octet < 0) {
             return false;
         }
-        if (bit < 64) {
-            return 0 != (TOKEN_CHARS_LOW & 1L << bit);
+        if (octet < 64) {
+            return 0 != (TOKEN_CHARS_LOW & 1L << octet);
         }
-        return 0 != (TOKEN_CHARS_HIGH & 1L << bit - 64);
+        return 0 != (TOKEN_CHARS_HIGH & 1L << octet - 64);
     }
-
 }

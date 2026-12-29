@@ -19,6 +19,7 @@ import io.netty.util.collection.@K@ObjectMap.PrimitiveEntry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -101,6 +103,27 @@ public class @K@ObjectHashMapTest {
         }
         assertTrue(map.isEmpty());
         assertEquals(0, map.size());
+    }
+
+    @Test
+    public void iteratorRemoveShouldNotReturnEntriesTwice() {
+        map = new @K@ObjectHashMap<Value>(8);
+        // 6 and 14 both hash to index 6, so 14 is stored at index 7. 15 hashes to index 7 and wraps around to index 0.
+        map.put((@O@)(@k@) 6, new Value("A"));
+        map.put((@O@)(@k@) 14, new Value("B"));
+        map.put((@O@)(@k@) 15, new Value("C"));
+        Set<@O@> keys = new HashSet<@O@>();
+        Iterator<PrimitiveEntry<Value>> itr = map.entries().iterator();
+        while (itr.hasNext()) {
+            @k@ key = itr.next().key();
+            assertTrue(keys.add(key));
+            if (key != 15) {
+                itr.remove();
+            }
+        }
+        assertEquals(3, keys.size());
+        assertEquals(1, map.size());
+        assertNotNull(map.get((@O@)(@k@) 15));
     }
 
     @Test
@@ -433,6 +456,22 @@ public class @K@ObjectHashMapTest {
     }
 
     @Test
+    public void entryShouldCompareByKeyAndValue() {
+        @k@ key = 1;
+        map.put(key, new Value("v1"));
+        Map.Entry<@O@, Value> entry = map.entrySet().iterator().next();
+        Map.Entry<@O@, Value> expected = new SimpleImmutableEntry<>(key, new Value("v1"));
+
+        assertThat(entry).isEqualTo(expected).hasSameHashCodeAs(expected);
+        assertThat(entry).isNotEqualTo(new SimpleImmutableEntry<>((@k@) 2, new Value("v1")));
+        assertThat(entry).isNotEqualTo(new SimpleImmutableEntry<>(key, new Value("v2")));
+
+        entry.setValue(null);
+        expected = new SimpleImmutableEntry<>(key, null);
+        assertThat(entry).isEqualTo(expected).hasSameHashCodeAs(expected);
+    }
+
+    @Test
     public void keysShouldBeReturned() {
         @k@ k1 = 1;
         @k@ k2 = 2;
@@ -459,6 +498,16 @@ public class @K@ObjectHashMapTest {
             assertTrue(found.add(key));
         }
         assertEquals(expected, found);
+    }
+
+    @Test
+    public void keySetRemoveShouldReturnTrueForNullValue() {
+        @k@ key = 1;
+        map.put(key, null);
+
+        assertTrue(map.keySet().remove(key));
+        assertFalse(map.containsKey(key));
+        assertFalse(map.keySet().remove(key));
     }
 
     @Test
@@ -510,6 +559,21 @@ public class @K@ObjectHashMapTest {
                 }
             }
         }
+    }
+
+    @Test
+    public void equalsShouldDistinguishNullValueFromMissingKey() {
+        @K@ObjectHashMap<Value> other = new @K@ObjectHashMap<Value>();
+        map.put((@k@) 1, null);
+        other.put((@k@) 2, null);
+        assertFalse(map.equals(other));
+
+        other.clear();
+        other.put((@k@) 1, null);
+        assertTrue(map.equals(other));
+
+        other.put((@k@) 1, new Value("v"));
+        assertFalse(map.equals(other));
     }
 
     @Test

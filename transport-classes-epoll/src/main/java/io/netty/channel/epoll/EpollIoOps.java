@@ -51,6 +51,12 @@ public final class EpollIoOps implements IoOps {
 
     public static final EpollIoOps EPOLLET = new EpollIoOps(Native.EPOLLET);
 
+    /**
+     * Special {@link EpollIoOps} which basically means we are not interested in any event and so should remove the
+     * fd from underlying epoll fd.
+     */
+    public static final EpollIoOps NONE = new EpollIoOps(0);
+
     static final int EPOLL_ERR_OUT_MASK = EpollIoOps.EPOLLERR.value | EpollIoOps.EPOLLOUT.value;
     static final int EPOLL_ERR_IN_MASK = EpollIoOps.EPOLLERR.value | EpollIoOps.EPOLLIN.value;
     static final int EPOLL_RDHUP_MASK = EpollIoOps.EPOLLRDHUP.value;
@@ -59,13 +65,21 @@ public final class EpollIoOps implements IoOps {
     private static final EpollIoEvent[] EVENTS;
 
     static {
-        EpollIoOps all = new EpollIoOps(EPOLLOUT.value | EPOLLIN.value | EPOLLERR.value | EPOLLRDHUP.value);
-        EVENTS = new EpollIoEvent[all.value + 1];
+        int all = EPOLLOUT.value | EPOLLIN.value | EPOLLERR.value | EPOLLRDHUP.value;
+        EVENTS = new EpollIoEvent[all + 1];
+        addToArray(EVENTS, NONE);
         addToArray(EVENTS, EPOLLOUT);
         addToArray(EVENTS, EPOLLIN);
         addToArray(EVENTS, EPOLLERR);
         addToArray(EVENTS, EPOLLRDHUP);
-        addToArray(EVENTS, all);
+        // Also cache every combination of the flags above, as combinations are what channels usually register
+        // interest for (e.g. EPOLLIN | EPOLLRDHUP) and what the kernel reports when multiple events are ready at once.
+        // This iterates over all non-empty subsets of the bits in 'all'.
+        for (int value = all; value != 0; value = (value - 1) & all) {
+            if (EVENTS[value] == null) {
+                addToArray(EVENTS, new EpollIoOps(value));
+            }
+        }
     }
 
     private static void addToArray(EpollIoEvent[] array, EpollIoOps ops) {
@@ -161,7 +175,7 @@ public final class EpollIoOps implements IoOps {
     }
 
     static EpollIoEvent eventOf(int value) {
-        if (value > 0 && value < EVENTS.length) {
+        if (value >= 0 && value < EVENTS.length) {
             EpollIoEvent event = EVENTS[value];
             if (event != null) {
                 return event;

@@ -74,6 +74,7 @@ public final class ByteBufUtil {
 
     static final int WRITE_CHUNK_SIZE = 8192;
     static final ByteBufAllocator DEFAULT_ALLOCATOR;
+    private static final boolean SWAR_UNALIGNED = PlatformDependent.canUnalignedAccess();
 
     static {
         String allocType = SystemPropertyUtil.get(
@@ -251,7 +252,7 @@ public final class ByteBufUtil {
         int n = haystack.readableBytes();
         int m = needle.readableBytes();
         if (m == 0) {
-            return 0;
+            return haystack.readerIndex();
         }
 
         // When the needle has only one byte that can be read,
@@ -325,15 +326,16 @@ public final class ByteBufUtil {
     }
 
     private static long maxSuf(ByteBuf x, int m, int start, boolean isSuffix) {
+        // j, k, ms and p are relative to start (the reader index of the needle), like the indexes in indexOf(...)
         int p = 1;
         int ms = -1;
-        int j = start;
+        int j = 0;
         int k = 1;
         byte a;
         byte b;
         while (j + k < m) {
-            a = x.getByte(j + k);
-            b = x.getByte(ms + k);
+            a = x.getByte(start + j + k);
+            b = x.getByte(start + ms + k);
             boolean suffix = isSuffix ? a < b : a > b;
             if (suffix) {
                 j += k;
@@ -576,10 +578,10 @@ public final class ByteBufUtil {
         }
         final int length = toIndex - fromIndex;
         buffer.checkIndex(fromIndex, length);
-        if (!PlatformDependent.isUnaligned()) {
+        if (!SWAR_UNALIGNED) {
             return linearFirstIndexOf(buffer, fromIndex, toIndex, value);
         }
-        assert PlatformDependent.isUnaligned();
+        assert SWAR_UNALIGNED;
         int offset = fromIndex;
         final int byteCount = length & 7;
         if (byteCount > 0) {
@@ -729,7 +731,7 @@ public final class ByteBufUtil {
         }
         final int length = fromIndex - toIndex;
         buffer.checkIndex(toIndex, length);
-        if (!PlatformDependent.isUnaligned()) {
+        if (!SWAR_UNALIGNED) {
             return linearLastIndexOf(buffer, fromIndex, toIndex, value);
         }
         final int longCount = length >>> 3;
@@ -858,12 +860,19 @@ public final class ByteBufUtil {
      * Encode a {@link CharSequence} in <a href="https://en.wikipedia.org/wiki/UTF-8">UTF-8</a> and write
      * it into {@code reserveBytes} of a {@link ByteBuf}.
      * <p>
-     * The {@code reserveBytes} must be computed (ie eagerly using {@link #utf8MaxBytes(CharSequence)}
-     * or exactly with {@link #utf8Bytes(CharSequence)}) to ensure this method to not fail: for performance reasons
-     * the index checks will be performed using just {@code reserveBytes}.<br>
+     * The {@code reserveBytes} should be computed (ie eagerly using {@link #utf8MaxBytes(CharSequence)}
+     * or exactly with {@link #utf8Bytes(CharSequence)}): for performance reasons the buffer is made writable for
+     * {@code reserveBytes} first. If the encoded bytes may not fit, they are counted and the buffer is expanded
+     * further if {@code reserveBytes} is too small. The chars of {@code seq} must not change while it is written,
+     * otherwise more bytes than were counted may be written.<br>
      * This method returns the actual number of bytes written.
+     *
+     * @throws IllegalArgumentException if {@code reserveBytes} is negative
+     * @throws IndexOutOfBoundsException if the buffer can not be expanded to fit {@code reserveBytes} or the encoded
+     * bytes
      */
     public static int reserveAndWriteUtf8(ByteBuf buf, CharSequence seq, int reserveBytes) {
+        checkPositiveOrZero(reserveBytes, "reserveBytes");
         return reserveAndWriteUtf8Seq(buf, seq, 0, seq.length(), reserveBytes);
     }
 
@@ -873,8 +882,12 @@ public final class ByteBufUtil {
      * subsequence object allocation if possible.
      *
      * @return actual number of bytes written
+     * @throws IllegalArgumentException if {@code reserveBytes} is negative
+     * @throws IndexOutOfBoundsException if the buffer can not be expanded to fit {@code reserveBytes} or the encoded
+     * bytes
      */
     public static int reserveAndWriteUtf8(ByteBuf buf, CharSequence seq, int start, int end, int reserveBytes) {
+        checkPositiveOrZero(reserveBytes, "reserveBytes");
         return reserveAndWriteUtf8Seq(buf, checkCharSequenceBounds(seq, start, end), start, end, reserveBytes);
     }
 
@@ -886,7 +899,26 @@ public final class ByteBufUtil {
             } else if (buf instanceof AbstractByteBuf) {
                 AbstractByteBuf byteBuf = (AbstractByteBuf) buf;
                 byteBuf.ensureWritable0(reserveBytes);
-                int written = writeUtf8(byteBuf, byteBuf.writerIndex, reserveBytes, seq, start, end);
+                // The fast-path writers do not check bounds, so the encoded bytes must fit even if reserveBytes is
+                // too small. Only count the bytes if the worst case does not fit already.
+                int length = end - start;
+                if ((long) byteBuf.capacity() - byteBuf.writerIndex < (long) length * MAX_BYTES_PER_CHAR_UTF8) {
+                    if (length > Integer.MAX_VALUE / MAX_BYTES_PER_CHAR_UTF8 && !(seq instanceof AsciiString)) {
+                        // The count could overflow, so use the slow path, which checks the bounds. The count of an
+                        // AsciiString can not overflow, and the slow path would encode its bytes differently.
+                        byte[] bytes = seq.subSequence(start, end).toString().getBytes(CharsetUtil.UTF_8);
+                        byteBuf.writeBytes(bytes);
+                        return bytes.length;
+                    }
+                    int bytes = utf8ByteCount(seq, start, end);
+                    if (bytes > reserveBytes) {
+                        byteBuf.ensureWritable0(bytes);
+                    }
+                }
+                // The encoded bytes fit into the writable bytes now. Pass all of them as some writers use the
+                // reserved bytes as their limit.
+                int written = writeUtf8(byteBuf, byteBuf.writerIndex, byteBuf.capacity() - byteBuf.writerIndex,
+                        seq, start, end);
                 byteBuf.writerIndex += written;
                 return written;
             } else if (buf instanceof WrappedByteBuf) {
@@ -923,8 +955,7 @@ public final class ByteBufUtil {
             if (buffer.hasArray()) {
                 return safeArrayWriteUtf8(buffer.array(), buffer.arrayOffset() + writerIndex, seq, start, end);
             }
-            if (buffer.isDirect()) {
-                assert buffer.nioBufferCount() == 1;
+            if (buffer.isDirect() && buffer.nioBufferCount() == 1) {
                 final ByteBuffer internalDirectBuffer = buffer.internalNioBuffer(writerIndex, reservedBytes);
                 final int bufferPosition = internalDirectBuffer.position();
                 return safeDirectWriteUtf8(internalDirectBuffer, bufferPosition, seq, start, end);
@@ -984,7 +1015,8 @@ public final class ByteBufUtil {
                 char c2 = seq.charAt(i);
                 if (!Character.isLowSurrogate(c2)) {
                     buffer.put(writerIndex++, WRITE_UTF_UNKNOWN);
-                    buffer.put(writerIndex++, Character.isHighSurrogate(c2)? WRITE_UTF_UNKNOWN : (byte) c2);
+                    // c has no low surrogate, so encode c2 on its own in the next iteration.
+                    i--;
                 } else {
                     int codePoint = Character.toCodePoint(c, c2);
                     // See https://www.unicode.org/versions/Unicode7.0.0/ch03.pdf#G2630.
@@ -1031,7 +1063,8 @@ public final class ByteBufUtil {
                 char c2 = seq.charAt(i);
                 if (!Character.isLowSurrogate(c2)) {
                     buffer._setByte(writerIndex++, WRITE_UTF_UNKNOWN);
-                    buffer._setByte(writerIndex++, Character.isHighSurrogate(c2)? WRITE_UTF_UNKNOWN : c2);
+                    // c has no low surrogate, so encode c2 on its own in the next iteration.
+                    i--;
                 } else {
                     int codePoint = Character.toCodePoint(c, c2);
                     // See https://www.unicode.org/versions/Unicode7.0.0/ch03.pdf#G2630.
@@ -1074,7 +1107,8 @@ public final class ByteBufUtil {
                 // and increase the chance to inline CharSequence::charAt instead
                 if (!Character.isLowSurrogate(c2)) {
                     buffer[writerIndex++] = WRITE_UTF_UNKNOWN;
-                    buffer[writerIndex++] = (byte) (Character.isHighSurrogate(c2)? WRITE_UTF_UNKNOWN : c2);
+                    // c has no low surrogate, so encode c2 on its own in the next iteration.
+                    i--;
                 } else {
                     int codePoint = Character.toCodePoint(c, c2);
                     // See https://www.unicode.org/versions/Unicode7.0.0/ch03.pdf#G2630.
@@ -1120,8 +1154,8 @@ public final class ByteBufUtil {
                 // and increase the chance to inline CharSequence::charAt instead
                 if (!Character.isLowSurrogate(c2)) {
                     PlatformDependent.putByte(buffer, writerOffset++, WRITE_UTF_UNKNOWN);
-                    PlatformDependent.putByte(buffer, writerOffset++,
-                                              (byte) (Character.isHighSurrogate(c2)? WRITE_UTF_UNKNOWN : c2));
+                    // c has no low surrogate, so encode c2 on its own in the next iteration.
+                    i--;
                 } else {
                     int codePoint = Character.toCodePoint(c, c2);
                     // See https://www.unicode.org/versions/Unicode7.0.0/ch03.pdf#G2630.
@@ -1141,9 +1175,18 @@ public final class ByteBufUtil {
 
     /**
      * Returns max bytes length of UTF8 character sequence of the given length.
+     * <p>
+     * The result overflows if {@code seqLength} is greater than {@code Integer.MAX_VALUE / 3}.
      */
     public static int utf8MaxBytes(final int seqLength) {
         return seqLength * MAX_BYTES_PER_CHAR_UTF8;
+    }
+
+    /**
+     * Returns {@code true} if {@link #utf8MaxBytes(CharSequence)} does not overflow for {@code seq}.
+     */
+    static boolean isUtf8MaxBytesInRange(CharSequence seq) {
+        return seq instanceof AsciiString || seq.length() <= Integer.MAX_VALUE / MAX_BYTES_PER_CHAR_UTF8;
     }
 
     /**
@@ -1211,8 +1254,9 @@ public final class ByteBufUtil {
                     break;
                 }
                 if (!Character.isLowSurrogate(seq.charAt(i))) {
-                    // WRITE_UTF_UNKNOWN + (Character.isHighSurrogate(c2) ? WRITE_UTF_UNKNOWN : c2)
-                    encodedLength += 2;
+                    // WRITE_UTF_UNKNOWN, the next character is counted on its own in the next iteration
+                    encodedLength++;
+                    i--;
                     continue;
                 }
                 // See https://www.unicode.org/versions/Unicode7.0.0/ch03.pdf#G2630.
@@ -1349,6 +1393,11 @@ public final class ByteBufUtil {
 
     @SuppressWarnings("deprecation")
     static String decodeString(ByteBuf src, int readerIndex, int len, Charset charset) {
+        int capacity = src.capacity();
+        if (isOutOfBounds(readerIndex, len, capacity)) {
+            throw new IndexOutOfBoundsException("expected: " + "0 <= index(" + readerIndex + ") <= index + length("
+                    + len + ") <= " + "buf.capacity(" + capacity + ')');
+        }
         if (len == 0) {
             return StringUtil.EMPTY_STRING;
         }
@@ -1514,7 +1563,7 @@ public final class ByteBufUtil {
     private static final class HexUtil {
 
         private static final char[] BYTE2CHAR = new char[256];
-        private static final char[] HEXDUMP_TABLE = new char[256 * 4];
+        private static final char[] HEXDUMP_TABLE = new char[256 * 2];
         private static final String[] HEXPADDING = new String[16];
         private static final String[] HEXDUMP_ROWPREFIXES = new String[65536 >>> 4];
         private static final String[] BYTE2HEX = new String[256];

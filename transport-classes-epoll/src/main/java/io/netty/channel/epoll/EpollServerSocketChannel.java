@@ -33,8 +33,7 @@ import static io.netty.channel.epoll.Native.IS_SUPPORTING_TCP_FASTOPEN_SERVER;
 import static io.netty.channel.unix.NativeInetAddress.address;
 
 /**
- * {@link ServerSocketChannel} implementation that uses linux EPOLL Edge-Triggered Mode for
- * maximal performance.
+ * {@link ServerSocketChannel} implementation that uses linux EPOLL.
  */
 public final class EpollServerSocketChannel extends AbstractEpollServerChannel implements ServerSocketChannel {
 
@@ -84,6 +83,8 @@ public final class EpollServerSocketChannel extends AbstractEpollServerChannel i
         }
         socket.listen(config.getBacklog());
         active = true;
+        // We now listen for new connections, submit the ops so we receive events.
+        submitCurrentOps();
     }
 
     @Override
@@ -103,7 +104,22 @@ public final class EpollServerSocketChannel extends AbstractEpollServerChannel i
 
     @Override
     protected Channel newChildChannel(int fd, byte[] address, int offset, int len) throws Exception {
-        return new EpollSocketChannel(this, new LinuxSocket(fd), address(address, offset, len));
+        LinuxSocket accepted = new LinuxSocket(fd);
+        boolean success = false;
+        try {
+            Channel channel = new EpollSocketChannel(this, accepted, address(address, offset, len));
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    accepted.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
+        }
     }
 
     Collection<InetAddress> tcpMd5SigAddresses() {

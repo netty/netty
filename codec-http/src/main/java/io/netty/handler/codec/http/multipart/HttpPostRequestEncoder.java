@@ -45,7 +45,8 @@ import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.ListIterator;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.Locale;
+import java.util.UUID;
 
 import static io.netty.buffer.Unpooled.wrappedBuffer;
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
@@ -282,8 +283,9 @@ public class HttpPostRequestEncoder implements ChunkedInput<HttpContent> {
      * @return a newly generated Delimiter (either for DATA or MIXED)
      */
     private static String getNewMultipartDelimiter() {
-        // construct a generated delimiter
-        return Long.toHexString(ThreadLocalRandom.current().nextLong());
+        // construct a generated delimiter. It must not be predictable, as whoever can guess it can inject
+        // additional parts through the content of a part, so use a random UUID, which comes from SecureRandom.
+        return UUID.randomUUID().toString().replace("-", "");
     }
 
     /**
@@ -440,7 +442,11 @@ public class HttpPostRequestEncoder implements ChunkedInput<HttpContent> {
         if (headerFinalized) {
             throw new ErrorDataEncoderException("Cannot add value once finalized");
         }
-        bodyListDatas.add(checkNotNull(data, "data"));
+        checkNotNull(data, "data");
+        if (isMultipart) {
+            checkMultipartName(data.getName());
+        }
+        bodyListDatas.add(data);
         if (!isMultipart) {
             if (data instanceof Attribute) {
                 Attribute attribute = (Attribute) data;
@@ -504,9 +510,9 @@ public class HttpPostRequestEncoder implements ChunkedInput<HttpContent> {
                 internal.addValue("\r\n--" + multipartMixedBoundary + "--");
                 multipartHttpDatas.add(internal);
                 multipartMixedBoundary = null;
-                currentFileUpload = null;
                 duringMixedMode = false;
             }
+            currentFileUpload = null;
             InternalAttribute internal = new InternalAttribute(charset);
             if (!multipartHttpDatas.isEmpty()) {
                 // previously a data field so CRLF
@@ -753,7 +759,12 @@ public class HttpPostRequestEncoder implements ChunkedInput<HttpContent> {
             headers.remove(HttpHeaderNames.CONTENT_TYPE);
             for (String contentType : contentTypes) {
                 // "multipart/form-data; boundary=--89421926422648"
-                String lowercased = contentType.toLowerCase();
+                // toLowerCase() without a Locale would corrupt the comparison under Turkish
+                // (tr_TR) locale, where 'I' -> 'ı' (U+0131): a request that sets
+                // Content-Type: MULTIPART/form-data would lowercase to "multıpart/form-data" and
+                // miss the prefix check, leaving the original header in place alongside the
+                // multipart one this encoder is about to add.
+                String lowercased = contentType.toLowerCase(Locale.US);
                 if (lowercased.startsWith(HttpHeaderValues.MULTIPART_FORM_DATA.toString()) ||
                         lowercased.startsWith(HttpHeaderValues.APPLICATION_X_WWW_FORM_URLENCODED.toString())) {
                     // ignore
@@ -816,6 +827,24 @@ public class HttpPostRequestEncoder implements ChunkedInput<HttpContent> {
      */
     public boolean isChunked() {
         return isChunked;
+    }
+
+    /**
+     * The name is written as a quoted-string in the part's Content-Disposition header, so control characters,
+     * DEL, double-quote and backslash would let it break out of the {@code name} parameter.
+     *
+     * @throws ErrorDataEncoderException
+     *             if the name contains one of these characters
+     */
+    private static void checkMultipartName(String name) throws ErrorDataEncoderException {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < HttpConstants.SP || c == HttpConstants.DEL ||
+                c == HttpConstants.DOUBLE_QUOTE || c == HttpConstants.BACKSLASH) {
+                throw new ErrorDataEncoderException(
+                    String.format("Illegal name character 0x%02x at index %d", (int) c, i));
+            }
+        }
     }
 
     /**
@@ -1258,7 +1287,7 @@ public class HttpPostRequestEncoder implements ChunkedInput<HttpContent> {
 
         @Override
         public FullHttpRequest copy() {
-            return replace(content().copy());
+            return replaceAndReleaseOnFailure(content().copy());
         }
 
         @Override
@@ -1268,7 +1297,7 @@ public class HttpPostRequestEncoder implements ChunkedInput<HttpContent> {
 
         @Override
         public FullHttpRequest retainedDuplicate() {
-            return replace(content().retainedDuplicate());
+            return replaceAndReleaseOnFailure(content().retainedDuplicate());
         }
 
         @Override
@@ -1277,6 +1306,15 @@ public class HttpPostRequestEncoder implements ChunkedInput<HttpContent> {
             duplicate.headers().set(headers());
             duplicate.trailingHeaders().set(trailingHeaders());
             return duplicate;
+        }
+
+        private FullHttpRequest replaceAndReleaseOnFailure(ByteBuf content) {
+            try {
+                return replace(content);
+            } catch (Throwable cause) {
+                content.release();
+                throw cause;
+            }
         }
 
         @Override

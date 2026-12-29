@@ -46,7 +46,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class ReadOnlyDirectByteBufferBufTest {
 
@@ -428,12 +427,7 @@ public class ReadOnlyDirectByteBufferBufTest {
         ByteBuf buf = buffer(allocate(8).asReadOnlyBuffer());
         try {
             assertFalse(buf.hasMemoryAddress());
-            try {
-                buf.memoryAddress();
-                fail();
-            } catch (UnsupportedOperationException expected) {
-                // expected
-            }
+            assertThrows(UnsupportedOperationException.class, () -> buf.memoryAddress());
         } finally {
             buf.release();
         }
@@ -491,6 +485,7 @@ public class ReadOnlyDirectByteBufferBufTest {
     }
 
     @Test
+    @Timeout(30)
     public void testDuplicateReadGatheringByteChannelMultipleThreads() throws Exception {
         final byte[] bytes = new byte[8];
         ThreadLocalRandom.current().nextBytes(bytes);
@@ -506,6 +501,7 @@ public class ReadOnlyDirectByteBufferBufTest {
     }
 
     @Test
+    @Timeout(30)
     public void testSliceReadGatheringByteChannelMultipleThreads() throws Exception {
         final byte[] bytes = new byte[8];
         ThreadLocalRandom.current().nextBytes(bytes);
@@ -521,6 +517,7 @@ public class ReadOnlyDirectByteBufferBufTest {
     }
 
     @Test
+    @Timeout(30)
     public void testDuplicateReadOutputStreamMultipleThreads() throws Exception {
         final byte[] bytes = new byte[8];
         ThreadLocalRandom.current().nextBytes(bytes);
@@ -536,6 +533,7 @@ public class ReadOnlyDirectByteBufferBufTest {
     }
 
     @Test
+    @Timeout(30)
     public void testSliceReadOutputStreamMultipleThreads() throws Exception {
         final byte[] bytes = new byte[8];
         ThreadLocalRandom.current().nextBytes(bytes);
@@ -581,7 +579,7 @@ public class ReadOnlyDirectByteBufferBufTest {
     }
 
     @Test
-    @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(30)
     public void testToStringMultipleThreads1() throws Throwable {
         String expected = "Hello, World!";
         byte[] bytes = expected.getBytes(CharsetUtil.ISO_8859_1);
@@ -597,7 +595,7 @@ public class ReadOnlyDirectByteBufferBufTest {
     }
 
     @Test
-    @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(60)
     public void testCopyMultipleThreads() throws Throwable {
         final ByteBuf buffer = newRandomReadOnlyBuffer();
         try {

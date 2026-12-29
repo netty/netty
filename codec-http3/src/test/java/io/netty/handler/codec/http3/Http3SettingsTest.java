@@ -17,9 +17,12 @@ package io.netty.handler.codec.http3;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.Set;
 import java.util.Spliterator;
 import java.util.Iterator;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 /**
  * unit tests for {@link Http3Settings}.
@@ -46,7 +48,7 @@ public class Http3SettingsTest {
         assertEquals(0L, settings.qpackMaxTableCapacity());
         assertEquals(0L, settings.qpackBlockedStreams());
         assertEquals(Boolean.FALSE, settings.connectProtocolEnabled());
-        assertEquals(Long.MAX_VALUE, settings.maxFieldSectionSize());
+        assertEquals(Http3CodecUtils.DEFAULT_MAX_FIELD_SECTION_SIZE, settings.maxFieldSectionSize());
         assertEquals(Boolean.FALSE, settings.h3DatagramEnabled());
     }
 
@@ -102,6 +104,28 @@ public class Http3SettingsTest {
             count.incrementAndGet();
         }
         assertTrue(count.get() == 2);
+    }
+
+    @Test
+    void testDefaultGet() {
+        Http3Settings settings = new Http3Settings();
+
+        assertNull(settings.get(Http3SettingIdentifier.HTTP3_SETTINGS_MAX_FIELD_SECTION_SIZE.id()));
+
+        assertEquals(Long.MAX_VALUE, settings
+                .getOrDefault(
+                        Http3SettingIdentifier.HTTP3_SETTINGS_MAX_FIELD_SECTION_SIZE.id(),
+                        Long.MAX_VALUE)
+        );
+        assertEquals(Long.MIN_VALUE, settings
+                .getOrDefault(
+                        Http3SettingIdentifier.HTTP3_SETTINGS_MAX_FIELD_SECTION_SIZE.id(),
+                        Long.MIN_VALUE)
+        );
+
+        assertNull(settings.put(Http3SettingIdentifier.HTTP3_SETTINGS_MAX_FIELD_SECTION_SIZE.id(), 1000L));
+
+        assertEquals(1000L, settings.get(Http3SettingIdentifier.HTTP3_SETTINGS_MAX_FIELD_SECTION_SIZE.id()));
     }
 
     @Test
@@ -186,6 +210,38 @@ public class Http3SettingsTest {
     }
 
     @Test
+    void testCustomSettingsNotIgnoredWithValidator() {
+        long customKey = 0xdeadbeefL;
+        Http3Settings settings = new Http3Settings((id, v) -> customKey == id);
+        settings.put(customKey, 123L);
+        assertNotNull(settings.get(customKey));
+    }
+
+    @Test
+    void testCustomSettingsValidatorAllowsAndRejectsMultipleKeys() {
+        Set<Long> allowedKeys = new HashSet<>(Arrays.asList(
+                0xdeadbeefL,
+                0xcafebabeL
+        ));
+
+        long rejectedKey = 0xfeedfaceL;
+
+        Http3Settings settings = new Http3Settings(
+                (id, v) -> allowedKeys.contains(id)
+        );
+
+        // Allowed keys
+        allowedKeys.forEach(key -> {
+            settings.put(key, 1L);
+            assertNotNull(settings.get(key));
+        });
+
+        // Rejected key
+        settings.put(rejectedKey, 1L);
+        assertNull(settings.get(rejectedKey));
+    }
+
+    @Test
     void testDefaultSettingsBuilderPattern() {
         Http3Settings s = new Http3Settings()
                 .qpackMaxTableCapacity(10)
@@ -263,5 +319,47 @@ public class Http3SettingsTest {
     void testCopyFromNullThrows() {
         Http3Settings settings = new Http3Settings();
         assertThrows(NullPointerException.class, () -> settings.putAll(null));
+    }
+
+    @Test
+    void duplicateSettingsValuesInsideFrameTest() {
+        Http3SettingsFrame settingsFrame = new DefaultHttp3SettingsFrame();
+        assertNull(settingsFrame.put(Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY.id(), 100L));
+        assertNull(settingsFrame.put(Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_BLOCKED_STREAMS.id(), 1L));
+        assertNull(settingsFrame.put(Http3SettingIdentifier.HTTP3_SETTINGS_MAX_FIELD_SECTION_SIZE.id(), 128L));
+        assertNull(settingsFrame.put(Http3SettingIdentifier.HTTP3_SETTINGS_ENABLE_CONNECT_PROTOCOL.id(), 0L));
+        assertNull(settingsFrame.put(Http3SettingIdentifier.HTTP3_SETTINGS_H3_DATAGRAM.id(), 1L));
+        //known headers should not contain duplicate so give non-null
+        // which is used in http3framecodec to throw error
+        assertNotNull(settingsFrame.put(Http3SettingIdentifier.HTTP3_SETTINGS_H3_DATAGRAM.id(), 1L));
+        // Ensure we can encode and decode all sizes correctly.
+        // unknown settings id/key will be ignored
+        assertNull(settingsFrame.put(63, 63L));
+        assertNull(settingsFrame.put(16383, 16383L));
+        assertNull(settingsFrame.put(1073741823, 1073741823L));
+        assertNull(settingsFrame.put(4611686018427387903L, 4611686018427387903L));
+        //even duplicates of unknown ignored as we ignore unknown
+        assertNull(settingsFrame.put(4611686018427387903L, 4611686018427387903L));
+    }
+
+    @Test
+    void duplicateSettingsValuesInsideHttp3SettingsTest() {
+        Http3Settings http3Settings = new Http3Settings();
+        assertNull(http3Settings.put(Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY.id(), 100L));
+        assertNull(http3Settings.put(Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_BLOCKED_STREAMS.id(), 1L));
+        assertNull(http3Settings.put(Http3SettingIdentifier.HTTP3_SETTINGS_MAX_FIELD_SECTION_SIZE.id(), 128L));
+        assertNull(http3Settings.put(Http3SettingIdentifier.HTTP3_SETTINGS_ENABLE_CONNECT_PROTOCOL.id(), 0L));
+        assertNull(http3Settings.put(Http3SettingIdentifier.HTTP3_SETTINGS_H3_DATAGRAM.id(), 1L));
+        //known headers should not contain duplicate so give non-null
+        // which is used in http3framecodec to throw error
+        assertNotNull(http3Settings.put(Http3SettingIdentifier.HTTP3_SETTINGS_H3_DATAGRAM.id(), 1L));
+        // Ensure we can encode and decode all sizes correctly.
+        // unknown settings id/key will be ignored
+        assertNull(http3Settings.put(63, 63L));
+        assertNull(http3Settings.put(16383, 16383L));
+        assertNull(http3Settings.put(1073741823, 1073741823L));
+        assertNull(http3Settings.put(4611686018427387903L, 4611686018427387903L));
+        //even duplicates of unknown ignored as we ignore unknown
+        assertNull(http3Settings.put(4611686018427387903L, 4611686018427387903L));
     }
 }

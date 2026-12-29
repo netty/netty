@@ -17,11 +17,15 @@ package io.netty.handler.codec.http.websocketx.extensions.compression;
 
 import static io.netty.handler.codec.http.websocketx.extensions.compression.
         PerMessageDeflateServerExtensionHandshaker.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.netty.handler.codec.http.websocketx.extensions.WebSocketClientExtension;
 import io.netty.handler.codec.http.websocketx.extensions.WebSocketServerExtension;
 import io.netty.handler.codec.http.websocketx.extensions.WebSocketExtensionData;
 
@@ -30,6 +34,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class PerMessageDeflateServerExtensionHandshakerTest {
 
@@ -50,8 +57,8 @@ public class PerMessageDeflateServerExtensionHandshakerTest {
         // test
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionDecoder() instanceof PerMessageDeflateDecoder);
-        assertTrue(extension.newExtensionEncoder() instanceof PerMessageDeflateEncoder);
+        assertInstanceOf(PerMessageDeflateDecoder.class, extension.newExtensionDecoder());
+        assertInstanceOf(PerMessageDeflateEncoder.class, extension.newExtensionEncoder());
 
         // execute
         data = extension.newReponseData();
@@ -71,8 +78,8 @@ public class PerMessageDeflateServerExtensionHandshakerTest {
         // test
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionDecoder() instanceof PerMessageDeflateDecoder);
-        assertTrue(extension.newExtensionEncoder() instanceof PerMessageDeflateEncoder);
+        assertInstanceOf(PerMessageDeflateDecoder.class, extension.newExtensionDecoder());
+        assertInstanceOf(PerMessageDeflateEncoder.class, extension.newExtensionEncoder());
 
         // execute
         data = extension.newReponseData();
@@ -117,8 +124,8 @@ public class PerMessageDeflateServerExtensionHandshakerTest {
         // test
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionDecoder() instanceof PerMessageDeflateDecoder);
-        assertTrue(extension.newExtensionEncoder() instanceof PerMessageDeflateEncoder);
+        assertInstanceOf(PerMessageDeflateDecoder.class, extension.newExtensionDecoder());
+        assertInstanceOf(PerMessageDeflateEncoder.class, extension.newExtensionEncoder());
 
         // execute
         data = extension.newReponseData();
@@ -144,8 +151,8 @@ public class PerMessageDeflateServerExtensionHandshakerTest {
         // test
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionDecoder() instanceof PerMessageDeflateDecoder);
-        assertTrue(extension.newExtensionEncoder() instanceof PerMessageDeflateEncoder);
+        assertInstanceOf(PerMessageDeflateDecoder.class, extension.newExtensionDecoder());
+        assertInstanceOf(PerMessageDeflateEncoder.class, extension.newExtensionEncoder());
 
         // execute
         data = extension.newReponseData();
@@ -172,5 +179,170 @@ public class PerMessageDeflateServerExtensionHandshakerTest {
         // test
         assertEquals(PERMESSAGE_DEFLATE_EXTENSION, data.name());
         assertTrue(data.parameters().isEmpty());
+    }
+
+    @Test
+    public void testClientMaxWindowWithValue() {
+        PerMessageDeflateServerExtensionHandshaker handshaker =
+                new PerMessageDeflateServerExtensionHandshaker(6, true, 10, true, true, 0);
+
+        Map<String, String> parameters = new HashMap<String, String>();
+        parameters.put(CLIENT_MAX_WINDOW, "12");
+
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(PERMESSAGE_DEFLATE_EXTENSION, parameters));
+
+        assertNotNull(extension);
+        assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
+
+        WebSocketExtensionData data = extension.newReponseData();
+        assertEquals(PERMESSAGE_DEFLATE_EXTENSION, data.name());
+        // Server should use the client's requested value (12) not the preferred (10)
+        assertTrue(data.parameters().containsKey(CLIENT_MAX_WINDOW));
+        assertEquals("12", data.parameters().get(CLIENT_MAX_WINDOW));
+    }
+
+    @Test
+    public void testClientMaxWindowWithInvalidValue() {
+        PerMessageDeflateServerExtensionHandshaker handshaker =
+                new PerMessageDeflateServerExtensionHandshaker(6, true, 10, true, true, 0);
+
+        Map<String, String> parameters = new HashMap<String, String>();
+        parameters.put(CLIENT_MAX_WINDOW, "7"); // Below MIN_WINDOW_SIZE (8)
+
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(PERMESSAGE_DEFLATE_EXTENSION, parameters));
+
+        // Handshake should fail when client_max_window_bits is out of range
+        assertNull(extension);
+    }
+
+    @Test
+    public void testServerWindowSizeAdvertisedWhenLowerThanMax() {
+        // Server prefers a 10-bit window; client didn't request server_max_window_bits.
+        // RFC 7692 §7.1.2: server MAY include server_max_window_bits unilaterally.
+        PerMessageDeflateServerExtensionHandshaker handshaker =
+                new PerMessageDeflateServerExtensionHandshaker(6, false, MAX_WINDOW_SIZE,
+                        false, false, 10, 8, 0);
+
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(PERMESSAGE_DEFLATE_EXTENSION,
+                        Collections.<String, String>emptyMap()));
+
+        assertNotNull(extension);
+        WebSocketExtensionData data = extension.newReponseData();
+        assertTrue(data.parameters().containsKey(SERVER_MAX_WINDOW));
+        assertEquals("10", data.parameters().get(SERVER_MAX_WINDOW));
+    }
+
+    @Test
+    public void testServerWindowSizeCapsClientOffer() {
+        // Server limit is 10. Client offers server_max_window_bits=12.
+        // RFC 7692: server accepts with same or smaller value → 10.
+        PerMessageDeflateServerExtensionHandshaker handshaker =
+                new PerMessageDeflateServerExtensionHandshaker(6, true, MAX_WINDOW_SIZE,
+                        false, false, 10, 8, 0);
+
+        Map<String, String> parameters = new HashMap<String, String>();
+        parameters.put(SERVER_MAX_WINDOW, "12");
+
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(PERMESSAGE_DEFLATE_EXTENSION, parameters));
+
+        assertNotNull(extension);
+        WebSocketExtensionData data = extension.newReponseData();
+        assertEquals("10", data.parameters().get(SERVER_MAX_WINDOW));
+    }
+
+    @Test
+    public void testServerWindowSizeHonorsSmallerClientOffer() {
+        // Server limit is 12. Client offers server_max_window_bits=9. Server uses 9.
+        PerMessageDeflateServerExtensionHandshaker handshaker =
+                new PerMessageDeflateServerExtensionHandshaker(6, true, MAX_WINDOW_SIZE,
+                        false, false, 12, 8, 0);
+
+        Map<String, String> parameters = new HashMap<String, String>();
+        parameters.put(SERVER_MAX_WINDOW, "9");
+
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(PERMESSAGE_DEFLATE_EXTENSION, parameters));
+
+        assertNotNull(extension);
+        WebSocketExtensionData data = extension.newReponseData();
+        assertEquals("9", data.parameters().get(SERVER_MAX_WINDOW));
+    }
+
+    @Test
+    public void testServerWindowSizeOutOfRangeRejected() {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new PerMessageDeflateServerExtensionHandshaker(6, true, MAX_WINDOW_SIZE,
+                        false, false, 16, 8, 0);
+            }
+        });
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new PerMessageDeflateServerExtensionHandshaker(6, true, MAX_WINDOW_SIZE,
+                        false, false, 7, 8, 0);
+            }
+        });
+    }
+
+    @Test
+    public void testMemLevelOutOfRangeRejected() {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new PerMessageDeflateServerExtensionHandshaker(6, true, MAX_WINDOW_SIZE,
+                        false, false, MAX_WINDOW_SIZE, 10, 0);
+            }
+        });
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new PerMessageDeflateServerExtensionHandshaker(6, true, MAX_WINDOW_SIZE,
+                        false, false, MAX_WINDOW_SIZE, 0, 0);
+            }
+        });
+    }
+
+    @Test
+    public void testEightBitClientWindowAccepted() {
+        PerMessageDeflateServerExtensionHandshaker handshaker =
+                new PerMessageDeflateServerExtensionHandshaker(6, true, 8, false, false, 0);
+        WebSocketServerExtension extension = handshaker.handshakeExtension(new WebSocketExtensionData(
+                PERMESSAGE_DEFLATE_EXTENSION, Collections.singletonMap(CLIENT_MAX_WINDOW, "8")));
+        assertThat(extension).isNotNull();
+        assertThat(extension.newReponseData().parameters()).containsEntry(CLIENT_MAX_WINDOW, "8");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 8, 9, 15 })
+    public void testNegotiatedWindowCanCompress(int windowSize) throws Exception {
+        PerMessageDeflateServerExtensionHandshaker server =
+                new PerMessageDeflateServerExtensionHandshaker(6, true, MAX_WINDOW_SIZE, false, false, 0);
+        PerMessageDeflateClientExtensionHandshaker client =
+                new PerMessageDeflateClientExtensionHandshaker(6, true, windowSize, false, false, 0);
+        WebSocketServerExtension serverExtension = server.handshakeExtension(client.newRequestData());
+        assertThat(serverExtension).isNotNull();
+        WebSocketClientExtension clientExtension = client.handshakeExtension(serverExtension.newReponseData());
+        assertThat(clientExtension).isNotNull();
+        if (windowSize != MAX_WINDOW_SIZE) {
+            assertThat(serverExtension.newReponseData().parameters())
+                    .containsEntry(SERVER_MAX_WINDOW, Integer.toString(windowSize));
+        }
+        DeflateWindowTestUtil.assertCanCompress(serverExtension, windowSize);
+    }
+
+    @Test
+    public void testConfiguredEightBitServerWindow() throws Exception {
+        PerMessageDeflateServerExtensionHandshaker server = new PerMessageDeflateServerExtensionHandshaker(
+                6, true, MAX_WINDOW_SIZE, false, false, 8, DEFAULT_MEM_LEVEL, 0);
+        WebSocketServerExtension extension = server.handshakeExtension(new WebSocketExtensionData(
+                PERMESSAGE_DEFLATE_EXTENSION, Collections.singletonMap(SERVER_MAX_WINDOW, "15")));
+        assertThat(extension.newReponseData().parameters()).containsEntry(SERVER_MAX_WINDOW, "8");
+        DeflateWindowTestUtil.assertCanCompress(extension, 8);
     }
 }

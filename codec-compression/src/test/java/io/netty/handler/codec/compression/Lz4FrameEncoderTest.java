@@ -22,8 +22,6 @@ import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.ByteBufInputStream;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
@@ -39,6 +37,7 @@ import net.jpountz.xxhash.XXHashFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -59,6 +58,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
+// Uses real sockets with a short timeout, so don't run it concurrently with the CPU heavy tests of this module, see
+// junit-platform.properties.
+@Isolated
 public class Lz4FrameEncoderTest extends AbstractEncoderTest {
     /**
      * For the purposes of this test, if we pass this (very small) size of buffer into
@@ -242,7 +244,7 @@ public class Lz4FrameEncoderTest extends AbstractEncoderTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
     public void writingAfterClosedChannelDoesNotNPE() throws InterruptedException {
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(2, NioIoHandler.newFactory());
         Channel serverChannel = null;
@@ -280,16 +282,13 @@ public class Lz4FrameEncoderTest extends AbstractEncoderTest {
                     final int size = 27;
                     ByteBuf buf = ByteBufAllocator.DEFAULT.buffer(size, size);
                     finalClientChannel.writeAndFlush(buf.writerIndex(buf.writerIndex() + size))
-                            .addListener(new ChannelFutureListener() {
-                        @Override
-                        public void operationComplete(ChannelFuture future) throws Exception {
-                            try {
-                                writeFailCauseRef.set(future.cause());
-                            } finally {
-                                latch.countDown();
-                            }
-                        }
-                    });
+                            .addListener(future -> {
+                                try {
+                                    writeFailCauseRef.set(future.cause());
+                                } finally {
+                                    latch.countDown();
+                                }
+                            });
                 }
             });
             latch.await();

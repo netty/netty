@@ -53,7 +53,6 @@ import io.netty.util.concurrent.Promise;
 import io.netty.util.internal.EmptyArrays;
 import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.StringUtil;
-import io.netty.util.internal.SystemPropertyUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 import org.conscrypt.OpenSSLProvider;
@@ -65,11 +64,9 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.opentest4j.AssertionFailedError;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -136,6 +133,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -550,7 +548,7 @@ public abstract class SSLEngineTest {
         if (clientGroupShutdownFuture != null) {
             clientGroupShutdownFuture.sync();
         }
-        delegatingExecutor.shutdown();
+        assertTrue(delegatingExecutor.shutdownAndAwaitTermination(5, TimeUnit.SECONDS));
         serverException = null;
         clientException = null;
     }
@@ -632,11 +630,7 @@ public abstract class SSLEngineTest {
             serverEngine = wrapEngine(serverSslCtx.newEngine(UnpooledByteBufAllocator.DEFAULT));
 
             // Set the server to only support a single TLSv1.2 cipher
-            final String serverCipher =
-                    // JDK24+ does not support TLS_RSA_* ciphers by default anymore:
-                    // See https://www.java.com/en/configure_crypto.html
-                    PlatformDependent.javaVersion() >= 24 ? "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" :
-                            "TLS_RSA_WITH_AES_128_CBC_SHA";
+            final String serverCipher = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
             serverEngine.setEnabledCipherSuites(new String[] { serverCipher });
 
             // Set the client to only support a single TLSv1.3 cipher
@@ -685,7 +679,7 @@ public abstract class SSLEngineTest {
         mySetupMutualAuth(param, serverCrtFile, serverKeyFile, serverCrtFile, serverKeyPassword,
                           serverCrtFile, clientKeyFile, clientCrtFile, clientKeyPassword);
         assertTrue(serverLatch.await(10, TimeUnit.SECONDS));
-        assertTrue(serverException instanceof SSLHandshakeException);
+        assertInstanceOf(SSLHandshakeException.class, serverException);
     }
 
     @MethodSource("newTestParams")
@@ -701,7 +695,7 @@ public abstract class SSLEngineTest {
         mySetupMutualAuth(param, clientCrtFile, serverKeyFile, serverCrtFile, serverKeyPassword,
                           clientCrtFile, clientKeyFile, clientCrtFile, clientKeyPassword);
         assertTrue(clientLatch.await(10, TimeUnit.SECONDS));
-        assertTrue(clientException instanceof SSLHandshakeException);
+        assertInstanceOf(SSLHandshakeException.class, clientException);
     }
 
     @MethodSource("newTestParams")
@@ -1064,6 +1058,8 @@ public abstract class SSLEngineTest {
                         }
                     }
                 });
+                p.addLast(new SilenceExceptionHandler()
+                        .messageContains("Received fatal alert: internal_error"));
                 serverConnectedChannel = ch;
             }
         });
@@ -1251,6 +1247,8 @@ public abstract class SSLEngineTest {
                         }
                     }
                 });
+                p.addLast(new SilenceExceptionHandler()
+                        .messageContains("Received fatal alert: internal_error"));
                 serverConnectedChannel = ch;
             }
         });
@@ -1293,6 +1291,8 @@ public abstract class SSLEngineTest {
                         }
                     }
                 });
+                p.addLast(new SilenceExceptionHandler()
+                        .messageContains("TLSV1_ALERT_CERTIFICATE_REQUIRED"));
             }
         });
 
@@ -1308,14 +1308,32 @@ public abstract class SSLEngineTest {
         final ByteBuf clientMessage = Unpooled.copiedBuffer("I am a client".getBytes());
         final ByteBuf serverMessage = Unpooled.copiedBuffer("I am a server".getBytes());
         try {
-            writeAndVerifyReceived(clientMessage.retain(), clientChannel, serverLatch, serverReceiver);
-            writeAndVerifyReceived(serverMessage.retain(), serverConnectedChannel, clientLatch, clientReceiver);
+            writeAndVerifyReceived(clientMessage.retain(), clientChannel, serverReceiver);
+            writeAndVerifyReceived(serverMessage.retain(), serverConnectedChannel, clientReceiver);
             verifyApplicationLevelProtocol(clientChannel, expectedApplicationProtocol);
             verifyApplicationLevelProtocol(serverConnectedChannel, expectedApplicationProtocol);
         } finally {
             clientMessage.release();
             serverMessage.release();
         }
+    }
+
+    /**
+     * Invalidates the {@link SSLSession} and asserts that it is not valid anymore.
+     * <p>
+     * Conscrypt implements {@code invalidate()} by setting the session timeout to {@code 0}, which makes
+     * {@code isValid()} evaluate {@code System.currentTimeMillis() < getCreationTime()}. The creation time is taken
+     * from the native clock, which can be slightly ahead of {@code System.currentTimeMillis()} (for example because of
+     * the coarse clock used by the JVM on Windows). Right after the handshake the session may therefore still look
+     * valid, so wait for the Java clock to catch up with the creation time before invalidating.
+     */
+    private static void invalidateAndAssertInvalid(SSLSession session) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        while (System.currentTimeMillis() < session.getCreationTime() && System.nanoTime() - deadline < 0) {
+            Thread.yield();
+        }
+        session.invalidate();
+        assertFalse(session.isValid(), () -> "session should be invalid: " + session);
     }
 
     private static void verifyApplicationLevelProtocol(Channel channel, String expectedApplicationProtocol) {
@@ -1333,22 +1351,36 @@ public abstract class SSLEngineTest {
         }
     }
 
-    private static void writeAndVerifyReceived(ByteBuf message, Channel sendChannel, CountDownLatch receiverLatch,
+    private static void writeAndVerifyReceived(ByteBuf message, Channel sendChannel,
                                                MessageReceiver receiver) throws Exception {
-        List<ByteBuf> dataCapture = null;
+        ByteBuf buf = null;
         try {
-            assertTrue(sendChannel.writeAndFlush(message).await(10, TimeUnit.SECONDS));
-            receiverLatch.await(5, TimeUnit.SECONDS);
-            message.resetReaderIndex();
-            assertFalse(receiver.messages.isEmpty());
-            dataCapture = new ArrayList<ByteBuf>();
-            receiver.messages.drainTo(dataCapture);
-            assertEquals(message, dataCapture.get(0));
+            assertTrue(sendChannel.writeAndFlush(message.duplicate())
+                    .await(10, TimeUnit.SECONDS));
+
+            buf = Unpooled.buffer();
+            ByteBuf buffer = receiver.messages.poll(10, TimeUnit.SECONDS);
+            assertNotNull(buffer, "no message received");
+            for (;;) {
+                buf.writeBytes(buffer);
+                buffer.release();
+                if (buf.readableBytes() < message.readableBytes()) {
+                    buffer = receiver.messages.poll(10, TimeUnit.SECONDS);
+                    if (buffer == null) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            assertEquals(message, buf);
         } finally {
-            if (dataCapture != null) {
-                for (ByteBuf data : dataCapture) {
+            if (buf != null) {
+                buf.release();
+                for (ByteBuf data : receiver.messages) {
                     data.release();
                 }
+                receiver.messages.clear();
             }
         }
     }
@@ -1390,11 +1422,11 @@ public abstract class SSLEngineTest {
             clientEngine = wrapEngine(clientSslCtx.newEngine(UnpooledByteBufAllocator.DEFAULT));
             serverEngine = wrapEngine(serverSslCtx.newEngine(UnpooledByteBufAllocator.DEFAULT));
             handshake(param.type(), param.delegate(), clientEngine, serverEngine);
+            pingPongPacketsUntilSessionAllocation(param, clientEngine, serverEngine);
 
             SSLSession session = serverEngine.getSession();
             assertTrue(session.isValid(), () -> "session should be valid: " + session);
-            session.invalidate();
-            assertFalse(session.isValid(), () -> "session should be invalid: " + session);
+            invalidateAndAssertInvalid(session);
         } finally {
             cleanupClientSslEngine(clientEngine);
             cleanupServerSslEngine(serverEngine);
@@ -1431,43 +1463,7 @@ public abstract class SSLEngineTest {
             handshake(param.type(), param.delegate(), clientEngine, serverEngine);
 
             if (param.protocolCipherCombo == ProtocolCipherCombo.TLSV13) {
-                // Allocate something which is big enough for sure
-                ByteBuffer packetBuffer = allocateBuffer(param.type(), 32 * 1024);
-                ByteBuffer appBuffer = allocateBuffer(param.type(), 32 * 1024);
-
-                appBuffer.clear().position(4).flip();
-                packetBuffer.clear();
-
-                do {
-                    SSLEngineResult result;
-
-                    do {
-                        result = serverEngine.wrap(appBuffer, packetBuffer);
-                    } while (appBuffer.hasRemaining() || result.bytesProduced() > 0);
-
-                    appBuffer.clear();
-                    packetBuffer.flip();
-                    do {
-                        result = clientEngine.unwrap(packetBuffer, appBuffer);
-                    } while (packetBuffer.hasRemaining() || result.bytesProduced() > 0);
-
-                    packetBuffer.clear();
-                    appBuffer.clear().position(4).flip();
-
-                    do {
-                        result = clientEngine.wrap(appBuffer, packetBuffer);
-                    } while (appBuffer.hasRemaining() || result.bytesProduced() > 0);
-
-                    appBuffer.clear();
-                    packetBuffer.flip();
-
-                    do {
-                        result = serverEngine.unwrap(packetBuffer, appBuffer);
-                    } while (packetBuffer.hasRemaining() || result.bytesProduced() > 0);
-
-                    packetBuffer.clear();
-                    appBuffer.clear().position(4).flip();
-                } while (clientEngine.getSession().getId().length == 0);
+                pingPongPacketsUntilSessionAllocation(param, clientEngine, serverEngine);
 
                 // With TLS1.3 we should see pseudo IDs and so these should never match.
                 assertFalse(Arrays.equals(clientEngine.getSession().getId(), serverEngine.getSession().getId()));
@@ -1484,6 +1480,47 @@ public abstract class SSLEngineTest {
             cleanupClientSslEngine(clientEngine);
             cleanupServerSslEngine(serverEngine);
         }
+    }
+
+    private void pingPongPacketsUntilSessionAllocation(
+            SSLEngineTestParam param, SSLEngine clientEngine, SSLEngine serverEngine) throws SSLException {
+        // Allocate something which is big enough for sure
+        ByteBuffer packetBuffer = allocateBuffer(param.type(), 32 * 1024);
+        ByteBuffer appBuffer = allocateBuffer(param.type(), 32 * 1024);
+
+        appBuffer.clear().position(4).flip();
+        packetBuffer.clear();
+
+        do {
+            SSLEngineResult result;
+
+            do {
+                result = serverEngine.wrap(appBuffer, packetBuffer);
+            } while (appBuffer.hasRemaining() || result.bytesProduced() > 0);
+
+            appBuffer.clear();
+            packetBuffer.flip();
+            do {
+                result = clientEngine.unwrap(packetBuffer, appBuffer);
+            } while (packetBuffer.hasRemaining() || result.bytesProduced() > 0);
+
+            packetBuffer.clear();
+            appBuffer.clear().position(4).flip();
+
+            do {
+                result = clientEngine.wrap(appBuffer, packetBuffer);
+            } while (appBuffer.hasRemaining() || result.bytesProduced() > 0);
+
+            appBuffer.clear();
+            packetBuffer.flip();
+
+            do {
+                result = serverEngine.unwrap(packetBuffer, appBuffer);
+            } while (packetBuffer.hasRemaining() || result.bytesProduced() > 0);
+
+            packetBuffer.clear();
+            appBuffer.clear().position(4).flip();
+        } while (clientEngine.getSession().getId().length == 0);
     }
 
     @MethodSource("newTestParams")
@@ -1575,7 +1612,7 @@ public abstract class SSLEngineTest {
                                 clientSslCtx.newHandler(ch.alloc(), delegatingExecutor);
 
                         // The renegotiate is not expected to succeed, so we should stop trying in a timely manner so
-                        // the unit test can terminate relativley quicly.
+                        // the unit test can terminate relativley quickly.
                         sslHandler.setHandshakeTimeout(1, TimeUnit.SECONDS);
                         p.addLast(sslHandler);
                         p.addLast(new ChannelInboundHandlerAdapter() {
@@ -1605,6 +1642,8 @@ public abstract class SSLEngineTest {
                                 ctx.pipeline().get(SslHandler.class).renegotiate();
                             }
                         });
+                        p.addLast(new SilenceExceptionHandler()
+                                .messageContains("no_renegotiation"));
                     }
                 });
 
@@ -2271,11 +2310,7 @@ public abstract class SSLEngineTest {
         SelfSignedCertificate ssc = CachedSelfSignedCertificate.getCachedCertificate();
         // Select a mandatory cipher from the TLSv1.2 RFC https://www.ietf.org/rfc/rfc5246.txt so handshakes won't fail
         // due to no shared/supported cipher.
-        final String sharedCipher =
-                // JDK24+ does not support TLS_RSA_* ciphers by default anymore:
-                // See https://www.java.com/en/configure_crypto.html
-                PlatformDependent.javaVersion() >= 24 ? "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" :
-                "TLS_RSA_WITH_AES_128_CBC_SHA";
+        final String sharedCipher = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
         clientSslCtx = wrapContext(param, SslContextBuilder.forClient()
                 .trustManager(InsecureTrustManagerFactory.INSTANCE)
                 .ciphers(Collections.singletonList(sharedCipher))
@@ -2308,11 +2343,7 @@ public abstract class SSLEngineTest {
         SelfSignedCertificate ssc = CachedSelfSignedCertificate.getCachedCertificate();
         // Select a mandatory cipher from the TLSv1.2 RFC https://www.ietf.org/rfc/rfc5246.txt so handshakes won't fail
         // due to no shared/supported cipher.
-        final String sharedCipher =
-                // JDK24+ does not support TLS_RSA_* ciphers by default anymore:
-                // See https://www.java.com/en/configure_crypto.html
-                PlatformDependent.javaVersion() >= 24 ? "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" :
-                        "TLS_RSA_WITH_AES_128_CBC_SHA";
+        final String sharedCipher = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
         clientSslCtx = wrapContext(param, SslContextBuilder.forClient()
                 .trustManager(InsecureTrustManagerFactory.INSTANCE)
                 .ciphers(Collections.singletonList(sharedCipher), SupportedCipherSuiteFilter.INSTANCE)
@@ -3272,8 +3303,7 @@ public abstract class SSLEngineTest {
             byte[] id = ids.nextElement();
             SSLSession session = context.getSession(id);
             if (session != null) {
-                session.invalidate();
-                assertFalse(session.isValid());
+                invalidateAndAssertInvalid(session);
                 assertNull(context.getSession(id));
             }
         }
@@ -3375,10 +3405,16 @@ public abstract class SSLEngineTest {
                     }
                 }
             } else {
-                // Ensure we sleep 1ms in between as getLastAccessedTime() abd getCreationTime() are in milliseconds.
-                // If we don't sleep and execution is very fast we will see test-failures once we go into the
-                // reuse branch.
-                Thread.sleep(1);
+                // getLastAccessedTime() and getCreationTime() are in milliseconds. Always sleep at least 1ms and then
+                // wait until the clock has moved past the creation time. We can't rely on the creation time alone as
+                // with TLSv1.3 getSession() may still return the handshake session while the session that ends up in
+                // the cache (and is later resumed) is created slightly later. Without this we will see test-failures
+                // once we go into the reuse branch.
+                long creationTime = clientEngine.getSession().getCreationTime();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                do {
+                    Thread.sleep(1);
+                } while (System.currentTimeMillis() <= creationTime && System.nanoTime() - deadline < 0);
 
                 clientEngine.getSession().putValue(key, Boolean.TRUE);
             }
@@ -3843,12 +3879,7 @@ public abstract class SSLEngineTest {
                 assertNull(clientSession.getLocalCertificates());
                 assertNull(clientSession.getLocalPrincipal());
 
-                try {
-                    serverSession.getPeerCertificates();
-                    fail();
-                } catch (SSLPeerUnverifiedException expected) {
-                    // As we did not use mutual auth this is expected
-                }
+                assertThrows(SSLPeerUnverifiedException.class, () -> serverSession.getPeerCertificates());
 
                 additionalPeerAssertions(serverSession, mutualAuth);
 
@@ -3862,12 +3893,7 @@ public abstract class SSLEngineTest {
                     assertTrue(PlatformDependent.javaVersion() >= 15);
                 }
 
-                try {
-                    serverSession.getPeerPrincipal();
-                    fail();
-                } catch (SSLPeerUnverifiedException expected) {
-                    // As we did not use mutual auth this is expected
-                }
+                assertThrows(SSLPeerUnverifiedException.class, () -> serverSession.getPeerPrincipal());
             }
 
             Certificate[] clientPeerCertificates = clientSession.getPeerCertificates();
@@ -4544,10 +4570,9 @@ public abstract class SSLEngineTest {
          * The JDK SSL engine master key retrieval relies on being able to set field access to true.
          * That is not available in JDK9+
          */
-        assumeFalse(sslServerProvider() == SslProvider.JDK && PlatformDependent.javaVersion() > 8);
-
-        String originalSystemPropertyValue = SystemPropertyUtil.get(SslMasterKeyHandler.SYSTEM_PROP_KEY);
-        System.setProperty(SslMasterKeyHandler.SYSTEM_PROP_KEY, Boolean.TRUE.toString());
+        if (sslServerProvider() == SslProvider.JDK) {
+            assumeTrue(SslMasterKeyHandler.isSunSslEngineAvailable());
+        }
 
         SelfSignedCertificate ssc = CachedSelfSignedCertificate.getCachedCertificate();
         serverSslCtx = wrapContext(param, SslContextBuilder.forServer(ssc.certificate(), ssc.privateKey())
@@ -4557,51 +4582,49 @@ public abstract class SSLEngineTest {
                 .ciphers(param.ciphers())
                 .build());
 
-        try {
-            sb = new ServerBootstrap();
-            sb.group(new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory()));
-            sb.channel(NioServerSocketChannel.class);
+        sb = new ServerBootstrap();
+        sb.group(new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory()));
+        sb.channel(NioServerSocketChannel.class);
 
-            final Promise<SecretKey> promise = sb.config().group().next().newPromise();
-            serverChannel = sb.childHandler(new ChannelInitializer<Channel>() {
-                @Override
-                protected void initChannel(Channel ch) {
-                    ch.config().setAllocator(new TestByteBufAllocator(ch.config().getAllocator(), param.type()));
+        final Promise<SecretKey> promise = sb.config().group().next().newPromise();
+        serverChannel = sb.childHandler(new ChannelInitializer<Channel>() {
+            @Override
+            protected void initChannel(Channel ch) {
+                ch.config().setAllocator(new TestByteBufAllocator(ch.config().getAllocator(), param.type()));
 
-                    SslHandler sslHandler = !param.delegate() ?
-                            serverSslCtx.newHandler(ch.alloc()) :
-                            serverSslCtx.newHandler(ch.alloc(), delegatingExecutor);
+                SslHandler sslHandler = !param.delegate() ?
+                        serverSslCtx.newHandler(ch.alloc()) :
+                        serverSslCtx.newHandler(ch.alloc(), delegatingExecutor);
 
-                    ch.pipeline().addLast(sslHandler);
-                    ch.pipeline().addLast(new SslMasterKeyHandler() {
-                        @Override
-                        protected void accept(SecretKey masterKey, SSLSession session) {
-                            promise.setSuccess(masterKey);
-                        }
-                    });
-                    serverConnectedChannel = ch;
-                }
-            }).bind(new InetSocketAddress(0)).sync().channel();
+                ch.pipeline().addLast(sslHandler);
+                ch.pipeline().addLast(new SslMasterKeyHandler() {
 
-            int port = ((InetSocketAddress) serverChannel.localAddress()).getPort();
+                    @Override
+                    protected boolean masterKeyHandlerEnabled() {
+                        return true;
+                    }
 
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, InsecureTrustManagerFactory.INSTANCE.getTrustManagers(), null);
-            try (Socket socket = sslContext.getSocketFactory().createSocket(NetUtil.LOCALHOST, port)) {
-                OutputStream out = socket.getOutputStream();
-                out.write(1);
-                out.flush();
-
-                assertTrue(promise.await(10, TimeUnit.SECONDS));
-                SecretKey key = promise.get();
-                assertEquals(48, key.getEncoded().length, "AES secret key must be 48 bytes");
+                    @Override
+                    protected void accept(SecretKey masterKey, SSLSession session) {
+                        promise.setSuccess(masterKey);
+                    }
+                });
+                serverConnectedChannel = ch;
             }
-        } finally {
-            if (originalSystemPropertyValue != null) {
-                System.setProperty(SslMasterKeyHandler.SYSTEM_PROP_KEY, originalSystemPropertyValue);
-            } else {
-                System.clearProperty(SslMasterKeyHandler.SYSTEM_PROP_KEY);
-            }
+        }).bind(new InetSocketAddress(0)).sync().channel();
+
+        int port = ((InetSocketAddress) serverChannel.localAddress()).getPort();
+
+        SSLContext sslContext = SSLContext.getInstance("TLS");
+        sslContext.init(null, InsecureTrustManagerFactory.INSTANCE.getTrustManagers(), null);
+        try (Socket socket = sslContext.getSocketFactory().createSocket(NetUtil.LOCALHOST, port)) {
+            OutputStream out = socket.getOutputStream();
+            out.write(1);
+            out.flush();
+
+            assertTrue(promise.await(10, TimeUnit.SECONDS));
+            SecretKey key = promise.get();
+            assertEquals(48, key.getEncoded().length, "AES secret key must be 48 bytes");
         }
     }
 
@@ -4809,7 +4832,7 @@ public abstract class SSLEngineTest {
             handshake(param.type(), param.delegate(), clientEngine, serverEngine);
             fail();
         } catch (SSLException expected) {
-            // Expected
+            // expected
         } finally {
             cleanupClientSslEngine(clientEngine);
             cleanupServerSslEngine(serverEngine);

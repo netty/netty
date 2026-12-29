@@ -25,13 +25,14 @@ import org.junit.jupiter.api.Test;
 import java.util.Random;
 
 import static io.netty.handler.codec.spdy.SpdyCodecUtil.SPDY_HEADER_SIZE;
+import static io.netty.handler.codec.spdy.SpdyFrameDecoder.DEFAULT_MAX_NUM_SETTINGS;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyZeroInteractions;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 public class SpdyFrameDecoderTest {
 
@@ -831,6 +832,31 @@ public class SpdyFrameDecoderTest {
     }
 
     @Test
+    public void testSpdySettingsFrameContainTooManySettings() throws Exception {
+        short type = 4;
+        byte flags = 0;
+        int numSettings = DEFAULT_MAX_NUM_SETTINGS * 2;
+        int length = 8 * numSettings + 4;
+        byte idFlags = 0;
+        int id = RANDOM.nextInt() & 0x00FFFFFF;
+        int value = RANDOM.nextInt();
+
+        ByteBuf buf = Unpooled.buffer(SPDY_HEADER_SIZE + length);
+        encodeControlFrameHeader(buf, type, flags, length);
+        buf.writeInt(numSettings);
+        for (int i = 0; i < numSettings; i++) {
+            buf.writeByte(idFlags);
+            buf.writeMedium(id);
+            buf.writeInt(value);
+        }
+
+        decoder.decode(buf);
+        verify(delegate).readFrameError(anyString());
+        assertFalse(buf.isReadable());
+        buf.release();
+    }
+
+    @Test
     public void testDiscardUnknownFrame() throws Exception {
         short type = 5;
         byte flags = (byte) 0xFF;
@@ -841,7 +867,7 @@ public class SpdyFrameDecoderTest {
         buf.writeLong(RANDOM.nextLong());
 
         decoder.decode(buf);
-        verifyZeroInteractions(delegate);
+        verifyNoInteractions(delegate);
         assertFalse(buf.isReadable());
         buf.release();
     }
@@ -856,7 +882,7 @@ public class SpdyFrameDecoderTest {
         encodeControlFrameHeader(buf, type, flags, length);
 
         decoder.decode(buf);
-        verifyZeroInteractions(delegate);
+        verifyNoInteractions(delegate);
         assertFalse(buf.isReadable());
         buf.release();
     }
@@ -878,7 +904,7 @@ public class SpdyFrameDecoderTest {
         decoder.decode(header);
         decoder.decode(segment1);
         decoder.decode(segment2);
-        verifyZeroInteractions(delegate);
+        verifyNoInteractions(delegate);
         assertFalse(header.isReadable());
         assertFalse(segment1.isReadable());
         assertFalse(segment2.isReadable());

@@ -243,7 +243,7 @@ static jint netty_epoll_native_epollCreate(JNIEnv* env, jclass clazz) {
             int err = errno;
             close(efd);
             netty_unix_errors_throwChannelExceptionErrorNo(env, "fcntl() failed: ", err);
-            return err;
+            return -err;
         }
     }
     return efd;
@@ -269,7 +269,7 @@ static inline jint netty_epoll_wait(JNIEnv* env, jint efd, struct epoll_event *e
             netty_unix_errors_throwRuntimeExceptionErrorNo(env, "clock_gettime() failed: ", errno);
             return -1;
         }
-        deadline = ts.tv_sec * 1000 + ts.tv_nsec / 1000 + timeout;
+        deadline = ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + timeout;
 
         while ((rc = epoll_wait(efd, ev, len, timeout)) < 0) {
             if (errno != EINTR) {
@@ -281,7 +281,7 @@ static inline jint netty_epoll_wait(JNIEnv* env, jint efd, struct epoll_event *e
                 return -1;
             }
 
-            now = ts.tv_sec * 1000 + ts.tv_nsec / 1000;
+            now = ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
             if (now >= deadline) {
                 return 0;
             }
@@ -301,7 +301,7 @@ static inline void timespec_add(struct timespec *t1, const struct timespec *t2)
 {
     t1->tv_sec += t2->tv_sec;
     t1->tv_nsec += t2->tv_nsec;
-    if (t1->tv_nsec > 1000000000) {
+    if (t1->tv_nsec >= 1000000000) {
         t1->tv_sec++;
         t1->tv_nsec -= 1000000000;
     }
@@ -400,8 +400,14 @@ static jlong netty_epoll_native_epollWait0(JNIEnv* env, jclass clazz, jint efd, 
                     // is smaller then 1 ms.
                     millis >= millisThreshold ||
                     tvSec > 0) {
-                millis += tvSec * 1000;
-                result = netty_epoll_wait(env, efd, ev, len, millis);
+                // tvSec * 1000 can overflow an int for large delays, so calculate it with 64 bits and clamp it to
+                // INT_MAX. If we clamp epoll_wait(...) just returns earlier and the EventLoop will calculate the
+                // remaining delay again.
+                int64_t timeoutMillis = (int64_t) tvSec * 1000 + millis;
+                if (timeoutMillis > INT_MAX) {
+                    timeoutMillis = INT_MAX;
+                }
+                result = netty_epoll_wait(env, efd, ev, len, (int) timeoutMillis);
                 return EPOLL_WAIT_RESULT(result, armTimer);
             }
         }
@@ -487,6 +493,11 @@ static jint netty_epoll_native_sendmmsg0(JNIEnv* env, jclass clazz, jint fd, jbo
 
     for (i = 0; i < len; i++) {
         jobject packet = (*env)->GetObjectArrayElement(env, packets, i + offset);
+        if (packet == NULL) {
+            // This should never happen but just handle it and return early. This way if GetObjectArrayElement(...)
+            // did put an exception on the stack we will see it and not crash.
+            return -1;
+        }
         jbyteArray address = (jbyteArray) (*env)->GetObjectField(env, packet, packetRecipientAddrFieldId);
         jint addrLen = (*env)->GetIntField(env, packet, packetRecipientAddrLenFieldId);
         jint packetSegmentSize = (*env)->GetIntField(env, packet, packetSegmentSizeFieldId);
@@ -512,6 +523,13 @@ static jint netty_epoll_native_sendmmsg0(JNIEnv* env, jclass clazz, jint fd, jbo
 
         msg[i].msg_hdr.msg_iov = (struct iovec*) (intptr_t) (*env)->GetLongField(env, packet, packetMemoryAddressFieldId);
         msg[i].msg_hdr.msg_iovlen = (*env)->GetIntField(env, packet, packetCountFieldId);
+
+        // Explicit delete local references as otherwise they will only be released once the native method returns.
+        // Also there may be a lot of these and JNI specification only specify that 16 must be able to be created.
+        if (address != NULL) {
+            (*env)->DeleteLocalRef(env, address);
+        }
+        (*env)->DeleteLocalRef(env, packet);
     }
 
     ssize_t res;
@@ -554,6 +572,8 @@ static void init_packet_address(JNIEnv* env, jobject packet, struct sockaddr_sto
         (*env)->SetIntField(env, packet, scopeIdFieldId, ip6addr->sin6_scope_id);
         (*env)->SetIntField(env, packet, portFieldId, ntohs(ip6addr->sin6_port));
     }
+    // Explicit delete the local reference as otherwise it will only be released once the native method returns.
+    (*env)->DeleteLocalRef(env, address);
 }
 
 static void init_packet(JNIEnv* env, jobject packet, struct msghdr* msg, int len) {
@@ -562,12 +582,11 @@ static void init_packet(JNIEnv* env, jobject packet, struct msghdr* msg, int len
     init_packet_address(env, packet, (struct sockaddr_storage*) msg->msg_name, packetSenderAddrFieldId, packetSenderAddrLenFieldId, packetSenderScopeIdFieldId, packetSenderPortFieldId);
 
     struct cmsghdr *cmsg = NULL;
-    uint16_t gso_size = 0;
-    uint16_t *gsosizeptr = NULL;
+    int gso_size = 0;
     for (cmsg = CMSG_FIRSTHDR(msg); cmsg != NULL; cmsg = CMSG_NXTHDR(msg, cmsg)) {
        if (cmsg->cmsg_level == SOL_UDP && cmsg->cmsg_type == UDP_GRO) {
-           gsosizeptr = (uint16_t *) CMSG_DATA(cmsg);
-           gso_size = *gsosizeptr;
+           // The kernel reports the segment size as an int
+           gso_size = *((int *) CMSG_DATA(cmsg));
        }
 #ifdef IP_RECVORIGDSTADDR
        else if (cmsg->cmsg_level == SOL_IP && cmsg->cmsg_type == IP_RECVORIGDSTADDR) {
@@ -583,7 +602,7 @@ static jint netty_epoll_native_recvmsg0(JNIEnv* env, jclass clazz, jint fd, jboo
     struct sockaddr_storage sock_address;
     int addrSize = sizeof(sock_address);
     // Enough space for GRO and IP_RECVORIGDSTADDR
-    char control[CMSG_SPACE(sizeof(uint16_t)) + sizeof(struct sockaddr_storage)] = { 0 };
+    char control[CMSG_SPACE(sizeof(int)) + sizeof(struct sockaddr_storage)] = { 0 };
     msg.msg_name = &sock_address;
     msg.msg_namelen = (socklen_t) addrSize;
     msg.msg_iov = (struct iovec*) (intptr_t) (*env)->GetLongField(env, packet, packetMemoryAddressFieldId);
@@ -610,30 +629,35 @@ static jint netty_epoll_native_recvmmsg0(JNIEnv* env, jclass clazz, jint fd, jbo
     int addrSize = sizeof(addr);
     memset(addr, 0, addrSize);
     int storageSize = sizeof(struct sockaddr_storage);
-    char* cntrlbuf = NULL;
-
-#ifdef IP_RECVORIGDSTADDR
-    int readLocalAddr = 0;
-    if (netty_unix_socket_getOption(env, fd, IPPROTO_IP, IP_RECVORIGDSTADDR,
-            &readLocalAddr, sizeof(readLocalAddr)) < 0) {
-        cntrlbuf = malloc(sizeof(char) * storageSize * len);
+    int controlSize = CMSG_SPACE(sizeof(int)) + storageSize;
+    char* controls = malloc(controlSize * len);
+    if (controls == NULL) {
+        return -ENOMEM;
     }
-#endif // IP_RECVORIGDSTADDR
 
     int i;
 
     for (i = 0; i < len; i++) {
         jobject packet = (*env)->GetObjectArrayElement(env, packets, i + offset);
+        if (packet == NULL) {
+            // This should never happen but just handle it and return early. This way if GetObjectArrayElement(...)
+            // did put an exception on the stack we will see it and not crash.
+            free(controls);
+            return -1;
+        }
         msg[i].msg_hdr.msg_iov = (struct iovec*) (intptr_t) (*env)->GetLongField(env, packet, packetMemoryAddressFieldId);
         msg[i].msg_hdr.msg_iovlen = (*env)->GetIntField(env, packet, packetCountFieldId);
 
         msg[i].msg_hdr.msg_name = addr + i;
-        msg[i].msg_hdr.msg_namelen = (socklen_t) addrSize;
+        msg[i].msg_hdr.msg_namelen = (socklen_t) storageSize;
 
-        if (cntrlbuf != NULL) {
-            msg[i].msg_hdr.msg_control =  cntrlbuf + i * storageSize;
-            msg[i].msg_hdr.msg_controllen = storageSize;
-        }
+        msg[i].msg_hdr.msg_control = controls + i * controlSize;
+        msg[i].msg_hdr.msg_controllen = controlSize;
+
+        // Explicit delete local reference as otherwise the local references will only be released once the native
+        // method returns. Also there may be a lot of these and JNI specification only specify that 16 must be able to
+        // be created.
+        (*env)->DeleteLocalRef(env, packet);
     }
 
     ssize_t res;
@@ -649,10 +673,10 @@ static jint netty_epoll_native_recvmmsg0(JNIEnv* env, jclass clazz, jint fd, jbo
         for (i = 0; i < res; i++) {
             jobject packet = (*env)->GetObjectArrayElement(env, packets, i + offset);
             init_packet(env, packet, &msg[i].msg_hdr, msg[i].msg_len);
+            (*env)->DeleteLocalRef(env, packet);
         }
     }
-    // Free the control message buffer if needed.
-    free(cntrlbuf);
+    free(controls);
 
     if (res < 0) {
         return -err;
@@ -827,7 +851,7 @@ static JNINativeMethod* createDynamicMethodsTable(const char* packagePrefix) {
     }
     memset(dynamicMethods, 0, size);
     memcpy(dynamicMethods, fixed_method_table, sizeof(fixed_method_table));
-    
+
     JNINativeMethod* dynamicMethod = &dynamicMethods[fixed_method_table_size];
     NETTY_JNI_UTIL_PREPEND(packagePrefix, "io/netty/channel/epoll/NativeDatagramPacketArray$NativeDatagramPacket;II)I", dynamicTypeName, error);
     NETTY_JNI_UTIL_PREPEND("(IZ[L", dynamicTypeName,  dynamicMethod->signature, error);
@@ -952,6 +976,8 @@ done:
         if (linuxsocketOnLoadCalled == 1) {
             netty_epoll_linuxsocket_JNI_OnUnLoad(env, packagePrefix);
         }
+        // We own packagePrefix but will never be unloaded, so free it now.
+        free((void *) packagePrefix);
         packetSenderAddrFieldId = NULL;
         packetSenderAddrLenFieldId = NULL;
         packetSenderScopeIdFieldId = NULL;

@@ -21,7 +21,6 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerAdapter;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
@@ -50,9 +49,9 @@ import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayOutputStream;
-import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -92,7 +91,7 @@ import static org.mockito.Mockito.verify;
  */
 public class Http2ConnectionRoundtripTest {
 
-    private static final long DEFAULT_AWAIT_TIMEOUT_SECONDS = 15;
+    private static final long DEFAULT_AWAIT_TIMEOUT_SECONDS = 30;
 
     @Mock
     private Http2FrameListener clientListener;
@@ -217,13 +216,33 @@ public class Http2ConnectionRoundtripTest {
         assertTrue(requestLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
         verify(serverListener).onHeadersRead(any(ChannelHandlerContext.class), eq(3), eq(headers),
                 eq(0), eq(weight), eq(false), eq(0), eq(true));
-        // Wait for some time to see if a go_away or reset frame will be received.
-        Thread.sleep(1000);
+        // Frames are delivered in order, so once the ack of a PING sent after the HEADERS arrives at the client, a
+        // GOAWAY or RST_STREAM the server would have sent in response to the HEADERS must already have been seen.
+        final CountDownLatch pingAckLatch = new CountDownLatch(1);
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock in) {
+                pingAckLatch.countDown();
+                return null;
+            }
+        }).when(clientListener).onPingAckRead(any(ChannelHandlerContext.class), anyLong());
+        runInChannel(clientChannel, new Http2Runnable() {
+            @Override
+            public void run() throws Http2Exception {
+                http2Client.encoder().writePing(ctx(), false, 1L, newPromise());
+                http2Client.flush(ctx());
+            }
+        });
+        assertTrue(pingAckLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
 
         // Verify that no errors have been received.
         verify(serverListener, never()).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(),
                 anyLong(), any(ByteBuf.class));
         verify(serverListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(),
+                anyLong());
+        verify(clientListener, never()).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(),
+                anyLong(), any(ByteBuf.class));
+        verify(clientListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(),
                 anyLong());
 
         // The server will not respond, and so don't wait for graceful shutdown
@@ -270,7 +289,7 @@ public class Http2ConnectionRoundtripTest {
         }).when(serverListener).onHeadersRead(any(ChannelHandlerContext.class), eq(5), eq(headers),
                 anyInt(), anyShort(), anyBoolean(), eq(0), eq(true));
 
-        bootstrapEnv(1, 2, 2, 0, 0);
+        bootstrapEnv(1, 2, 2, 0, 0, -1);
 
         // Set the maxHeaderListSize to 100 so we may be able to write some headers, but not all. We want to verify
         // that we don't corrupt state if some can be written but not all.
@@ -291,21 +310,13 @@ public class Http2ConnectionRoundtripTest {
             @Override
             public void run() throws Http2Exception {
                 http2Client.encoder().writeHeaders(ctx(), 3, headers, 0, false, newPromise())
-                        .addListener(new ChannelFutureListener() {
-                    @Override
-                    public void operationComplete(ChannelFuture future) throws Exception {
-                        clientHeadersWriteException.set(future.cause());
-                    }
-                });
+                        .addListener(future -> clientHeadersWriteException.set(future.cause()));
                 // It is expected that this write should fail locally and the remote peer will never see this.
                 http2Client.encoder().writeData(ctx(), 3, Unpooled.buffer(), 0, true, newPromise())
-                    .addListener(new ChannelFutureListener() {
-                        @Override
-                        public void operationComplete(ChannelFuture future) throws Exception {
-                            clientDataWriteException.set(future.cause());
-                            clientDataWrite.countDown();
-                        }
-                });
+                    .addListener(future -> {
+                        clientDataWriteException.set(future.cause());
+                        clientDataWrite.countDown();
+                    });
                 http2Client.flush(ctx());
             }
         });
@@ -333,13 +344,10 @@ public class Http2ConnectionRoundtripTest {
             @Override
             public void run() throws Http2Exception {
                 http2Client.encoder().writeHeaders(ctx(), 5, headers, 0, true,
-                        newPromise()).addListener(new ChannelFutureListener() {
-                    @Override
-                    public void operationComplete(ChannelFuture future) throws Exception {
-                        clientHeadersWriteException2.set(future.cause());
-                        clientHeadersLatch.countDown();
-                    }
-                });
+                        newPromise()).addListener(future -> {
+                            clientHeadersWriteException2.set(future.cause());
+                            clientHeadersLatch.countDown();
+                        });
                 http2Client.flush(ctx());
             }
         });
@@ -451,6 +459,28 @@ public class Http2ConnectionRoundtripTest {
     }
 
     @Test
+    public void failedSettingsWriteDoesNotCorruptNextSettingsAck() throws Exception {
+        final AtomicReference<Throwable> failedSettingsWriteCause = new AtomicReference<Throwable>();
+        bootstrapEnv(0, 2, 0, 0);
+
+        runInChannel(serverConnectedChannel, new Http2Runnable() {
+            @Override
+            public void run() throws Http2Exception {
+                http2Server.encoder().writeSettings(serverCtx(), new Http2Settings().pushEnabled(true),
+                        serverNewPromise()).addListener(future -> failedSettingsWriteCause.set(future.cause()));
+                http2Server.encoder().writeSettings(serverCtx(), new Http2Settings().initialWindowSize(100),
+                        serverNewPromise());
+                http2Server.flush(serverCtx());
+            }
+        });
+
+        assertTrue(serverSettingsAckLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
+        assertInstanceOf(Http2Exception.class, failedSettingsWriteCause.get());
+        assertEquals(PROTOCOL_ERROR, ((Http2Exception) failedSettingsWriteCause.get()).error());
+        assertEquals(100, http2Server.decoder().flowController().initialWindowSize());
+    }
+
+    @Test
     public void priorityUsingHigherValuedStreamIdDoesNotPreventUsingLowerStreamId() throws Exception {
         bootstrapEnv(1, 1, 3, 0);
 
@@ -557,12 +587,9 @@ public class Http2ConnectionRoundtripTest {
             @Override
             public void run() throws Http2Exception {
                 http2Server.encoder().writeHeaders(serverCtx(), streamId, headers, 0, true, serverNewPromise())
-                        .addListener(new ChannelFutureListener() {
-                            @Override
-                            public void operationComplete(ChannelFuture future) throws Exception {
-                                serverWriteHeadersCauseRef.set(future.cause());
-                                serverWriteHeadersLatch.countDown();
-                            }
+                        .addListener(future -> {
+                            serverWriteHeadersCauseRef.set(future.cause());
+                            serverWriteHeadersLatch.countDown();
                         });
                 http2Server.flush(serverCtx());
             }
@@ -587,12 +614,7 @@ public class Http2ConnectionRoundtripTest {
 
         // Create a latch to track when the close occurs.
         final CountDownLatch closeLatch = new CountDownLatch(1);
-        clientChannel.closeFuture().addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) throws Exception {
-                closeLatch.countDown();
-            }
-        });
+        clientChannel.closeFuture().addListener(future -> closeLatch.countDown());
 
         // Create a single stream by sending a HEADERS frame to the server.
         final Http2Headers headers = dummyHeaders();
@@ -625,7 +647,7 @@ public class Http2ConnectionRoundtripTest {
     @Test
     public void listenerExceptionShouldCloseConnection() throws Exception {
         final Http2Headers headers = dummyHeaders();
-        doThrow(new RuntimeException("Fake Exception")).when(serverListener).onHeadersRead(
+        doThrow(Http2TestUtil.FAKE_EXCEPTION).when(serverListener).onHeadersRead(
                 any(ChannelHandlerContext.class), eq(3), eq(headers), eq(0), eq((short) 16),
                 eq(false), eq(0), eq(false));
 
@@ -633,12 +655,7 @@ public class Http2ConnectionRoundtripTest {
 
         // Create a latch to track when the close occurs.
         final CountDownLatch closeLatch = new CountDownLatch(1);
-        clientChannel.closeFuture().addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) throws Exception {
-                closeLatch.countDown();
-            }
-        });
+        clientChannel.closeFuture().addListener(future -> closeLatch.countDown());
 
         // Create a single stream by sending a HEADERS frame to the server.
         runInChannel(clientChannel, new Http2Runnable() {
@@ -792,12 +809,7 @@ public class Http2ConnectionRoundtripTest {
 
         // Create a latch to track when the close occurs.
         final CountDownLatch closeLatch = new CountDownLatch(1);
-        clientChannel.closeFuture().addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) throws Exception {
-                closeLatch.countDown();
-            }
-        });
+        clientChannel.closeFuture().addListener(future -> closeLatch.countDown());
 
         // Create a single stream by sending a HEADERS frame to the server.
         final Http2Headers headers = dummyHeaders();
@@ -818,7 +830,7 @@ public class Http2ConnectionRoundtripTest {
         clientChannel.pipeline().addFirst(new ChannelHandlerAdapter() {
             @Override
             public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
-                throw new RuntimeException("Fake Exception");
+                throw Http2TestUtil.FAKE_EXCEPTION;
             }
         });
 
@@ -832,7 +844,7 @@ public class Http2ConnectionRoundtripTest {
 
     @Test
     public void noMoreStreamIdsShouldSendGoAway() throws Exception {
-        bootstrapEnv(1, 1, 4, 1, 1);
+        bootstrapEnv(1, 1, 4, 1, 1, -1);
 
         // Don't wait for the server to close streams
         setClientGracefulShutdownTime(0);
@@ -875,7 +887,7 @@ public class Http2ConnectionRoundtripTest {
             }
         }).when(clientListener).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(), anyLong(), any(ByteBuf.class));
 
-        bootstrapEnv(1, 1, 2, 1, 1);
+        bootstrapEnv(1, 1, 2, 1, 1, -1);
 
         // We want both sides to do graceful shutdown during the test.
         setClientGracefulShutdownTime(10000);
@@ -919,12 +931,7 @@ public class Http2ConnectionRoundtripTest {
                         true, newPromise());
                 clientWriteAfterGoAwayFutureRef.set(f);
                 http2Client.flush(ctx());
-                f.addListener(new ChannelFutureListener() {
-                    @Override
-                    public void operationComplete(ChannelFuture future) throws Exception {
-                        clientWriteAfterGoAwayLatch.countDown();
-                    }
-                });
+                f.addListener(future -> clientWriteAfterGoAwayLatch.countDown());
             }
         });
 
@@ -960,7 +967,7 @@ public class Http2ConnectionRoundtripTest {
             }
         }).when(clientListener).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(), anyLong(), any(ByteBuf.class));
 
-        bootstrapEnv(1, 1, 3, 1, 1);
+        bootstrapEnv(1, 1, 3, 1, 1, -1);
 
         // We want both sides to do graceful shutdown during the test.
         setClientGracefulShutdownTime(10000);
@@ -1133,7 +1140,7 @@ public class Http2ConnectionRoundtripTest {
         }).when(serverListener).onDataRead(any(ChannelHandlerContext.class), anyInt(),
                 any(ByteBuf.class), anyInt(), anyBoolean());
         try {
-            bootstrapEnv(numStreams * length, 1, numStreams * 4 + 1 , numStreams);
+            bootstrapEnv(numStreams * length, 1, numStreams * 4 + 1 , numStreams, -1, numStreams);
             runInChannel(clientChannel, new Http2Runnable() {
                 @Override
                 public void run() throws Http2Exception {
@@ -1177,13 +1184,79 @@ public class Http2ConnectionRoundtripTest {
         }
     }
 
-    private void bootstrapEnv(int dataCountDown, int settingsAckCount,
-            int requestCountDown, int trailersCountDown) throws Exception {
-        bootstrapEnv(dataCountDown, settingsAckCount, requestCountDown, trailersCountDown, -1);
+    @Test
+    public void serverShouldNotEnforceClientAdvertisedMaxHeaderListSize() throws Exception {
+        // Verifies that SETTINGS_MAX_HEADER_LIST_SIZE sent by a client is treated as advisory
+        // (per RFC 9113 §6.5.2) and does not prevent the server from encoding response headers.
+        final CountDownLatch clientSettingsAckLatch = new CountDownLatch(2);
+        final CountDownLatch responseLatch = new CountDownLatch(1);
+        final AtomicReference<Throwable> serverWriteError = new AtomicReference<Throwable>();
+
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock invocationOnMock) throws Throwable {
+                final ChannelHandlerContext sCtx = serverCtx();
+                final int streamId = (Integer) invocationOnMock.getArgument(1);
+                Http2Headers responseHeaders = new DefaultHttp2Headers().status("200");
+                http2Server.encoder().writeHeaders(sCtx, streamId, responseHeaders, 0, true, sCtx.newPromise())
+                        .addListener(future -> {
+                            serverWriteError.set(future.cause());
+                            responseLatch.countDown();
+                        });
+                http2Server.flush(sCtx);
+                return null;
+            }
+        }).when(serverListener).onHeadersRead(any(ChannelHandlerContext.class), anyInt(), any(Http2Headers.class),
+                anyInt(), anyShort(), anyBoolean(), anyInt(), anyBoolean());
+
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock invocationOnMock) throws Throwable {
+                clientSettingsAckLatch.countDown();
+                return null;
+            }
+        }).when(clientListener).onSettingsAckRead(any(ChannelHandlerContext.class));
+
+        bootstrapEnv(0, 1, 2, 0);
+
+        // Client advertises a tiny MAX_HEADER_LIST_SIZE (2 bytes) to the server.
+        runInChannel(clientChannel, new Http2Runnable() {
+            @Override
+            public void run() throws Http2Exception {
+                http2Client.encoder().writeSettings(ctx(),
+                        new Http2Settings().maxHeaderListSize(2),
+                        newPromise());
+                http2Client.flush(ctx());
+            }
+        });
+
+        // Wait for the server to acknowledge both the initial settings and our custom settings.
+        assertTrue(clientSettingsAckLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
+
+        // Send a request; the server will attempt to respond with headers far exceeding 2 bytes.
+        final short weight = 16;
+        runInChannel(clientChannel, new Http2Runnable() {
+            @Override
+            public void run() throws Http2Exception {
+                http2Client.encoder().writeHeaders(ctx(), 3, dummyHeaders(), 0, weight, false, 0, true,
+                        newPromise());
+                http2Client.flush(ctx());
+            }
+        });
+
+        assertTrue(responseLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
+        assertNull(serverWriteError.get(),
+                "Server must succeed writing response headers regardless of client's SETTINGS_MAX_HEADER_LIST_SIZE");
     }
 
     private void bootstrapEnv(int dataCountDown, int settingsAckCount,
-            int requestCountDown, int trailersCountDown, int goAwayCountDown) throws Exception {
+            int requestCountDown, int trailersCountDown) throws Exception {
+        bootstrapEnv(dataCountDown, settingsAckCount, requestCountDown, trailersCountDown, -1, -1);
+    }
+
+    private void bootstrapEnv(int dataCountDown, int settingsAckCount,
+            int requestCountDown, int trailersCountDown, int goAwayCountDown, long maxConcurrentStreams)
+            throws Exception {
         final CountDownLatch prefaceWrittenLatch = new CountDownLatch(1);
         requestLatch = new CountDownLatch(requestCountDown);
         serverSettingsAckLatch = new CountDownLatch(settingsAckCount);
@@ -1195,7 +1268,7 @@ public class Http2ConnectionRoundtripTest {
 
         final AtomicReference<Http2ConnectionHandler> serverHandlerRef = new AtomicReference<Http2ConnectionHandler>();
         final CountDownLatch serverInitLatch = new CountDownLatch(1);
-        sb.group(new MultiThreadIoEventLoopGroup(LocalIoHandler.newFactory()));
+        sb.group(new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory()));
         sb.channel(LocalServerChannel.class);
         sb.childHandler(new ChannelInitializer<Channel>() {
             @Override
@@ -1205,17 +1278,20 @@ public class Http2ConnectionRoundtripTest {
                 serverFrameCountDown =
                         new FrameCountDown(serverListener, serverSettingsAckLatch,
                                 requestLatch, dataLatch, trailersLatch, goAwayLatch);
-                serverHandlerRef.set(new Http2ConnectionHandlerBuilder()
+                Http2ConnectionHandlerBuilder builder = new Http2ConnectionHandlerBuilder()
                         .server(true)
                         .frameListener(serverFrameCountDown)
-                        .validateHeaders(false)
-                        .build());
+                        .validateHeaders(false);
+                if (maxConcurrentStreams != -1) {
+                    builder.initialSettings(Http2Settings.defaultSettings().maxConcurrentStreams(maxConcurrentStreams));
+                }
+                serverHandlerRef.set(builder.build());
                 p.addLast(serverHandlerRef.get());
                 serverInitLatch.countDown();
             }
         });
 
-        cb.group(new MultiThreadIoEventLoopGroup(LocalIoHandler.newFactory()));
+        cb.group(new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory()));
         cb.channel(LocalChannel.class);
         cb.handler(new ChannelInitializer<Channel>() {
             @Override
@@ -1317,7 +1393,7 @@ public class Http2ConnectionRoundtripTest {
      */
     private static ByteBuf randomBytes(int length) {
         final byte[] bytes = new byte[length];
-        new Random().nextBytes(bytes);
+        ThreadLocalRandom.current().nextBytes(bytes);
         return Unpooled.wrappedBuffer(bytes);
     }
 }

@@ -24,8 +24,6 @@ import io.netty.channel.local.LocalAddress;
 import io.netty.channel.local.LocalChannel;
 import io.netty.channel.local.LocalIoHandler;
 import io.netty.channel.local.LocalServerChannel;
-import io.netty.util.concurrent.Future;
-import io.netty.util.concurrent.GenericFutureListener;
 import org.junit.jupiter.api.Test;
 
 import java.nio.channels.ClosedChannelException;
@@ -37,15 +35,15 @@ import java.util.concurrent.LinkedBlockingQueue;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class ReentrantChannelTest extends BaseChannelTest {
 
     @Test
     public void testWritabilityChanged() throws Exception {
 
-        LocalAddress addr = new LocalAddress("testWritabilityChanged");
+        LocalAddress addr = new LocalAddress(ReentrantChannelTest.class);
 
         ServerBootstrap sb = getLocalServerBootstrap();
         sb.bind(addr).sync().channel();
@@ -117,7 +115,7 @@ public class ReentrantChannelTest extends BaseChannelTest {
     @Test
     public void testFlushInWritabilityChanged() throws Exception {
 
-        LocalAddress addr = new LocalAddress("testFlushInWritabilityChanged");
+        LocalAddress addr = new LocalAddress(ReentrantChannelTest.class);
 
         ServerBootstrap sb = getLocalServerBootstrap();
         sb.bind(addr).sync().channel();
@@ -167,7 +165,7 @@ public class ReentrantChannelTest extends BaseChannelTest {
     @Test
     public void testWriteFlushPingPong() throws Exception {
 
-        LocalAddress addr = new LocalAddress("testWriteFlushPingPong");
+        LocalAddress addr = new LocalAddress(ReentrantChannelTest.class);
 
         ServerBootstrap sb = getLocalServerBootstrap();
         sb.bind(addr).sync().channel();
@@ -224,7 +222,7 @@ public class ReentrantChannelTest extends BaseChannelTest {
     @Test
     public void testCloseInFlush() throws Exception {
 
-        LocalAddress addr = new LocalAddress("testCloseInFlush");
+        LocalAddress addr = new LocalAddress(ReentrantChannelTest.class);
 
         ServerBootstrap sb = getLocalServerBootstrap();
         sb.bind(addr).sync().channel();
@@ -238,14 +236,9 @@ public class ReentrantChannelTest extends BaseChannelTest {
         clientChannel.pipeline().addLast(new ChannelOutboundHandlerAdapter() {
 
             @Override
-            public void write(final ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-                promise.addListener(new GenericFutureListener<Future<? super Void>>() {
-                    @Override
-                    public void operationComplete(Future<? super Void> future) throws Exception {
-                        ctx.channel().close();
-                    }
-                });
-                super.write(ctx, msg, promise);
+            public void write(final ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                promise.addListener(future -> ctx.channel().close());
+                ctx.write(msg, promise);
                 ctx.channel().flush();
             }
         });
@@ -259,7 +252,7 @@ public class ReentrantChannelTest extends BaseChannelTest {
     @Test
     public void testFlushFailure() throws Exception {
 
-        LocalAddress addr = new LocalAddress("testFlushFailure");
+        LocalAddress addr = new LocalAddress(ReentrantChannelTest.class);
 
         ServerBootstrap sb = getLocalServerBootstrap();
         sb.bind(addr).sync().channel();
@@ -283,13 +276,9 @@ public class ReentrantChannelTest extends BaseChannelTest {
             }
         });
 
-        try {
-            clientChannel.writeAndFlush(createTestBuf(2000)).sync();
-            fail();
-        } catch (Exception e) {
-            // FIXME:  shouldn't this contain the "intentional failure" exception?
-            assertThat(e).isInstanceOf(ClosedChannelException.class);
-        }
+        Exception e = assertThrows(Exception.class, () -> clientChannel.writeAndFlush(createTestBuf(2000)).sync());
+        // FIXME:  shouldn't this contain the "intentional failure" exception?
+        assertThat(e).isInstanceOf(ClosedChannelException.class);
 
         clientChannel.closeFuture().sync();
 
@@ -300,7 +289,7 @@ public class ReentrantChannelTest extends BaseChannelTest {
     public void nestReentrancy() throws Exception {
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory());
         try {
-            LocalAddress addr = new LocalAddress("nestReentrancy");
+            LocalAddress addr = new LocalAddress(ReentrantChannelTest.class);
 
             BlockingQueue<Object> received = new LinkedBlockingQueue<>();
 

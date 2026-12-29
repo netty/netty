@@ -18,6 +18,7 @@ package io.netty.buffer;
 
 import io.netty.util.Recycler;
 import io.netty.util.internal.ObjectPool.Handle;
+import io.netty.util.internal.PlatformDependent;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -110,14 +111,20 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
         checkDstIndex(index, length, dstIndex, dst.capacity());
         if (dst.hasArray()) {
             getBytes(index, dst.array(), dst.arrayOffset() + dstIndex, length);
-        } else if (dst.nioBufferCount() > 0) {
-            for (ByteBuffer bb: dst.nioBuffers(dstIndex, length)) {
-                int bbLen = bb.remaining();
-                getBytes(index, bb);
-                index += bbLen;
-            }
         } else {
-            dst.setBytes(dstIndex, this, index, length);
+            ByteBuf unwrapped = dst instanceof WrappedByteBuf ? dst.unwrap() : dst;
+            if (unwrapped instanceof AbstractByteBuf) {
+                ByteBuffer dstBuf = unwrapped.internalNioBuffer(dstIndex, length);
+                PlatformDependent.absolutePut(dstBuf, dstBuf.position(), memory, idx(index), length);
+            } else if (dst.nioBufferCount() > 0) {
+                for (ByteBuffer bb : dst.nioBuffers(dstIndex, length)) {
+                    int bbLen = bb.remaining();
+                    getBytes(index, bb);
+                    index += bbLen;
+                }
+            } else {
+                dst.setBytes(dstIndex, this, index, length);
+            }
         }
         return this;
     }
@@ -229,7 +236,7 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
     public ByteBuf setBytes(int index, ByteBuf src, int srcIndex, int length) {
         checkSrcIndex(index, length, srcIndex, src.capacity());
         if (src.hasArray()) {
-            setBytes(index, src.array(), src.arrayOffset() + srcIndex, length);
+            _internalNioBuffer(index, length, false).put(src.array(), src.arrayOffset() + srcIndex, length);
         } else if (src.nioBufferCount() > 0) {
             for (ByteBuffer bb: src.nioBuffers(srcIndex, length)) {
                 int bbLen = bb.remaining();
@@ -253,10 +260,10 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
     public ByteBuf setBytes(int index, ByteBuffer src) {
         int length = src.remaining();
         checkIndex(index, length);
-        ByteBuffer tmpBuf = internalNioBuffer();
-        if (src == tmpBuf) {
+        if (src == tmpNioBuf) {
             src = src.duplicate();
         }
+        ByteBuffer tmpBuf = internalNioBuffer();
 
         index = idx(index);
         tmpBuf.limit(index + length).position(index);

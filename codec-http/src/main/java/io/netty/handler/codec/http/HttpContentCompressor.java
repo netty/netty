@@ -30,7 +30,6 @@ import io.netty.handler.codec.compression.SnappyFrameEncoder;
 import io.netty.handler.codec.compression.SnappyOptions;
 import io.netty.handler.codec.compression.StandardCompressionOptions;
 import io.netty.handler.codec.compression.ZlibCodecFactory;
-import io.netty.handler.codec.compression.ZlibEncoder;
 import io.netty.handler.codec.compression.ZlibWrapper;
 import io.netty.handler.codec.compression.Zstd;
 import io.netty.handler.codec.compression.ZstdEncoder;
@@ -38,9 +37,7 @@ import io.netty.handler.codec.compression.ZstdOptions;
 import io.netty.util.internal.ObjectUtil;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static io.netty.util.internal.ObjectUtil.checkInRange;
 
@@ -61,7 +58,21 @@ public class HttpContentCompressor extends HttpContentEncoder {
 
     private final int contentSizeThreshold;
     private ChannelHandlerContext ctx;
-    private final Map<String, CompressionEncoderFactory> factories;
+
+    private static final CompressionOptions[] DEFAULT_COMPRESSION_OPTIONS;
+    static {
+        List<CompressionOptions> options = new ArrayList<>(5);
+        options.add(StandardCompressionOptions.gzip());
+        options.add(StandardCompressionOptions.deflate());
+        options.add(StandardCompressionOptions.snappy());
+        if (Brotli.isAvailable()) {
+            options.add(StandardCompressionOptions.brotli());
+        }
+        if (Zstd.isAvailable()) {
+            options.add(StandardCompressionOptions.zstd());
+        }
+        DEFAULT_COMPRESSION_OPTIONS = options.toArray(new CompressionOptions[0]);
+    }
 
     /**
      * Creates a new handler with {@link StandardCompressionOptions#brotli()} (if supported) ,
@@ -174,6 +185,26 @@ public class HttpContentCompressor extends HttpContentEncoder {
      *        if the default should be used.
      */
     public HttpContentCompressor(int contentSizeThreshold, CompressionOptions... compressionOptions) {
+        this(contentSizeThreshold, DEFAULT_MAX_PIPELINE_DEPTH, compressionOptions);
+    }
+
+    /**
+     * Create a new {@link HttpContentCompressor} instance with specified
+     * {@link CompressionOptions}s
+     *
+     * @param contentSizeThreshold
+     *        The response body is compressed when the size of the response
+     *        body exceeds the threshold. The value should be a non negative
+     *        number. {@code 0} will enable compression for all responses.
+     * @param maxPipelineDepth
+     *        The maximum allowed depth of the encoding pipeline queue, the default
+     *        value is set to {@link DEFAULT_MAX_PIPELINE_DEPTH}
+     * @param compressionOptions {@link CompressionOptions} or {@code null}
+     *        if the default should be used.
+     */
+    public HttpContentCompressor(int contentSizeThreshold, int maxPipelineDepth,
+            CompressionOptions... compressionOptions) {
+        super(maxPipelineDepth);
         this.contentSizeThreshold = ObjectUtil.checkPositiveOrZero(contentSizeThreshold, "contentSizeThreshold");
         BrotliOptions brotliOptions = null;
         GzipOptions gzipOptions = null;
@@ -181,8 +212,7 @@ public class HttpContentCompressor extends HttpContentEncoder {
         ZstdOptions zstdOptions = null;
         SnappyOptions snappyOptions = null;
         if (compressionOptions == null || compressionOptions.length == 0) {
-            compressionOptions = defaultCompressionOptions(
-                    StandardCompressionOptions.gzip(), StandardCompressionOptions.deflate());
+            compressionOptions = DEFAULT_COMPRESSION_OPTIONS;
         }
 
         ObjectUtil.deepCheckNotNull("compressionOptions", compressionOptions);
@@ -214,29 +244,12 @@ public class HttpContentCompressor extends HttpContentEncoder {
         this.brotliOptions = brotliOptions;
         this.zstdOptions = zstdOptions;
         this.snappyOptions = snappyOptions;
-
-        this.factories = new HashMap<String, CompressionEncoderFactory>();
-
-        if (this.gzipOptions != null) {
-            this.factories.put("gzip", new GzipEncoderFactory());
-        }
-        if (this.deflateOptions != null) {
-            this.factories.put("deflate", new DeflateEncoderFactory());
-        }
-        if (Brotli.isAvailable() && this.brotliOptions != null) {
-            this.factories.put("br", new BrEncoderFactory());
-        }
-        if (this.zstdOptions != null) {
-            this.factories.put("zstd", new ZstdEncoderFactory());
-        }
-        if (this.snappyOptions != null) {
-            this.factories.put("snappy", new SnappyEncoderFactory());
-        }
     }
 
+    @Deprecated
     private static CompressionOptions[] defaultCompressionOptions(
             GzipOptions gzipOptions, DeflateOptions deflateOptions) {
-        List<CompressionOptions> options = new ArrayList<CompressionOptions>(5);
+        List<CompressionOptions> options = new ArrayList<>(5);
         options.add(gzipOptions);
         options.add(deflateOptions);
         options.add(StandardCompressionOptions.snappy());
@@ -276,20 +289,60 @@ public class HttpContentCompressor extends HttpContentEncoder {
             return null;
         }
 
-        CompressionEncoderFactory encoderFactory = factories.get(targetContentEncoding);
-
-        if (encoderFactory == null) {
-            throw new IllegalStateException("Couldn't find CompressionEncoderFactory: " + targetContentEncoding);
-        }
-
         Channel channel = ctx.channel();
         return new Result(targetContentEncoding,
                 EmbeddedChannel.builder()
                         .channelId(channel.id())
                         .hasDisconnect(channel.metadata().hasDisconnect())
                         .config(channel.config())
-                        .handlers(encoderFactory.createEncoder())
+                        .handlers(createEncoderFor(targetContentEncoding))
                         .build());
+    }
+
+    private MessageToByteEncoder<ByteBuf> createEncoderFor(String targetContentEncoding) {
+        switch (targetContentEncoding) {
+            case "br":
+                if (brotliOptions == null || !Brotli.isAvailable()) {
+                    throw new IllegalStateException("Brotli not configured");
+                }
+                return new BrotliEncoder(brotliOptions.parameters());
+            case "zstd":
+                if (zstdOptions == null) {
+                    throw new IllegalStateException("Zstd not configured");
+                }
+                return new ZstdEncoder(
+                        zstdOptions.compressionLevel(),
+                        zstdOptions.blockSize(),
+                        zstdOptions.maxEncodeSize()
+                );
+            case "snappy":
+                if (snappyOptions == null) {
+                    throw new IllegalStateException("Snappy not configured");
+                }
+                return new SnappyFrameEncoder();
+            case "gzip":
+                if (gzipOptions == null) {
+                    throw new IllegalStateException("Gzip not configured");
+                }
+                return ZlibCodecFactory.newZlibEncoder(
+                        ZlibWrapper.GZIP,
+                        gzipOptions.compressionLevel(),
+                        gzipOptions.windowBits(),
+                        gzipOptions.memLevel()
+                );
+            case "deflate":
+                if (deflateOptions == null) {
+                    throw new IllegalStateException("Deflate not configured");
+                }
+                return ZlibCodecFactory.newZlibEncoder(
+                        ZlibWrapper.ZLIB,
+                        deflateOptions.compressionLevel(),
+                        deflateOptions.windowBits(),
+                        deflateOptions.memLevel()
+                );
+            default:
+                throw new IllegalStateException("Unknown encoding: " + targetContentEncoding);
+        }
     }
 
     @SuppressWarnings("FloatingPointEquality")
@@ -335,16 +388,31 @@ public class HttpContentCompressor extends HttpContentEncoder {
             start = comma + 1;
         }
         if (brQ > 0.0f || zstdQ > 0.0f || snappyQ > 0.0f || gzipQ > 0.0f || deflateQ > 0.0f) {
-            if (brQ != -1.0f && brQ >= zstdQ && this.brotliOptions != null) {
-                return "br";
-            } else if (zstdQ != -1.0f && zstdQ >= snappyQ && this.zstdOptions != null) {
-                return "zstd";
-            } else if (snappyQ != -1.0f && snappyQ >= gzipQ && this.snappyOptions != null) {
-                return "snappy";
-            } else if (gzipQ != -1.0f && gzipQ >= deflateQ && this.gzipOptions != null) {
-                return "gzip";
-            } else if (deflateQ != -1.0f && this.deflateOptions != null) {
-                return "deflate";
+            // Use the configured encoding with the highest qvalue. A qvalue of 0 means "not acceptable"
+            // (RFC 9110 12.4.2). If the qvalues are equal, prefer br, zstd, snappy, gzip and deflate in this order.
+            String encoding = null;
+            float q = 0.0f;
+            if (brQ > q && this.brotliOptions != null) {
+                encoding = "br";
+                q = brQ;
+            }
+            if (zstdQ > q && this.zstdOptions != null) {
+                encoding = "zstd";
+                q = zstdQ;
+            }
+            if (snappyQ > q && this.snappyOptions != null) {
+                encoding = "snappy";
+                q = snappyQ;
+            }
+            if (gzipQ > q && this.gzipOptions != null) {
+                encoding = "gzip";
+                q = gzipQ;
+            }
+            if (deflateQ > q && this.deflateOptions != null) {
+                encoding = "deflate";
+            }
+            if (encoding != null) {
+                return encoding;
             }
         }
         if (starQ > 0.0f) {
@@ -410,68 +478,4 @@ public class HttpContentCompressor extends HttpContentEncoder {
         return null;
     }
 
-    /**
-     * Compression Encoder Factory that creates {@link ZlibEncoder}s
-     * used to compress http content for gzip content encoding
-     */
-    private final class GzipEncoderFactory implements CompressionEncoderFactory {
-
-        @Override
-        public MessageToByteEncoder<ByteBuf> createEncoder() {
-            return ZlibCodecFactory.newZlibEncoder(
-                    ZlibWrapper.GZIP, gzipOptions.compressionLevel(),
-                    gzipOptions.windowBits(), gzipOptions.memLevel());
-        }
-    }
-
-    /**
-     * Compression Encoder Factory that creates {@link ZlibEncoder}s
-     * used to compress http content for deflate content encoding
-     */
-    private final class DeflateEncoderFactory implements CompressionEncoderFactory {
-
-        @Override
-        public MessageToByteEncoder<ByteBuf> createEncoder() {
-            return ZlibCodecFactory.newZlibEncoder(
-                    ZlibWrapper.ZLIB, deflateOptions.compressionLevel(),
-                    deflateOptions.windowBits(), deflateOptions.memLevel());
-        }
-    }
-
-    /**
-     * Compression Encoder Factory that creates {@link BrotliEncoder}s
-     * used to compress http content for br content encoding
-     */
-    private final class BrEncoderFactory implements CompressionEncoderFactory {
-
-        @Override
-        public MessageToByteEncoder<ByteBuf> createEncoder() {
-            return new BrotliEncoder(brotliOptions.parameters());
-        }
-    }
-
-    /**
-     * Compression Encoder Factory for create {@link ZstdEncoder}
-     * used to compress http content for zstd content encoding
-     */
-    private final class ZstdEncoderFactory implements CompressionEncoderFactory {
-
-        @Override
-        public MessageToByteEncoder<ByteBuf> createEncoder() {
-            return new ZstdEncoder(zstdOptions.compressionLevel(),
-                    zstdOptions.blockSize(), zstdOptions.maxEncodeSize());
-        }
-    }
-
-    /**
-     * Compression Encoder Factory for create {@link SnappyFrameEncoder}
-     * used to compress http content for snappy content encoding
-     */
-    private static final class SnappyEncoderFactory implements CompressionEncoderFactory {
-
-        @Override
-        public MessageToByteEncoder<ByteBuf> createEncoder() {
-            return new SnappyFrameEncoder();
-        }
-    }
 }

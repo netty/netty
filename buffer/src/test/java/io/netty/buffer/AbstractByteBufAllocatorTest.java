@@ -17,18 +17,20 @@ package io.netty.buffer;
 
 import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.abort;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -71,19 +73,9 @@ public abstract class AbstractByteBufAllocatorTest<T extends AbstractByteBufAllo
         assertEquals(AbstractByteBufAllocator.CALCULATE_THRESHOLD * 2,
                 allocator.calculateNewCapacity(AbstractByteBufAllocator.CALCULATE_THRESHOLD + 1,
                         AbstractByteBufAllocator.CALCULATE_THRESHOLD * 4));
-        try {
-            allocator.calculateNewCapacity(8, 7);
-            fail();
-        } catch (IllegalArgumentException e) {
-            // expected
-        }
+        assertThrows(IllegalArgumentException.class, () -> allocator.calculateNewCapacity(8, 7));
 
-        try {
-            allocator.calculateNewCapacity(-1, 8);
-            fail();
-        } catch (IllegalArgumentException e) {
-            // expected
-        }
+        assertThrows(IllegalArgumentException.class, () -> allocator.calculateNewCapacity(-1, 8));
     }
 
     @Test
@@ -211,6 +203,51 @@ public abstract class AbstractByteBufAllocatorTest<T extends AbstractByteBufAllo
         assertThat(allocAfter - allocBefore)
                 .as("allocated MB: %.3f", (allocAfter - allocBefore) / 1024.0 / 1024.0)
                 .isLessThan(8 * 1024 * 1024);
+    }
+
+    @Test
+    public void testCapacityNotGreaterThanMaxCapacity() {
+        testCapacityNotGreaterThanMaxCapacity(true);
+        testCapacityNotGreaterThanMaxCapacity(false);
+    }
+
+    private void testCapacityNotGreaterThanMaxCapacity(boolean preferDirect) {
+        int maxSize = 100000;
+        ByteBuf buf = newAllocator(preferDirect).newDirectBuffer(maxSize, maxSize);
+        try {
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    buf.capacity(maxSize + 1);
+                }
+            });
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testSetBytesFromOwnInternalNioBuffer() {
+        T allocator = newAllocator(true);
+        int size = 8;
+        ByteBuf directBuffer = allocator.directBuffer(size, size);
+        try {
+            for (int i = 0; i < size; ++i) {
+                directBuffer.setByte(i, i);
+            }
+            int srcStartIndex = size / 2;
+            // The source is this buffer's own internal NIO buffer.
+            ByteBuffer srcByteBuf = directBuffer.internalNioBuffer(srcStartIndex, size - srcStartIndex);
+            directBuffer.setBytes(0, srcByteBuf);
+            for (int i = 0; i < srcStartIndex; i++) {
+                assertEquals((byte) (srcStartIndex + i), directBuffer.getByte(i));
+            }
+            for (int i = srcStartIndex; i < size; i++) {
+                assertEquals((byte) i, directBuffer.getByte(i));
+            }
+        } finally {
+            directBuffer.release();
+        }
     }
 
     protected long expectedUsedMemory(T allocator, int capacity) {

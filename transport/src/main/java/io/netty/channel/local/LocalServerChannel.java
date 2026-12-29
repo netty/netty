@@ -44,12 +44,6 @@ public class LocalServerChannel extends AbstractServerChannel {
     private final ChannelConfig config =
             new DefaultChannelConfig(this, new ServerChannelRecvByteBufAllocator()) { };
     private final Queue<Object> inboundBuffer = new ArrayDeque<Object>();
-    private final Runnable shutdownHook = new Runnable() {
-        @Override
-        public void run() {
-            unsafe().close(unsafe().voidPromise());
-        }
-    };
 
     private IoRegistration registration;
 
@@ -89,7 +83,7 @@ public class LocalServerChannel extends AbstractServerChannel {
     @Override
     protected boolean isCompatible(EventLoop loop) {
         return loop instanceof SingleThreadEventLoop ||
-                (loop instanceof IoEventLoopGroup && ((IoEventLoopGroup) loop).isCompatible(LocalServerUnsafe.class));
+                (loop instanceof IoEventLoop && ((IoEventLoop) loop).isCompatible(LocalServerUnsafe.class));
     }
 
     @Override
@@ -136,6 +130,13 @@ public class LocalServerChannel extends AbstractServerChannel {
                 localAddress = null;
             }
             state = 2;
+        }
+
+        // Close connections that were queued but never accepted, so their connect attempt fails instead of
+        // never completing.
+        Object m;
+        while ((m = inboundBuffer.poll()) != null) {
+            ((LocalChannel) m).unsafe().closeForcibly();
         }
     }
 
@@ -192,6 +193,11 @@ public class LocalServerChannel extends AbstractServerChannel {
             if (m == null) {
                 break;
             }
+            handle.incMessagesRead(1);
+            // Accepting reads no bytes. Report one per accepted channel, like the native transports do,
+            // so a user-supplied RecvByteBufAllocator keeps accepting.
+            handle.attemptedBytesRead(1);
+            handle.lastBytesRead(1);
             pipeline.fireChannelRead(m);
         } while (handle.continueReading());
         handle.readComplete();
@@ -207,6 +213,10 @@ public class LocalServerChannel extends AbstractServerChannel {
     }
 
     private void serve0(final LocalChannel child) {
+        if (!isOpen()) {
+            child.unsafe().closeForcibly();
+            return;
+        }
         inboundBuffer.add(child);
         if (acceptInProgress) {
             acceptInProgress = false;
@@ -221,6 +231,8 @@ public class LocalServerChannel extends AbstractServerChannel {
     }
 
     private class LocalServerUnsafe extends AbstractUnsafe implements LocalIoHandle {
+        private final Runnable shutdownHook = this::closeNow;
+
         @Override
         public void close() {
             close(voidPromise());
@@ -238,12 +250,18 @@ public class LocalServerChannel extends AbstractServerChannel {
 
         @Override
         public void registered() {
-            ((SingleThreadEventExecutor) eventLoop()).addShutdownHook(shutdownHook);
+            EventLoop loop = eventLoop();
+            if (!(loop instanceof IoEventLoop) && loop instanceof SingleThreadEventExecutor) {
+                ((SingleThreadEventExecutor) eventLoop()).addShutdownHook(shutdownHook);
+            }
         }
 
         @Override
         public void unregistered() {
-            ((SingleThreadEventExecutor) eventLoop()).removeShutdownHook(shutdownHook);
+            EventLoop loop = eventLoop();
+            if (!(loop instanceof IoEventLoop) && loop instanceof SingleThreadEventExecutor) {
+                ((SingleThreadEventExecutor) eventLoop()).removeShutdownHook(shutdownHook);
+            }
         }
 
         @Override

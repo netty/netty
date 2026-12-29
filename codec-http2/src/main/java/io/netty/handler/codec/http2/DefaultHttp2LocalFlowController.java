@@ -24,14 +24,17 @@ import static io.netty.handler.codec.http2.Http2Error.INTERNAL_ERROR;
 import static io.netty.handler.codec.http2.Http2Exception.connectionError;
 import static io.netty.handler.codec.http2.Http2Exception.streamError;
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
+import static io.netty.util.internal.ObjectUtil.checkPositive;
 import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.http2.Http2Exception.CompositeStreamException;
 import io.netty.handler.codec.http2.Http2Exception.StreamException;
 import io.netty.util.internal.PlatformDependent;
+import io.netty.util.internal.UnstableApi;
 
 /**
  * Basic implementation of {@link Http2LocalFlowController}.
@@ -45,6 +48,7 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
      * is sent to expand the window.
      */
     public static final float DEFAULT_WINDOW_UPDATE_RATIO = 0.5f;
+    private static final long MAX_AUTO_TUNED_RTT_NANOS = SECONDS.toNanos(1);
 
     private final Http2Connection connection;
     private final Http2Connection.PropertyKey stateKey;
@@ -52,6 +56,7 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
     private ChannelHandlerContext ctx;
     private float windowUpdateRatio;
     private int initialWindowSize = DEFAULT_WINDOW_SIZE;
+    private WindowAutoTuner autoTuner;
 
     public DefaultHttp2LocalFlowController(Http2Connection connection) {
         this(connection, DEFAULT_WINDOW_UPDATE_RATIO, false);
@@ -141,6 +146,15 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
         assert ctx == null || ctx.executor().inEventLoop();
         int delta = newWindowSize - initialWindowSize;
         initialWindowSize = newWindowSize;
+        // A window lowered after auto-tuning grew it must stay lowered.
+        if (delta < 0 && autoTuner != null && autoTuner.grew) {
+            autoTuner = null;
+        }
+        // The peer may send past the limit of a running stream sample since it received these SETTINGS, which can be
+        // before that sample started.
+        if (delta > 0 && autoTuner != null) {
+            autoTuner.streamSample.timedState = null;
+        }
 
         WindowUpdateVisitor visitor = new WindowUpdateVisitor(delta);
         connection.forEachActiveStream(visitor);
@@ -166,6 +180,10 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
     public void incrementWindowSize(Http2Stream stream, int delta) throws Http2Exception {
         assert ctx != null && ctx.executor().inEventLoop();
         FlowState state = state(stream);
+        if (delta < 0 && state != REDUCED_FLOW_STATE) {
+            // Auto-tuning must not grow a window the application lowered.
+            autoTuner = null;
+        }
         // Just add the delta to the stream-specific initial window size so that the next time the window
         // expands it will grow to the new initial size.
         state.incrementInitialStreamWindow(delta);
@@ -180,14 +198,18 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
             return false;
         }
 
-        // Streams automatically consume all remaining bytes when they are closed, so just ignore
-        // if already closed.
-        if (stream != null && !isClosed(stream)) {
+        if (stream != null) {
             if (stream.id() == CONNECTION_STREAM_ID) {
                 throw new UnsupportedOperationException("Returning bytes for the connection window is not supported");
             }
 
-            return consumeAllBytes(state(stream), numBytes);
+            // Streams automatically consume all remaining bytes when they are closed, and streams that are not
+            // active yet (IDLE or RESERVED_*) never have bytes accounted to them, so just ignore those.
+            if (isActive(stream)) {
+                WindowAutoTuner tuner = autoTuner;
+                return tuner == null ? consumeAllBytes(state(stream), numBytes) :
+                        tuner.consumeBytes(state(stream), numBytes);
+            }
         }
         return false;
     }
@@ -221,6 +243,31 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
     }
 
     /**
+     * Grows the windows like TCP receive buffer auto-tuning, the connection window up to {@code maxWindowSize} and the
+     * stream windows up to half of it, as described in
+     * {@link AbstractHttp2ConnectionHandlerBuilder#autoTuneFlowControlWindow(int)}. This also raises the connection
+     * window's update ratio to at least {@code (1 + windowUpdateRatio()) / 2}.
+     *
+     * @param maxWindowSize the maximum size of the connection window.
+     * @throws IllegalArgumentException if {@code maxWindowSize} is not positive, or this controller was created with
+     * {@code autoRefillConnectionWindow}.
+     */
+    @UnstableApi
+    public void autoTuneWindowSize(int maxWindowSize) {
+        assert ctx == null || ctx.executor().inEventLoop();
+        checkPositive(maxWindowSize, "maxWindowSize");
+        if (connectionState() instanceof AutoRefillState) {
+            // The connection window would not bound the bytes buffered in the larger stream windows.
+            throw new IllegalArgumentException("auto-tuning does not support autoRefillConnectionWindow");
+        }
+        // The connection window, twice the stream windows, then sends a WINDOW_UPDATE after as many consumed bytes as
+        // a stream window does, so that a stream whose application stops reading does not slow down the others.
+        FlowState connectionState = connectionState();
+        connectionState.windowUpdateRatio(max(connectionState.windowUpdateRatio(), (1 + windowUpdateRatio) / 2));
+        autoTuner = new WindowAutoTuner(maxWindowSize);
+    }
+
+    /**
      * The window update ratio is used to determine when a window update must be sent. If the ratio
      * of bytes processed since the last update has meet or exceeded this ratio then a window update will
      * be sent. This is the global window update ratio that will be used for new streams.
@@ -238,6 +285,9 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
      * initial {@code SETTINGS} frame is sent before this is called. It would
      * be considered a {@link Http2Error#PROTOCOL_ERROR} if a {@code WINDOW_UPDATE}
      * was generated by this method before the initial {@code SETTINGS} frame is sent.
+     * <p>
+     * Lowering the ratio of the connection stream after {@link #autoTuneWindowSize(int)} raised it lets a stream whose
+     * application stops reading slow down the others.
      * @param stream the stream for which {@code ratio} applies to.
      * @param ratio the ratio to use when checking if a {@code WINDOW_UPDATE} is determined necessary.
      * @throws Http2Exception If a protocol-error occurs while generating {@code WINDOW_UPDATE} frames
@@ -270,7 +320,7 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
         FlowState connectionState = connectionState();
         connectionState.receiveFlowControlledFrame(dataLength);
 
-        if (stream != null && !isClosed(stream)) {
+        if (stream != null && isActive(stream)) {
             // Apply the stream-level flow control
             FlowState state = state(stream);
             state.endOfStream(endOfStream);
@@ -287,6 +337,21 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
 
     private FlowState state(Http2Stream stream) {
         return stream.getProperty(stateKey);
+    }
+
+    /**
+     * Returns {@code true} if the stream is active and so has its own flow control state. Streams that are
+     * {@code IDLE}, {@code RESERVED_*} or {@code CLOSED} use the {@link #REDUCED_FLOW_STATE}.
+     */
+    private static boolean isActive(Http2Stream stream) {
+        switch (stream.state()) {
+            case OPEN:
+            case HALF_CLOSED_LOCAL:
+            case HALF_CLOSED_REMOTE:
+                return true;
+            default:
+                return false;
+        }
     }
 
     private static boolean isClosed(Http2Stream stream) {
@@ -415,22 +480,33 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
         public void receiveFlowControlledFrame(int dataLength) throws Http2Exception {
             assert dataLength >= 0;
 
-            // Apply the delta. Even if we throw an exception we want to have taken this delta into account.
-            window -= dataLength;
+            // Calculate in long so the subtraction can never wrap around. The window may legally be as low as
+            // -(2^31 - 1) after a SETTINGS frame that reduces the initial window size, so subtracting in int
+            // arithmetic could turn a violation into a large positive window.
+            long newWindow = (long) window - dataLength;
+            if (newWindow >= Integer.MIN_VALUE) {
+                // Apply the delta. Even if we throw an exception below we want to have taken this delta into
+                // account.
+                window = (int) newWindow;
+            }
 
             // Window size can become negative if we sent a SETTINGS frame that reduces the
             // size of the transfer window after the peer has written data frames.
             // The value is bounded by the length that SETTINGS frame decrease the window.
             // This difference is stored for the connection when writing the SETTINGS frame
             // and is cleared once we send a WINDOW_UPDATE frame.
-            if (window < lowerBound) {
+            // Values that can't be represented as int are always below the lower bound and so are rejected as well.
+            if (newWindow < lowerBound) {
                 throw streamError(stream.id(), FLOW_CONTROL_ERROR,
                         "Flow control window exceeded for stream: %d", stream.id());
+            }
+            if (autoTuner != null) {
+                autoTuner.received(this, dataLength);
             }
         }
 
         private void returnProcessedBytes(int delta) throws Http2Exception {
-            if (processedWindow - delta < window) {
+            if ((long) processedWindow - delta < window) {
                 throw streamError(stream.id(), INTERNAL_ERROR,
                         "Attempting to return too many bytes for stream %d", stream.id());
             }
@@ -459,6 +535,10 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
 
             int threshold = (int) (initialStreamWindowSize * streamWindowUpdateRatio);
             if (processedWindow <= threshold) {
+                if (autoTuner != null) {
+                    // The grown window is announced by this WINDOW_UPDATE, so auto-tuning sends no extra frames.
+                    autoTuner.grow(this);
+                }
                 writeWindowUpdate();
                 return true;
             }
@@ -481,6 +561,117 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
 
             // Send a window update for the stream/connection.
             frameWriter.writeWindowUpdate(ctx, stream.id(), deltaWindowSize, ctx.newPromise());
+        }
+    }
+
+    /**
+     * Grows the windows like TCP receive buffer auto-tuning. Once per round trip, the stream windows grow to
+     * {@code 2 / windowUpdateRatio} times the bytes the application consumed per round trip, and the connection window
+     * to twice the stream windows. The round trip time is the shortest time between sending a {@code WINDOW_UPDATE}
+     * for consumed bytes and receiving the first byte past the limit that applied before it, as the peer cannot send
+     * that byte before the {@code WINDOW_UPDATE} reached it. The connection and the streams are timed separately: when
+     * the connection window is not the bottleneck, its samples take longer than a round trip, and they must not hold
+     * back those of the streams.
+     */
+    private final class WindowAutoTuner {
+        private final int maxStreamWindowSize;
+        private int windowSize;
+        private boolean grew;
+        private final RoundTripSample connectionSample = new RoundTripSample();
+        private final RoundTripSample streamSample = new RoundTripSample();
+        private long rttNanos;
+        private long sampleStartNanos;
+        private long sampleBytes;
+
+        WindowAutoTuner(int maxWindowSize) {
+            maxStreamWindowSize = maxWindowSize / 2;
+        }
+
+        boolean consumeBytes(FlowState state, int numBytes) throws Http2Exception {
+            if (windowSize >= maxStreamWindowSize) {
+                return consumeAllBytes(state, numBytes);
+            }
+            long now = ctx.executor().ticker().nanoTime();
+            sample(now, numBytes);
+            FlowState connectionState = connectionState();
+            int connectionWindow = connectionState.windowSize();
+            int streamWindow = state.windowSize();
+            boolean connectionUpdated = connectionState.consumeBytes(numBytes);
+            boolean streamUpdated = state.consumeBytes(numBytes);
+            // Only time WINDOW_UPDATEs for consumed bytes: others, like one sent at startup, may precede idle time.
+            if (connectionUpdated) {
+                connectionSample.start(now, connectionState, connectionWindow);
+            }
+            if (streamUpdated) {
+                streamSample.start(now, state, streamWindow);
+            }
+            return connectionUpdated | streamUpdated;
+        }
+
+        private void sample(long now, int numBytes) {
+            sampleBytes += numBytes;
+            long elapsedNanos = now - sampleStartNanos;
+            if (rttNanos != 0) {
+                if (elapsedNanos < rttNanos) {
+                    return;
+                }
+                // A window holds up to 1 - windowUpdateRatio of itself in bytes not yet returned by a WINDOW_UPDATE,
+                // so the peer keeps sending if it is the BDP / windowUpdateRatio; twice that leaves room to grow.
+                long bdp = (long) (sampleBytes * ((double) rttNanos / elapsedNanos));
+                long target = (long) (bdp * (2.0 / windowUpdateRatio));
+                windowSize = (int) min(maxStreamWindowSize, max(windowSize, target));
+            }
+            sampleStartNanos = now;
+            sampleBytes = 0;
+        }
+
+        void received(FlowState state, int dataLength) {
+            connectionSample.received(state, dataLength);
+            streamSample.received(state, dataLength);
+        }
+
+        private long maxRttNanos() {
+            // Longer first samples are more likely idle time than a round trip.
+            return rttNanos == 0 ? MAX_AUTO_TUNED_RTT_NANOS : rttNanos;
+        }
+
+        void grow(DefaultState state) {
+            // The connection window is twice the stream windows, so that one stream cannot take all of it.
+            int target = state.stream.id() == CONNECTION_STREAM_ID ? windowSize * 2 : windowSize;
+            // Also keeps the WINDOW_UPDATE increment in range when SETTINGS lowered the window below zero.
+            if (target > state.initialStreamWindowSize &&
+                    (long) target - state.processedWindow <= MAX_INITIAL_WINDOW_SIZE) {
+                state.incrementInitialStreamWindow(target - state.initialStreamWindowSize);
+                grew = true;
+            }
+        }
+
+        private final class RoundTripSample {
+            private FlowState timedState;
+            private int bytesLeft;
+            private long startNanos;
+
+            void start(long now, FlowState state, int windowBefore) {
+                // A sample that already took longer than the shortest round trip cannot replace it.
+                if (timedState == null || now - startNanos >= maxRttNanos()) {
+                    timedState = state;
+                    bytesLeft = windowBefore;
+                    startNanos = now;
+                }
+            }
+
+            void received(FlowState state, int dataLength) {
+                if (state == timedState) {
+                    bytesLeft -= dataLength;
+                    if (bytesLeft < 0) {
+                        timedState = null;
+                        long rtt = ctx.executor().ticker().nanoTime() - startNanos;
+                        if (rtt < maxRttNanos()) {
+                            rttNanos = max(1, rtt);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -627,7 +818,9 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
                 // Increment flow control window first so state will be consistent if overflow is detected.
                 FlowState state = state(stream);
                 state.incrementFlowControlWindows(delta);
-                state.incrementInitialStreamWindow(delta);
+                // Auto-tuning may have grown the window beyond the new setting already.
+                state.incrementInitialStreamWindow(autoTuner == null || delta < 0 ? delta :
+                        max(0, initialWindowSize - state.initialWindowSize()));
             } catch (StreamException e) {
                 if (compositeException == null) {
                     compositeException = new CompositeStreamException(e.error(), 4);

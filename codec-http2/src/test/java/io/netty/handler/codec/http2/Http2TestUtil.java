@@ -29,13 +29,15 @@ import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GenericFutureListener;
 import io.netty.util.concurrent.ImmediateEventExecutor;
+import io.netty.util.internal.PlatformDependent;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
 
-import java.util.Random;
+import java.util.SplittableRandom;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
 
 import static io.netty.handler.codec.http2.Http2CodecUtil.MAX_HEADER_LIST_SIZE;
 import static io.netty.handler.codec.http2.Http2CodecUtil.MAX_HEADER_TABLE_SIZE;
@@ -57,6 +59,19 @@ import static org.mockito.Mockito.when;
  * Utilities for the integration tests.
  */
 public final class Http2TestUtil {
+    /**
+     * A fake exception that can be used in tests to simulate errors. The stack trace is not filled in to avoid
+     * unnecessary overhead.
+     */
+    static final RuntimeException FAKE_EXCEPTION = new RuntimeException("Fake exception") {
+        private static final long serialVersionUID = -8316972447187527869L;
+
+        @Override
+        public Throwable fillInStackTrace() {
+            return this;
+        }
+    };
+
     /**
      * Interface that allows for running a operation that throws a {@link Http2Exception}.
      */
@@ -92,7 +107,7 @@ public final class Http2TestUtil {
      */
     public static byte[] randomBytes(int size) {
         byte[] data = new byte[size];
-        new Random().nextBytes(data);
+        ThreadLocalRandom.current().nextBytes(data);
         return data;
     }
 
@@ -120,8 +135,9 @@ public final class Http2TestUtil {
         HpackEncoder hpackEncoder = new HpackEncoder(false, 16, 0);
         ByteBuf buf = Unpooled.buffer();
         try {
-            hpackEncoder.setMaxHeaderTableSize(buf, maxHeaderTableSize);
+            hpackEncoder.setMaxHeaderTableSize(maxHeaderTableSize);
             hpackEncoder.setMaxHeaderListSize(maxHeaderListSize);
+            hpackEncoder.encodeHeaders(0, buf, EmptyHttp2Headers.INSTANCE, Http2HeadersEncoder.NEVER_SENSITIVE);
         } finally  {
             buf.release();
         }

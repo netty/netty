@@ -200,14 +200,13 @@ public final class QuicTransportError {
     }
 
     public static QuicTransportError valueOf(long value) {
-        if (value > 17) {
-            value -= 0x0100;
+        if (value >= 0 && value <= 0x10) {
+            return INT_TO_ENUM_MAP[(int) value];
         }
-
-        if (value < 0 || value >= INT_TO_ENUM_MAP.length) {
-            throw new IllegalArgumentException("Unknown error code value: " + value);
+        if (value >= 0x0100 && value <= 0x01ff) {
+            return INT_TO_ENUM_MAP[(int) (value - 0x0100 + 17)];
         }
-        return INT_TO_ENUM_MAP[(int) value];
+        throw new IllegalArgumentException("Unknown error code value: " + value);
     }
 
     @Override

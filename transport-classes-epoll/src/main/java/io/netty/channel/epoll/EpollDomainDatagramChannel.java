@@ -21,6 +21,7 @@ import io.netty.channel.AddressedEnvelope;
 import io.netty.channel.ChannelMetadata;
 import io.netty.channel.ChannelOutboundBuffer;
 import io.netty.channel.ChannelPipeline;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.DefaultAddressedEnvelope;
 import io.netty.channel.unix.DomainDatagramChannel;
 import io.netty.channel.unix.DomainDatagramChannelConfig;
@@ -67,7 +68,7 @@ public final class EpollDomainDatagramChannel extends AbstractEpollChannel imple
     }
 
     private EpollDomainDatagramChannel(LinuxSocket socket, boolean active) {
-        super(null, socket, active, EpollIoOps.valueOf(0));
+        super(null, socket, active, EpollIoOps.EPOLLERR);
         config = new EpollDomainDatagramChannelConfig(this);
     }
 
@@ -167,10 +168,6 @@ public final class EpollDomainDatagramChannel extends AbstractEpollChannel imple
         }
 
         final int dataLen = data.readableBytes();
-        if (dataLen == 0) {
-            return true;
-        }
-
         final long writtenBytes;
         if (data.hasMemoryAddress()) {
             long memoryAddress = data.memoryAddress();
@@ -202,7 +199,8 @@ public final class EpollDomainDatagramChannel extends AbstractEpollChannel imple
             }
         }
 
-        return writtenBytes > 0;
+        // A zero-length datagram is valid; sendto() returns 0 for it.
+        return writtenBytes > 0 || dataLen == 0;
     }
 
     @Override
@@ -227,7 +225,7 @@ public final class EpollDomainDatagramChannel extends AbstractEpollChannel imple
 
                 ByteBuf content = (ByteBuf) e.content();
                 return UnixChannelUtil.isBufferCopyNeededForWrite(content) ?
-                        new DefaultAddressedEnvelope<ByteBuf, DomainSocketAddress>(
+                        new DefaultAddressedEnvelope<>(
                                 newDirectBuffer(e, content), (DomainSocketAddress) e.recipient()) : e;
             }
         }
@@ -264,6 +262,18 @@ public final class EpollDomainDatagramChannel extends AbstractEpollChannel imple
     @Override
     protected AbstractEpollUnsafe newUnsafe() {
         return new EpollDomainDatagramChannelUnsafe();
+    }
+
+    @Override
+    protected void doRegister(ChannelPromise promise) {
+        super.doRegister(promise);
+        promise.addListener(f -> {
+            if (f.isSuccess() && isRegistered()) {
+                // As Datagram is connection-less we can submit the current ops once the registration itself was
+                // successful.
+                submitCurrentOps();
+            }
+        });
     }
 
     /**
@@ -340,8 +350,11 @@ public final class EpollDomainDatagramChannel extends AbstractEpollChannel imple
                             if (localAddress == null) {
                                 localAddress = (DomainSocketAddress) localAddress();
                             }
-                            allocHandle.lastBytesRead(remoteAddress.receivedAmount());
-                            byteBuf.writerIndex(byteBuf.writerIndex() + allocHandle.lastBytesRead());
+                            final int receivedAmount = remoteAddress.receivedAmount();
+                            // Avoid signalling end-of-data for zero-sized datagrams, otherwise continueReading(...)
+                            // may stop the loop and leave the remaining datagrams unread.
+                            allocHandle.lastBytesRead(Math.max(1, receivedAmount));
+                            byteBuf.writerIndex(byteBuf.writerIndex() + receivedAmount);
 
                             packet = new DomainDatagramPacket(byteBuf, localAddress, remoteAddress);
                         }

@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static io.netty.resolver.dns.UnixResolverDnsServerAddressStreamProvider.parseEtcResolverOptions;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class UnixResolverDnsServerAddressStreamProviderTest {
@@ -225,6 +226,17 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
     }
 
     @Test
+    public void searchDomainsWithRootDomain(@TempDir Path tempDir) throws IOException {
+        // systemd-resolved writes "search ." when it knows no search domains. "." must still take precedence over
+        // the domain line, DnsNameResolver drops it later.
+        File f = buildFile(tempDir, "domain linecorp.local\n" +
+                           "search .\n" +
+                           "nameserver 127.0.0.2\n");
+        List<String> domains = UnixResolverDnsServerAddressStreamProvider.parseEtcResolverSearchDomains(f);
+        assertThat(domains).containsExactly(".");
+    }
+
+    @Test
     public void searchDomainsWithMultipleSearch(@TempDir Path tempDir) throws IOException {
         File f = buildFile(tempDir, "search linecorp.local\n" +
                            "search squarecorp.local\n" +
@@ -234,7 +246,7 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
     }
 
     @Test
-    public void searchDomainsWithMultipleSearchSeperatedByWhitespace(@TempDir Path tempDir) throws IOException {
+    public void searchDomainsWithMultipleSearchSeparatedByWhitespace(@TempDir Path tempDir) throws IOException {
         File f = buildFile(tempDir, "search linecorp.local squarecorp.local\n" +
                            "nameserver 127.0.0.2\n");
         List<String> domains = UnixResolverDnsServerAddressStreamProvider.parseEtcResolverSearchDomains(f);
@@ -242,7 +254,7 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
     }
 
     @Test
-    public void searchDomainsWithMultipleSearchSeperatedByTab(@TempDir Path tempDir) throws IOException {
+    public void searchDomainsWithMultipleSearchSeparatedByTab(@TempDir Path tempDir) throws IOException {
         File f = buildFile(tempDir, "search linecorp.local\tsquarecorp.local\n" +
                 "nameserver 127.0.0.2\n");
         List<String> domains = UnixResolverDnsServerAddressStreamProvider.parseEtcResolverSearchDomains(f);

@@ -305,8 +305,7 @@ public abstract class Recycler<T> {
         if (localPool != null) {
             return localPool.getWith(this);
         } else {
-            if (PlatformDependent.isVirtualThread(Thread.currentThread()) &&
-                !FastThreadLocalThread.currentThreadHasFastThreadLocal()) {
+            if (!FastThreadLocalThread.currentThreadWillCleanupFastThreadLocals()) {
                 return newObject((Handle<T>) NOOP_HANDLE);
             }
             return threadLocalPool.get().getWith(this);
@@ -345,8 +344,7 @@ public abstract class Recycler<T> {
         if (localPool != null) {
             return localPool.size();
         } else {
-            if (PlatformDependent.isVirtualThread(Thread.currentThread()) &&
-                !FastThreadLocalThread.currentThreadHasFastThreadLocal()) {
+            if (!FastThreadLocalThread.currentThreadWillCleanupFastThreadLocals()) {
                 return 0;
             }
             final LocalPool<?, T> pool = threadLocalPool.getIfExists();
@@ -437,6 +435,10 @@ public abstract class Recycler<T> {
     }
 
     private static final class GuardedLocalPool<T> extends LocalPool<DefaultHandle<T>, T> {
+        static {
+            // Eagerly initiate DefaultHandle class-loading.
+            int ignore = DefaultHandle.STATE_AVAILABLE;
+        }
 
         GuardedLocalPool(int maxCapacity) {
             super(maxCapacity);
@@ -548,7 +550,7 @@ public abstract class Recycler<T> {
         }
 
         LocalPool(int maxCapacity, int ratioInterval, int chunkSize) {
-            this(!BATCH_FAST_TL_ONLY || FastThreadLocalThread.currentThreadHasFastThreadLocal()
+            this(!BATCH_FAST_TL_ONLY || FastThreadLocalThread.currentThreadWillCleanupFastThreadLocals()
                          ? Thread.currentThread() : null, maxCapacity, ratioInterval, chunkSize);
         }
 

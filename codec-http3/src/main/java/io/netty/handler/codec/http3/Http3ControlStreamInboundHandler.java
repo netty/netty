@@ -19,6 +19,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.StacklessClosedChannelException;
 import io.netty.channel.socket.ChannelInputShutdownEvent;
 import io.netty.handler.codec.quic.QuicChannel;
 import io.netty.handler.codec.quic.QuicStreamChannel;
@@ -37,12 +38,16 @@ import static io.netty.handler.codec.http3.Http3ErrorCode.H3_FRAME_UNEXPECTED;
 import static io.netty.handler.codec.http3.Http3ErrorCode.H3_ID_ERROR;
 import static io.netty.handler.codec.http3.Http3ErrorCode.H3_MISSING_SETTINGS;
 import static io.netty.handler.codec.http3.Http3ErrorCode.QPACK_ENCODER_STREAM_ERROR;
-import static io.netty.handler.codec.http3.Http3SettingsFrame.HTTP3_SETTINGS_QPACK_BLOCKED_STREAMS;
-import static io.netty.handler.codec.http3.Http3SettingsFrame.HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY;
 import static io.netty.handler.codec.http3.QpackUtil.toIntOrThrow;
-import static io.netty.util.internal.ThrowableUtil.unknownStackTrace;
 
 final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValidationHandler<Http3ControlStreamFrame> {
+    // Stackless, as a populated backtrace would pin the Classloader of whatever thread happened to trigger the
+    // class initialization (see https://github.com/netty/netty/issues/17128).
+    static final ClosedChannelException ENCODER_STREAM_INACTIVE =
+            StacklessClosedChannelException.newInstance(QPackEncoderStreamInitializer.class, "streamClosed()");
+    static final ClosedChannelException DECODER_STREAM_INACTIVE =
+            StacklessClosedChannelException.newInstance(QPackDecoderStreamInitializer.class, "streamClosed()");
+
     final boolean server;
     private final ChannelHandler controlFrameHandler;
     private final QpackEncoder qpackEncoder;
@@ -80,7 +85,7 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
         super.handlerAdded(ctx);
-        // The user want's to be notified about control frames, add the handler to the pipeline.
+        // The user wants to be notified about control frames, add the handler to the pipeline.
         if (controlFrameHandler != null) {
             ctx.pipeline().addLast(controlFrameHandler);
         }
@@ -150,10 +155,20 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
         }
         quicChannel.createStream(QuicStreamType.UNIDIRECTIONAL,
                 new QPackEncoderStreamInitializer(qpackEncoder, qpackAttributes,
-                        settingsFrame.getOrDefault(HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, 0),
-                        settingsFrame.getOrDefault(HTTP3_SETTINGS_QPACK_BLOCKED_STREAMS, 0)))
-                .addListener(closeOnFailure);
-        quicChannel.createStream(QuicStreamType.UNIDIRECTIONAL, new QPackDecoderStreamInitializer(qpackAttributes))
+                        settingsFrame
+                                .settings()
+                                .getOrDefault(
+                                        Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY.id(),
+                                        0L
+                                ),
+                        settingsFrame
+                                .settings()
+                                .getOrDefault(
+                                        Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_BLOCKED_STREAMS.id(),
+                                        0L
+                                )
+                        )
+                )
                 .addListener(closeOnFailure);
         return true;
     }
@@ -268,8 +283,6 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
     }
 
     private static final class QPackEncoderStreamInitializer extends AbstractQPackStreamInitializer {
-        private static final ClosedChannelException ENCODER_STREAM_INACTIVE =
-                unknownStackTrace(new ClosedChannelException(), ClosedChannelException.class, "streamClosed()");
         private final QpackEncoder encoder;
         private final long maxTableCapacity;
         private final long blockedStreams;
@@ -285,13 +298,17 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
         @Override
         protected void streamAvailable(ChannelHandlerContext ctx) {
             final QuicStreamChannel stream = (QuicStreamChannel) ctx.channel();
-            attributes.encoderStream(stream);
+            attributes.encoderStreamCreated(stream);
 
             try {
                 encoder.configureDynamicTable(attributes, maxTableCapacity, toIntOrThrow(blockedStreams));
             } catch (QpackException e) {
                 connectionError(ctx, new Http3Exception(QPACK_ENCODER_STREAM_ERROR,
                         "Dynamic table configuration failed.", e), true);
+            } finally {
+                // Only notify the listeners once the dynamic table is configured. Otherwise, headers that were
+                // buffered until the encoder stream became available would be encoded against an unconfigured table.
+                attributes.notifyEncoderStreamAvailable();
             }
         }
 
@@ -301,10 +318,8 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
         }
     }
 
-    private static final class QPackDecoderStreamInitializer extends AbstractQPackStreamInitializer {
-        private static final ClosedChannelException DECODER_STREAM_INACTIVE =
-                unknownStackTrace(new ClosedChannelException(), ClosedChannelException.class, "streamClosed()");
-        private QPackDecoderStreamInitializer(QpackAttributes attributes) {
+    static final class QPackDecoderStreamInitializer extends AbstractQPackStreamInitializer {
+        QPackDecoderStreamInitializer(QpackAttributes attributes) {
             super(Http3CodecUtils.HTTP3_QPACK_DECODER_STREAM_TYPE, attributes);
         }
 

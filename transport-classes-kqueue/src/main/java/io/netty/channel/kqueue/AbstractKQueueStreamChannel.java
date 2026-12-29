@@ -42,6 +42,7 @@ import io.netty.util.internal.logging.InternalLoggerFactory;
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.channels.WritableByteChannel;
 import java.util.concurrent.Executor;
 
@@ -267,6 +268,8 @@ public abstract class AbstractKQueueStreamChannel extends AbstractKQueueChannel 
 
     @Override
     protected void doWrite(ChannelOutboundBuffer in) throws Exception {
+        // Don't write the initial data that was sent by TCP_FASTOPEN_CONNECT a second time.
+        removeFastOpenData();
         int writeSpinCount = config().getWriteSpinCount();
         do {
             final int msgCount = in.size();
@@ -323,7 +326,13 @@ public abstract class AbstractKQueueStreamChannel extends AbstractKQueueChannel 
         if (msg instanceof ByteBuf) {
             return writeBytes(in, (ByteBuf) msg);
         } else if (msg instanceof DefaultFileRegion) {
-            return writeDefaultFileRegion(in, (DefaultFileRegion) msg);
+            DefaultFileRegion region = (DefaultFileRegion) msg;
+            FileChannel channel = fileChannel(region);
+            // An unopened region uses RandomAccessFile when opened by sendFile.
+            if (channel == null || UnixChannelUtil.isFileChannelImpl(channel)) {
+                return writeDefaultFileRegion(in, region);
+            }
+            return writeFileRegion(in, region);
         } else if (msg instanceof FileRegion) {
             return writeFileRegion(in, (FileRegion) msg);
         } else {
@@ -379,6 +388,8 @@ public abstract class AbstractKQueueStreamChannel extends AbstractKQueueChannel 
     @UnstableApi
     @Override
     protected final void doShutdownOutput() throws Exception {
+        // The initial data that was sent by TCP_FASTOPEN_CONNECT must not be failed when shutting down the output.
+        removeFastOpenData();
         socket.shutdown(false, true);
     }
 
@@ -503,9 +514,10 @@ public abstract class AbstractKQueueStreamChannel extends AbstractKQueueChannel 
     }
 
     class KQueueStreamUnsafe extends AbstractKQueueUnsafe {
-        // Overridden here just to be able to access this method from AbstractKQueueStreamChannel
         @Override
         protected Executor prepareToClose() {
+            // The initial data that was sent by TCP_FASTOPEN_CONNECT must not be failed when closing.
+            removeFastOpenData();
             return super.prepareToClose();
         }
 
@@ -563,7 +575,7 @@ public abstract class AbstractKQueueStreamChannel extends AbstractKQueueChannel 
                 allocHandle.readComplete();
                 pipeline.fireChannelReadComplete();
 
-                if (close) {
+                if (close || allocHandle.isReadEOF()) {
                     shutdownInput(false);
                 }
             } catch (Throwable t) {
@@ -592,10 +604,12 @@ public abstract class AbstractKQueueStreamChannel extends AbstractKQueueChannel 
 
                 // If oom will close the read event, release connection.
                 // See https://github.com/netty/netty/issues/10434
-                if (close ||
+                if (cause instanceof IOException) {
+                    // The connection is broken (for example reset), so there is nothing to half-close.
+                    closeAfterReadFailure();
+                } else if (close ||
                         cause instanceof OutOfMemoryError ||
-                        cause instanceof LeakPresenceDetector.AllocationProhibitedException ||
-                        cause instanceof IOException) {
+                        cause instanceof LeakPresenceDetector.AllocationProhibitedException) {
                     shutdownInput(false);
                 }
             }

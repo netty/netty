@@ -21,6 +21,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufOutputStream;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
+import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
@@ -66,8 +67,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class PcapWriteHandlerTest {
 
@@ -444,12 +445,8 @@ public class PcapWriteHandlerTest {
             assertEquals(24, pcapBuffer.readableBytes());
 
             // Verify thrown exception
-            try {
-                embeddedChannel.checkException();
-                fail();
-            } catch (Throwable t) {
-                assertSame(exception, t);
-            }
+            Throwable t = assertThrows(Throwable.class, () -> embeddedChannel.checkException());
+            assertSame(exception, t);
 
             assertFalse(embeddedChannel.finishAndReleaseAll());
         } finally {
@@ -868,9 +865,7 @@ public class PcapWriteHandlerTest {
 
         // Verify thrown exception
         try {
-            embeddedChannel.checkException();
-            fail();
-        } catch (Throwable t) {
+            Throwable t = assertThrows(Throwable.class, () -> embeddedChannel.checkException());
             assertSame(exception, t);
         } finally {
             pcapBuffer.release();
@@ -928,6 +923,9 @@ public class PcapWriteHandlerTest {
                                 .build(outputStream),
                 new DiscardingReadsHandler() //Discard reads
         );
+        // The handler allocates 4 buffers for each of the about 130000 messages per direction. Don't track them for
+        // leaks, as that makes this test very slow with paranoid leak detection. The other tests cover the leaks.
+        embeddedChannel.config().setAllocator(new UnpooledByteBufAllocator(false, true));
 
         int chunkSize = 0xFFFF - 40; // 40 bytes for header data
         String payloadString = new String(new char[chunkSize]).replace('\0', 'X');
@@ -1515,5 +1513,27 @@ public class PcapWriteHandlerTest {
             ReferenceCountUtil.release(msg);
             promise.setSuccess();
         }
+    }
+
+    @Test
+    public void tcpV6PacketHeader() throws Exception {
+        ByteBuf pcap = Unpooled.buffer();
+        InetSocketAddress server = new InetSocketAddress("2001:db8::1", 1000);
+        InetSocketAddress client = new InetSocketAddress("2001:db8::2", 2000);
+        EmbeddedChannel channel = new EmbeddedChannel(PcapWriteHandler.builder()
+                .forceTcpChannel(server, client, false)
+                .build(new ByteBufOutputStream(pcap)));
+
+        pcap.skipBytes(24 + 16 + 12);
+        assertEquals(0x86dd, pcap.readUnsignedShort());
+        assertEquals(0x60000000, pcap.readInt());
+        assertEquals(20, pcap.readUnsignedShort());
+        assertEquals(6, pcap.readUnsignedByte());
+        assertEquals(255, pcap.readUnsignedByte());
+        assertArrayEquals(client.getAddress().getAddress(), ByteBufUtil.getBytes(pcap.readSlice(16)));
+        assertArrayEquals(server.getAddress().getAddress(), ByteBufUtil.getBytes(pcap.readSlice(16)));
+
+        assertFalse(channel.finishAndReleaseAll());
+        pcap.release();
     }
 }

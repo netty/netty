@@ -19,8 +19,6 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.util.concurrent.DefaultEventExecutorGroup;
@@ -31,10 +29,12 @@ import io.netty.util.concurrent.Promise;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 
-import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class SocketBufReleaseTest extends AbstractSocketTest {
 
@@ -62,11 +62,15 @@ public class SocketBufReleaseTest extends AbstractSocketTest {
         Channel cc = cb.connect(sc.localAddress()).sync().channel();
 
         // Ensure the server socket accepted the client connection *and* initialized pipeline successfully.
-        serverHandler.channelFuture.sync();
+        Channel serverChild = serverHandler.channelFuture.sync().getNow();
 
         // and then close all sockets.
         sc.close().sync();
         cc.close().sync();
+
+        // Some transports (for example local) hand the buffer to the peer by reference, so the reference is only
+        // released once the receiving side read it or was closed. Wait for the accepted channel to be closed as well.
+        assertTrue(serverChild.closeFuture().await(30, TimeUnit.SECONDS));
 
         serverHandler.check();
         clientHandler.check();
@@ -77,7 +81,6 @@ public class SocketBufReleaseTest extends AbstractSocketTest {
 
     private static class BufWriterHandler extends SimpleChannelInboundHandler<Object> {
 
-        private final Random random = new Random();
         private final CountDownLatch latch = new CountDownLatch(1);
         private ByteBuf buf;
         private final Promise<Channel> channelFuture = new DefaultPromise<Channel>(executor);
@@ -90,18 +93,13 @@ public class SocketBufReleaseTest extends AbstractSocketTest {
         @Override
         public void channelActive(final ChannelHandlerContext ctx) throws Exception {
             byte[] data = new byte[1024];
-            random.nextBytes(data);
+            ThreadLocalRandom.current().nextBytes(data);
 
             buf = ctx.alloc().buffer();
             // call retain on it so it can't be put back on the pool
             buf.writeBytes(data).retain();
 
-            ctx.channel().writeAndFlush(buf).addListener(new ChannelFutureListener() {
-                @Override
-                public void operationComplete(ChannelFuture future) throws Exception {
-                    latch.countDown();
-                }
-            });
+            ctx.channel().writeAndFlush(buf).addListener(future -> latch.countDown());
         }
 
         @Override

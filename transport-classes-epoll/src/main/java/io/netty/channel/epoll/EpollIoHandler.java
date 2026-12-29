@@ -42,11 +42,10 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static java.lang.Math.min;
-import static java.lang.System.nanoTime;
 
 /**
  * {@link IoHandler} which uses epoll under the covers. Only works on Linux!
@@ -61,7 +60,7 @@ public class EpollIoHandler implements IoHandler {
     }
 
     // Pick a number that no task could have previously used.
-    private long prevDeadlineNanos = nanoTime() - 1;
+    private long prevDeadlineNanos = NONE;
     private FileDescriptor epollFd;
     private FileDescriptor eventFd;
     private FileDescriptor timerFd;
@@ -89,7 +88,13 @@ public class EpollIoHandler implements IoHandler {
     private final AtomicLong nextWakeupNanos = new AtomicLong(AWAKE);
     private boolean pendingWakeup;
 
+    private static final int WAKEUP_CLOSED = 1 << 30;
+    // The number of threads that are about to write to the eventFd, plus WAKEUP_CLOSED while the eventFd is closed.
+    private final AtomicInteger wakeupWriters = new AtomicInteger();
+
     private int numChannels;
+    // Set once the shutdown started. No new registrations are accepted anymore.
+    private boolean shuttingDown;
 
     // See https://man7.org/linux/man-pages/man2/timerfd_create.2.html.
     private static final long MAX_SCHEDULED_TIMERFD_NS = 999999999;
@@ -179,6 +184,7 @@ public class EpollIoHandler implements IoHandler {
             } catch (IOException e) {
                 throw new IllegalStateException("Unable to add timerFd filedescriptor to epoll", e);
             }
+            openWakeupGate();
             success = true;
         } finally {
             if (!success) {
@@ -202,13 +208,46 @@ public class EpollIoHandler implements IoHandler {
     @Override
     public void wakeup() {
         if (!executor.isExecutorThread(Thread.currentThread()) && nextWakeupNanos.getAndSet(AWAKE) != AWAKE) {
-            // write to the evfd which will then wake-up epoll_wait(...)
-            Native.eventFdWrite(eventFd.intValue(), 1L);
+            // Reserve a writer slot so the eventFd can not be closed while we write to it. If it is closed already,
+            // drop the wakeup: the event loop is not blocked in epoll_wait(...), and the write would either fail or
+            // hit an unrelated file descriptor that reuses the number.
+            int writers;
+            do {
+                writers = wakeupWriters.get();
+                if ((writers & WAKEUP_CLOSED) != 0) {
+                    return;
+                }
+            } while (!wakeupWriters.compareAndSet(writers, writers + 1));
+            try {
+                // write to the evfd which will then wake-up epoll_wait(...)
+                Native.eventFdWrite(eventFd.intValue(), 1L);
+            } finally {
+                wakeupWriters.decrementAndGet();
+            }
+        }
+    }
+
+    private void openWakeupGate() {
+        int writers;
+        do {
+            writers = wakeupWriters.get();
+        } while (!wakeupWriters.compareAndSet(writers, writers & ~WAKEUP_CLOSED));
+    }
+
+    private void closeWakeupGate() {
+        int writers;
+        do {
+            writers = wakeupWriters.get();
+        } while (!wakeupWriters.compareAndSet(writers, writers | WAKEUP_CLOSED));
+        // Wait for the threads that are still writing. This is a single non-blocking write(2), so it is short.
+        while (wakeupWriters.get() != WAKEUP_CLOSED) {
+            Thread.yield();
         }
     }
 
     @Override
     public void prepareToDestroy() {
+        shuttingDown = true;
         // Using the intermediate collection to prevent ConcurrentModificationException.
         // In the `close()` method, the channel is deleted from `channels` map.
         DefaultEpollIoRegistration[] copy = registrations.values().toArray(new DefaultEpollIoRegistration[0]);
@@ -220,6 +259,7 @@ public class EpollIoHandler implements IoHandler {
 
     @Override
     public void destroy() {
+        shuttingDown = true;
         try {
             closeFileDescriptors();
         } finally {
@@ -228,9 +268,19 @@ public class EpollIoHandler implements IoHandler {
         }
     }
 
-    private final class DefaultEpollIoRegistration implements IoRegistration {
+    private enum RegistrationState {
+        // Was not added via EPOLL_CTL_ADD
+        Pending,
+        // Was added via EPOLL_CTL_ADD
+        Added,
+        // Was canceled an so removed via EPOLL_CTL_DEL
+        Cancelled
+    }
+
+    private final class DefaultEpollIoRegistration
+            implements IoRegistration {
         private final ThreadAwareExecutor executor;
-        private final AtomicBoolean canceled = new AtomicBoolean();
+        private RegistrationState state = RegistrationState.Pending;
         final EpollIoHandle handle;
 
         DefaultEpollIoRegistration(ThreadAwareExecutor executor, EpollIoHandle handle) {
@@ -248,25 +298,49 @@ public class EpollIoHandler implements IoHandler {
         public long submit(IoOps ops) {
             EpollIoOps epollIoOps = cast(ops);
             try {
-                if (!isValid()) {
-                    return -1;
+                synchronized (this) {
+                    switch (state) {
+                        case Cancelled:
+                            return -1;
+                        case Pending:
+                            if (epollIoOps.value == EpollIoOps.NONE.value) {
+                                // 0 is a special value that basically means we should remove the registration.
+                                // As we did not add the fd yet we should just return.
+                                return 0;
+                            }
+                            Native.epollCtlAdd(epollFd.intValue(), handle.fd().intValue(), epollIoOps.value);
+                            state = RegistrationState.Added;
+                            return epollIoOps.value;
+                        case Added:
+                            if (epollIoOps.value == EpollIoOps.NONE.value) {
+                                // 0 means there is nothing to handle anymore, unregister the fd as otherwise
+                                // we might get notified forever because of EPOLLHUP / EPOLLERR.
+                                Native.epollCtlDel(epollFd.intValue(), handle.fd().intValue());
+                                return 0;
+                            }
+                            Native.epollCtlMod(epollFd.intValue(), handle.fd().intValue(), epollIoOps.value);
+                            return epollIoOps.value;
+                        default:
+                            throw new IllegalStateException();
+                    }
                 }
-                Native.epollCtlMod(epollFd.intValue(), handle.fd().intValue(), epollIoOps.value);
-                return epollIoOps.value;
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
         }
 
         @Override
-        public boolean isValid() {
-            return !canceled.get();
+        public synchronized boolean isValid() {
+            return state != RegistrationState.Cancelled;
         }
 
         @Override
         public boolean cancel() {
-            if (!canceled.compareAndSet(false, true)) {
-                return false;
+            synchronized (this) {
+                if (state == RegistrationState.Cancelled) {
+                    return false;
+                }
+                state = RegistrationState.Cancelled;
             }
             if (executor.isExecutorThread(Thread.currentThread())) {
                 cancel0();
@@ -322,9 +396,11 @@ public class EpollIoHandler implements IoHandler {
     public IoRegistration register(IoHandle handle)
             throws Exception {
         final EpollIoHandle epollHandle = cast(handle);
+        if (shuttingDown) {
+            throw new IllegalStateException("EpollIoHandler is shutting down");
+        }
         DefaultEpollIoRegistration registration = new DefaultEpollIoRegistration(executor, epollHandle);
         int fd = epollHandle.fd().intValue();
-        Native.epollCtlAdd(epollFd.intValue(), fd, EpollIoOps.EPOLLERR.value);
         DefaultEpollIoRegistration old = registrations.put(fd, registration);
 
         // We either expect to have no registration in the map with the same FD or that the FD of the old registration
@@ -430,7 +506,7 @@ public class EpollIoHandler implements IoHandler {
                     }
                     nextWakeupNanos.set(curDeadlineNanos);
                     try {
-                        if (context.canBlock()) {
+                        if (context.canBlockUntilNextDeadline()) {
                             if (curDeadlineNanos == prevDeadlineNanos) {
                                 // No timer activity needed
                                 strategy = epollWaitNoTimerChange();
@@ -454,18 +530,18 @@ public class EpollIoHandler implements IoHandler {
                 default:
             }
             if (strategy > 0) {
-                handled = strategy;
+                int packed;
                 if (context.shouldReportActiveIoTime()) {
                     long activeIoStartTimeNanos = System.nanoTime();
-                    if (processReady(events, strategy)) {
-                        prevDeadlineNanos = NONE;
-                    }
+                    packed = processReady(events, strategy);
                     long activeIoEndTimeNanos = System.nanoTime();
                     context.reportActiveIoTime(activeIoEndTimeNanos - activeIoStartTimeNanos);
                 } else {
-                    if (processReady(events, strategy)) {
-                        prevDeadlineNanos = NONE;
-                    }
+                    packed = processReady(events, strategy);
+                }
+                handled = packed >>> 1;
+                if ((packed & 1) != 0) {
+                    prevDeadlineNanos = NONE;
                 }
             } else if (context.shouldReportActiveIoTime()) {
                 context.reportActiveIoTime(0);
@@ -498,16 +574,18 @@ public class EpollIoHandler implements IoHandler {
         }
     }
 
-    // Returns true if a timerFd event was encountered
-    private boolean processReady(EpollEventArray events, int ready) {
-        boolean timerFired = false;
+    // Returns packed int: each real I/O event adds 2, timer fired adds 1.
+    // Unpack: real events = result >>> 1, timer fired = (result & 1) != 0.
+    private int processReady(EpollEventArray events, int ready) {
+        int result = 0;
         for (int i = 0; i < ready; i ++) {
             final int fd = events.fd(i);
             if (fd == eventFd.intValue()) {
                 pendingWakeup = false;
             } else if (fd == timerFd.intValue()) {
-                timerFired = true;
+                result |= 1;
             } else {
+                result += 2;
                 final long ev = events.events(i);
 
                 DefaultEpollIoRegistration registration = registrations.get(fd);
@@ -526,7 +604,7 @@ public class EpollIoHandler implements IoHandler {
                 }
             }
         }
-        return timerFired;
+        return result;
     }
 
     /**
@@ -537,24 +615,10 @@ public class EpollIoHandler implements IoHandler {
      */
     @UnstableApi
     public void closeFileDescriptors() {
-        // Ensure any in-flight wakeup writes have been performed prior to closing eventFd.
-        while (pendingWakeup) {
-            try {
-                int count = epollWaitTimeboxed();
-                if (count == 0) {
-                    // We timed-out so assume that the write we're expecting isn't coming
-                    break;
-                }
-                for (int i = 0; i < count; i++) {
-                    if (events.fd(i) == eventFd.intValue()) {
-                        pendingWakeup = false;
-                        break;
-                    }
-                }
-            } catch (IOException ignore) {
-                // ignore
-            }
-        }
+        // Ensure any in-flight wakeup writes have been performed prior to closing eventFd, and that no new ones start.
+        closeWakeupGate();
+        // The event of a wakeup that we did not process yet is lost with the eventFd.
+        pendingWakeup = false;
         try {
             eventFd.close();
         } catch (IOException e) {

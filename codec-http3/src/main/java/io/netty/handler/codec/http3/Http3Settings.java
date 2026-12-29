@@ -46,7 +46,7 @@ import static io.netty.util.internal.ObjectUtil.checkNotNull;
 public final class Http3Settings implements Iterable<Map.Entry<Long, Long>> {
 
     private final LongObjectMap<Long> settings;
-
+    final NonStandardHttp3SettingsValidator nonStandardSettingsValidator;
     private static final Long TRUE = 1L;
     private static final Long FALSE = 0L;
 
@@ -54,26 +54,19 @@ public final class Http3Settings implements Iterable<Map.Entry<Long, Long>> {
      * Creates a new instance
      */
     public Http3Settings() {
-        this.settings = new LongObjectHashMap<>(4);
+        // Ignore non-standard settings by default.
+        this((id, v) -> false);
     }
 
     /**
-     * Creates a new instance with the specified initial capacity.
+     * Creates a new instance
      *
-     * @param initialCapacity initial capacity of the underlying map
+     * @param nonStandardSettingsValidator the {@link NonStandardHttp3SettingsValidator} to use to check if a specific
+     *                                     setting that is non-standard should be supported or not.
      */
-    Http3Settings(int initialCapacity) {
-        this.settings = new LongObjectHashMap<>(initialCapacity);
-    }
-
-    /**
-     * Creates a new instance with the specified initial capacity and load factor.
-     *
-     * @param initialCapacity initial capacity of the underlying map
-     * @param loadFactor load factor for the underlying map
-     */
-    Http3Settings(int initialCapacity, float loadFactor) {
-        this.settings = new LongObjectHashMap<>(initialCapacity, loadFactor);
+    public Http3Settings(NonStandardHttp3SettingsValidator nonStandardSettingsValidator) {
+        this.settings = new LongObjectHashMap<>(Http3SettingIdentifier.values().length);
+        this.nonStandardSettingsValidator = checkNotNull(nonStandardSettingsValidator, "nonStandardSettingsValidator");
     }
 
     /**
@@ -97,13 +90,15 @@ public final class Http3Settings implements Iterable<Map.Entry<Long, Long>> {
 
         Http3SettingIdentifier identifier = Http3SettingIdentifier.fromId(key);
 
-        // When Non-Standard/Unknown settings identifier identifier present - Ignore
         if (identifier == null) {
-            return value;
+            // When Non-Standard/Unknown settings identifier present check if we should ignore it or not.
+            if (!nonStandardSettingsValidator.validate(key, value)) {
+                return null;
+            }
+        } else {
+            //Validation
+            verifyStandardSetting(identifier, value);
         }
-
-        //Validation
-        verifyStandardSetting(identifier, value);
 
         return settings.put(key, value);
     }
@@ -117,6 +112,19 @@ public final class Http3Settings implements Iterable<Map.Entry<Long, Long>> {
     @Nullable
     public Long get(long key) {
         return settings.get(key);
+    }
+
+    /**
+     * Returns the value associated with the specified setting identifier,
+     * or {@code defaultValue} if no value is present for the given key.
+     *
+     * @param key the numeric setting identifier
+     * @param defaultValue the value to return if the setting is not present
+     * @return the configured value for the specified key, or {@code defaultValue},
+     * if the key is not found
+     */
+    public long getOrDefault(long key, long defaultValue) {
+        return settings.getOrDefault(key, defaultValue);
     }
 
     /**
@@ -244,7 +252,7 @@ public final class Http3Settings implements Iterable<Map.Entry<Long, Long>> {
      *   <li>{@code QPACK_MAX_TABLE_CAPACITY} = 0</li>
      *   <li>{@code QPACK_BLOCKED_STREAMS} = 0</li>
      *   <li>{@code ENABLE_CONNECT_PROTOCOL} = false</li>
-     *   <li>{@code MAX_FIELD_SECTION_SIZE} = unlimited</li>
+     *   <li>{@code MAX_FIELD_SECTION_SIZE} = 8192</li>
      *   <li>{@code H3_DATAGRAM} = false </>
      * </ul>
      *
@@ -254,7 +262,7 @@ public final class Http3Settings implements Iterable<Map.Entry<Long, Long>> {
         return new Http3Settings()
                 .qpackMaxTableCapacity(0)
                 .qpackBlockedStreams(0)
-                .maxFieldSectionSize(Long.MAX_VALUE)
+                .maxFieldSectionSize(Http3CodecUtils.DEFAULT_MAX_FIELD_SECTION_SIZE)
                 .enableConnectProtocol(false)
                 .enableH3Datagram(false);
     }
@@ -369,5 +377,21 @@ public final class Http3Settings implements Iterable<Map.Entry<Long, Long>> {
                             + toHexString(identifier.id()) + " invalid: " + value);
                 }
         }
+    }
+
+    /**
+     * Allows to handle non-standard settings. By default non-standard settings will be ignore as defined by the
+     * RFC.
+     */
+    public interface NonStandardHttp3SettingsValidator {
+        /**
+         * Validate the setting with the given id and value.
+         *
+         * @param id        the id of the setting
+         * @param value     the value of the setting
+         * @return          {@code true} if the settings is supported, {@code false} otherwise.
+         * @throws IllegalArgumentException if the given {@code value} is not supported for the id.
+         */
+        boolean validate(long id, Long value) throws IllegalArgumentException;
     }
 }

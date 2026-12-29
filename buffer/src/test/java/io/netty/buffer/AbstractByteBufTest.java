@@ -20,6 +20,7 @@ import io.netty.util.ByteProcessor;
 import io.netty.util.CharsetUtil;
 import io.netty.util.IllegalReferenceCountException;
 import io.netty.util.internal.PlatformDependent;
+import io.netty.util.internal.ThrowableUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,12 +52,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -72,11 +75,12 @@ import static io.netty.buffer.Unpooled.unreleasableBuffer;
 import static io.netty.buffer.Unpooled.wrappedBuffer;
 import static io.netty.util.internal.EmptyArrays.EMPTY_BYTES;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -401,12 +405,7 @@ public abstract class AbstractByteBufTest {
     public void getByteArrayBoundaryCheck3() {
         byte[] dst = new byte[4];
         buffer.setInt(0, 0x01020304);
-        try {
-            buffer.getBytes(0, dst, -1, 4);
-            fail();
-        } catch (IndexOutOfBoundsException e) {
-            // Success
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> buffer.getBytes(0, dst, -1, 4));
 
         // No partial copy is expected.
         assertEquals(0, dst[0]);
@@ -419,12 +418,7 @@ public abstract class AbstractByteBufTest {
     public void getByteArrayBoundaryCheck4() {
         byte[] dst = new byte[4];
         buffer.setInt(0, 0x01020304);
-        try {
-            buffer.getBytes(0, dst, 1, 4);
-            fail();
-        } catch (IndexOutOfBoundsException e) {
-            // Success
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> buffer.getBytes(0, dst, 1, 4));
 
         // No partial copy is expected.
         assertEquals(0, dst[0]);
@@ -1898,12 +1892,7 @@ public abstract class AbstractByteBufTest {
 
     @Test
     public void testWriteZero() {
-        try {
-            buffer.writeZero(-1);
-            fail();
-        } catch (IllegalArgumentException e) {
-            // Expected
-        }
+        assertThrows(IllegalArgumentException.class, () -> buffer.writeZero(-1));
 
         buffer.clear();
         while (buffer.isWritable()) {
@@ -2170,6 +2159,53 @@ public abstract class AbstractByteBufTest {
     }
 
     @Test
+    public void testRetainedSliceOfNonRetainedDerivedBufferCoversTheReadableBytes() {
+        for (int i = 0; i < buffer.capacity(); i++) {
+            buffer.setByte(i, i);
+        }
+        // a writer index below the capacity, and a reader index at zero or above
+        for (int readerIndex = 0; readerIndex <= 1; readerIndex++) {
+            buffer.setIndex(readerIndex, buffer.capacity() - 2);
+            ByteBuf retainedDuplicate = null;
+            ByteBuf retainedSlice = null;
+            try {
+                retainedDuplicate = buffer.retainedDuplicate();
+                retainedSlice = buffer.retainedSlice();
+                for (ByteBuf derived : new ByteBuf[] { retainedDuplicate, retainedSlice }) {
+                    assertRetainedSliceBeforeAndAfterRead(derived.duplicate());
+                    assertRetainedSliceBeforeAndAfterRead(derived.slice());
+                    assertRetainedSliceBeforeAndAfterRead(derived.duplicate().duplicate());
+                    assertRetainedSliceBeforeAndAfterRead(derived.slice().slice());
+                }
+            } finally {
+                if (retainedDuplicate != null) {
+                    retainedDuplicate.release();
+                }
+                if (retainedSlice != null) {
+                    retainedSlice.release();
+                }
+            }
+            assertEquals(1, buffer.refCnt());
+        }
+    }
+
+    private static void assertRetainedSliceBeforeAndAfterRead(ByteBuf buf) {
+        assertRetainedSliceMatchesTheReadableBytes(buf);
+        buf.readByte();
+        assertRetainedSliceMatchesTheReadableBytes(buf);
+    }
+
+    private static void assertRetainedSliceMatchesTheReadableBytes(ByteBuf buf) {
+        ByteBuf retainedSlice = buf.retainedSlice();
+        try {
+            assertEquals(buf.readableBytes(), retainedSlice.readableBytes());
+            assertEquals(buf.slice(), retainedSlice);
+        } finally {
+            retainedSlice.release();
+        }
+    }
+
+    @Test
     public void testDuplicateOfRetainedSliceHasTheSameCapacityAsTheSlice() {
         ByteBuf slice = buffer.retainedSlice();
         ByteBuf duplicate = slice.duplicate();
@@ -2215,12 +2251,7 @@ public abstract class AbstractByteBufTest {
 
     @Test
     public void testCompareTo() {
-        try {
-            buffer.compareTo(null);
-            fail();
-        } catch (NullPointerException e) {
-            // Expected
-        }
+        assertThrows(NullPointerException.class, () -> buffer.compareTo(null));
 
         // Fill the random stuff
         byte[] value = new byte[32];
@@ -2292,7 +2323,33 @@ public abstract class AbstractByteBufTest {
     }
 
     @Test
-    @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
+    public void testReadUsAsciiCharSequenceOutOfBounds() {
+        testReadCharSequenceOutOfBounds(CharsetUtil.US_ASCII);
+    }
+
+    @Test
+    public void testReadUtf8CharSequenceOutOfBounds() {
+        testReadCharSequenceOutOfBounds(CharsetUtil.UTF_8);
+    }
+
+    private void testReadCharSequenceOutOfBounds(final Charset charset) {
+        final ByteBuf buf = newBuffer(16);
+        try {
+            buf.clear().writeBytes(new byte[] { 'a', 'b' });
+            assertThrows(IndexOutOfBoundsException.class, () -> buf.readCharSequence(3, charset));
+            assertThrows(IndexOutOfBoundsException.class, () -> buf.readString(3, charset));
+            assertEquals(0, buf.readerIndex());
+            assertThrows(IndexOutOfBoundsException.class, () -> buf.toString(0, buf.capacity() + 1, charset));
+            assertThrows(IndexOutOfBoundsException.class, () -> buf.toString(-1, 1, charset));
+            assertThrows(IndexOutOfBoundsException.class,
+                    () -> buf.getCharSequence(0, buf.capacity() + 1, charset));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    @Timeout(30)
     public void testToStringMultipleThreads() throws Throwable {
         buffer.clear();
         buffer.writeBytes("Hello, World!".getBytes(CharsetUtil.ISO_8859_1));
@@ -2302,7 +2359,7 @@ public abstract class AbstractByteBufTest {
     static void testToStringMultipleThreads0(final ByteBuf buffer) throws Throwable {
         final String expected = buffer.toString(CharsetUtil.ISO_8859_1);
 
-        final AtomicInteger counter = new AtomicInteger(30000);
+        final CyclicBarrier startBarrier = new CyclicBarrier(10);
         final AtomicReference<Throwable> errorRef = new AtomicReference<Throwable>();
         List<Thread> threads = new ArrayList<Thread>();
         for (int i = 0; i < 10; i++) {
@@ -2310,11 +2367,15 @@ public abstract class AbstractByteBufTest {
                 @Override
                 public void run() {
                     try {
-                        while (errorRef.get() == null && counter.decrementAndGet() > 0) {
+                        startBarrier.await(10, TimeUnit.SECONDS);
+                        int counter = 3000;
+                        while (errorRef.get() == null && counter-- > 0) {
                             assertEquals(expected, buffer.toString(CharsetUtil.ISO_8859_1));
                         }
                     } catch (Throwable cause) {
-                        errorRef.compareAndSet(null, cause);
+                        if (!errorRef.compareAndSet(null, cause)) {
+                            ThrowableUtil.addSuppressed(errorRef.get(), cause);
+                        }
                     }
                 }
             });
@@ -2324,18 +2385,32 @@ public abstract class AbstractByteBufTest {
             thread.start();
         }
 
-        for (Thread thread : threads) {
-            thread.join();
-        }
+        joinAllAndReportErrors(threads, errorRef);
+    }
 
-        Throwable error = errorRef.get();
-        if (error != null) {
-            throw error;
+    private static void joinAllAndReportErrors(List<Thread> threads, AtomicReference<Throwable> errorRef)
+            throws Throwable {
+        try {
+            for (Thread thread : threads) {
+                thread.join();
+            }
+
+            Throwable error = errorRef.get();
+            if (error != null) {
+                throw error;
+            }
+        } catch (Throwable e) {
+            for (Thread thread : threads) {
+                if (thread.isAlive()) {
+                    ThrowableUtil.interruptAndAttachAsyncStackTrace(thread, e);
+                }
+            }
+            throw e;
         }
     }
 
     @Test
-    @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(60)
     public void testCopyMultipleThreads0() throws Throwable {
         byte[] bytes = new byte[8];
         random.nextBytes(bytes);
@@ -2347,7 +2422,7 @@ public abstract class AbstractByteBufTest {
     static void testCopyMultipleThreads0(final ByteBuf buffer) throws Throwable {
         final ByteBuf expected = buffer.copy();
         try {
-            final AtomicInteger counter = new AtomicInteger(30000);
+            final CyclicBarrier startBarrier = new CyclicBarrier(10);
             final AtomicReference<Throwable> errorRef = new AtomicReference<Throwable>();
             List<Thread> threads = new ArrayList<Thread>();
             for (int i = 0; i < 10; i++) {
@@ -2355,7 +2430,9 @@ public abstract class AbstractByteBufTest {
                     @Override
                     public void run() {
                         try {
-                            while (errorRef.get() == null && counter.decrementAndGet() > 0) {
+                            startBarrier.await(10, TimeUnit.SECONDS);
+                            int counter = 3000;
+                            while (errorRef.get() == null && counter-- > 0) {
                                 ByteBuf copy = buffer.copy();
                                 try {
                                     assertEquals(expected, copy);
@@ -2374,14 +2451,7 @@ public abstract class AbstractByteBufTest {
                 thread.start();
             }
 
-            for (Thread thread : threads) {
-                thread.join();
-            }
-
-            Throwable error = errorRef.get();
-            if (error != null) {
-                throw error;
-            }
+            joinAllAndReportErrors(threads, errorRef);
         } finally {
             expected.release();
         }
@@ -2474,19 +2544,9 @@ public abstract class AbstractByteBufTest {
         assertEquals(1, buffer.indexOf(1, 4, (byte) 2));
         assertEquals(3, buffer.indexOf(4, 1, (byte) 2));
 
-        try {
-            buffer.indexOf(0, buffer.capacity() + 1, (byte) 0);
-            fail();
-        } catch (IndexOutOfBoundsException expected) {
-            // expected
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> buffer.indexOf(0, buffer.capacity() + 1, (byte) 0));
 
-        try {
-            buffer.indexOf(buffer.capacity(), -1, (byte) 0);
-            fail();
-        } catch (IndexOutOfBoundsException expected) {
-            // expected
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> buffer.indexOf(buffer.capacity(), -1, (byte) 0));
 
         assertEquals(4, buffer.indexOf(buffer.capacity() + 1, 0, (byte) 1));
         assertEquals(0, buffer.indexOf(-1, buffer.capacity(), (byte) 1));
@@ -2496,12 +2556,7 @@ public abstract class AbstractByteBufTest {
     public void testIndexOfReleaseBuffer() {
         ByteBuf buffer = releasedBuffer();
         if (buffer.capacity() != 0) {
-            try {
-                buffer.indexOf(0, 1, (byte) 1);
-                fail();
-            } catch (IllegalReferenceCountException expected) {
-                // expected
-            }
+            assertThrows(IllegalReferenceCountException.class, () -> buffer.indexOf(0, 1, (byte) 1));
         } else {
             assertEquals(-1, buffer.indexOf(0, 1, (byte) 1));
         }
@@ -2559,12 +2614,7 @@ public abstract class AbstractByteBufTest {
         buffer.skipBytes(CAPACITY / 4);
         assertEquals(CAPACITY / 4 * 2, buffer.readerIndex());
 
-        try {
-            buffer.skipBytes(CAPACITY / 4 + 1);
-            fail();
-        } catch (IndexOutOfBoundsException e) {
-            // Expected
-        }
+        assertThrows(IndexOutOfBoundsException.class, () -> buffer.skipBytes(CAPACITY / 4 + 1));
 
         // Should remain unchanged.
         assertEquals(CAPACITY / 4 * 2, buffer.readerIndex());
@@ -2715,6 +2765,7 @@ public abstract class AbstractByteBufTest {
     }
 
     @Test
+    @Timeout(30)
     public void testDuplicateReadGatheringByteChannelMultipleThreads() throws Exception {
         final byte[] bytes = new byte[8];
         random.nextBytes(bytes);
@@ -2729,6 +2780,7 @@ public abstract class AbstractByteBufTest {
     }
 
     @Test
+    @Timeout(30)
     public void testSliceReadGatheringByteChannelMultipleThreads() throws Exception {
         final byte[] bytes = new byte[8];
         random.nextBytes(bytes);
@@ -2746,11 +2798,11 @@ public abstract class AbstractByteBufTest {
             final ByteBuf buffer, final byte[] expectedBytes, final boolean slice) throws Exception {
         assertEquals(buffer.readableBytes(), expectedBytes.length);
         final CountDownLatch latch = new CountDownLatch(60000);
+        final AtomicReference<Throwable> innerThrowable = new AtomicReference<>();
         final CyclicBarrier barrier = new CyclicBarrier(11);
         for (int i = 0; i < 10; i++) {
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
+            new Thread(() -> {
+                try {
                     while (latch.getCount() > 0) {
                         ByteBuf buf;
                         if (slice) {
@@ -2771,6 +2823,13 @@ public abstract class AbstractByteBufTest {
                         assertArrayEquals(expectedBytes, channel.writtenBytes());
                         latch.countDown();
                     }
+                } catch (Throwable e) {
+                    innerThrowable.compareAndSet(null, e);
+                    // Short-circuit: wake up the main thread immediately
+                    while (latch.getCount() > 0) {
+                        latch.countDown();
+                    }
+                } finally {
                     try {
                         barrier.await();
                     } catch (Exception e) {
@@ -2779,11 +2838,25 @@ public abstract class AbstractByteBufTest {
                 }
             }).start();
         }
-        latch.await(10, TimeUnit.SECONDS);
-        barrier.await(5, TimeUnit.SECONDS);
+        try {
+            latch.await();
+            barrier.await(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Throwable inner = innerThrowable.get();
+            if (inner != null) {
+                e.addSuppressed(inner);
+            }
+            throw e;
+        }
+        // Ensure failures in worker threads are propagated to the test thread.
+        Throwable failedThreadException = innerThrowable.get();
+        if (failedThreadException != null) {
+            throw new AssertionError("Worker thread failed", failedThreadException);
+        }
     }
 
     @Test
+    @Timeout(30)
     public void testDuplicateReadOutputStreamMultipleThreads() throws Exception {
         final byte[] bytes = new byte[8];
         random.nextBytes(bytes);
@@ -2798,6 +2871,7 @@ public abstract class AbstractByteBufTest {
     }
 
     @Test
+    @Timeout(30)
     public void testSliceReadOutputStreamMultipleThreads() throws Exception {
         final byte[] bytes = new byte[8];
         random.nextBytes(bytes);
@@ -2814,11 +2888,11 @@ public abstract class AbstractByteBufTest {
     static void testReadOutputStreamMultipleThreads(
             final ByteBuf buffer, final byte[] expectedBytes, final boolean slice) throws Exception {
         final CountDownLatch latch = new CountDownLatch(60000);
+        final AtomicReference<Throwable> innerThrowable = new AtomicReference<>();
         final CyclicBarrier barrier = new CyclicBarrier(11);
         for (int i = 0; i < 10; i++) {
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
+            new Thread(() -> {
+                try {
                     while (latch.getCount() > 0) {
                         ByteBuf buf;
                         if (slice) {
@@ -2839,6 +2913,13 @@ public abstract class AbstractByteBufTest {
                         assertArrayEquals(expectedBytes, out.toByteArray());
                         latch.countDown();
                     }
+                } catch (Throwable e) {
+                    innerThrowable.compareAndSet(null, e);
+                    // Short-circuit: wake up the main thread immediately
+                    while (latch.getCount() > 0) {
+                        latch.countDown();
+                    }
+                } finally {
                     try {
                         barrier.await();
                     } catch (Exception e) {
@@ -2847,8 +2928,21 @@ public abstract class AbstractByteBufTest {
                 }
             }).start();
         }
-        latch.await(10, TimeUnit.SECONDS);
-        barrier.await(5, TimeUnit.SECONDS);
+        try {
+            latch.await();
+            barrier.await(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Throwable inner = innerThrowable.get();
+            if (inner != null) {
+                e.addSuppressed(inner);
+            }
+            throw e;
+        }
+        // Ensure failures in worker threads are propagated to the test thread.
+        Throwable failedThreadException = innerThrowable.get();
+        if (failedThreadException != null) {
+            throw new AssertionError("Worker thread failed", failedThreadException);
+        }
     }
 
     @Test
@@ -2881,43 +2975,54 @@ public abstract class AbstractByteBufTest {
 
     static void testBytesInArrayMultipleThreads(
             final ByteBuf buffer, final byte[] expectedBytes, final boolean slice) throws Exception {
-        final AtomicReference<Throwable> cause = new AtomicReference<Throwable>();
-        final CountDownLatch latch = new CountDownLatch(60000);
-        final CyclicBarrier barrier = new CyclicBarrier(11);
-        for (int i = 0; i < 10; i++) {
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    while (cause.get() == null && latch.getCount() > 0) {
-                        ByteBuf buf;
-                        if (slice) {
-                            buf = buffer.slice();
-                        } else {
-                            buf = buffer.duplicate();
-                        }
-
-                        byte[] array = new byte[8];
-                        buf.readBytes(array);
-
-                        assertArrayEquals(expectedBytes, array);
-
-                        Arrays.fill(array, (byte) 0);
-                        buf.getBytes(0, array);
-                        assertArrayEquals(expectedBytes, array);
-
-                        latch.countDown();
+        final CyclicBarrier startBarrier = new CyclicBarrier(10);
+        final CyclicBarrier endBarrier = new CyclicBarrier(11);
+        Callable<Void> callable = () -> {
+            startBarrier.await();
+            try {
+                for (int i = 0; i < 6000; i++) {
+                    ByteBuf buf;
+                    if (slice) {
+                        buf = buffer.slice();
+                    } else {
+                        buf = buffer.duplicate();
                     }
-                    try {
-                        barrier.await();
-                    } catch (Exception e) {
-                        // ignore
-                    }
+
+                    byte[] array = new byte[8];
+                    buf.readBytes(array);
+
+                    assertArrayEquals(expectedBytes, array);
+
+                    Arrays.fill(array, (byte) 0);
+                    buf.getBytes(0, array);
+                    assertArrayEquals(expectedBytes, array);
                 }
-            }).start();
+            } finally {
+                endBarrier.await();
+            }
+            return null;
+        };
+        List<FutureTask<Void>> tasks = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            FutureTask<Void> task = new FutureTask<>(callable);
+            new Thread(task).start();
+            tasks.add(task);
         }
-        latch.await(10, TimeUnit.SECONDS);
-        barrier.await(5, TimeUnit.SECONDS);
-        assertNull(cause.get());
+        try {
+            endBarrier.await(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            for (FutureTask<Void> task : tasks) {
+                try {
+                    task.get(100, TimeUnit.MILLISECONDS);
+                } catch (Exception ex) {
+                    e.addSuppressed(ex);
+                }
+            }
+            throw e;
+        }
+        for (FutureTask<Void> task : tasks) {
+            task.get(1, TimeUnit.SECONDS);
+        }
     }
 
     public static Stream<Arguments> setCharSequenceCombinations() {
@@ -2992,7 +3097,7 @@ public abstract class AbstractByteBufTest {
                     }
                     throw ex; // Propagate interrupted exceptions immediately.
                 } catch (ExecutionException ex) {
-                    if (e != null) {
+                    if (e == null) {
                         e = ex;
                     } else {
                         e.addSuppressed(ex);
@@ -3155,6 +3260,86 @@ public abstract class AbstractByteBufTest {
             @Override
             public void execute() {
                 releasedBuffer().getUnsignedByte(0);
+            }
+        });
+    }
+
+    @Test
+    public void testGetShortOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.getShort(buffer.capacity() - 1);
+            }
+        });
+    }
+
+    @Test
+    public void testGetShortLEOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.getShortLE(buffer.capacity() - 1);
+            }
+        });
+    }
+
+    @Test
+    public void testGetUnsignedMediumOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.getUnsignedMedium(buffer.capacity() - 2);
+            }
+        });
+    }
+
+    @Test
+    public void testGetUnsignedMediumLEOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.getUnsignedMediumLE(buffer.capacity() - 2);
+            }
+        });
+    }
+
+    @Test
+    public void testGetIntOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.getInt(buffer.capacity() - 3);
+            }
+        });
+    }
+
+    @Test
+    public void testGetIntLEOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.getIntLE(buffer.capacity() - 3);
+            }
+        });
+    }
+
+    @Test
+    public void testGetLongOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.getLong(buffer.capacity() - 7);
+            }
+        });
+    }
+
+    @Test
+    public void testGetLongLEOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.getLongLE(buffer.capacity() - 7);
             }
         });
     }
@@ -3460,6 +3645,86 @@ public abstract class AbstractByteBufTest {
             @Override
             public void execute() {
                 releasedBuffer().setShort(0, 1);
+            }
+        });
+    }
+
+    @Test
+    public void testSetShortOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.setShort(buffer.capacity() - 1, 1);
+            }
+        });
+    }
+
+    @Test
+    public void testSetShortLEOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.setShortLE(buffer.capacity() - 1, 1);
+            }
+        });
+    }
+
+    @Test
+    public void testSetMediumOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.setMedium(buffer.capacity() - 2, 1);
+            }
+        });
+    }
+
+    @Test
+    public void testSetMediumLEOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.setMediumLE(buffer.capacity() - 2, 1);
+            }
+        });
+    }
+
+    @Test
+    public void testSetIntOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.setInt(buffer.capacity() - 3, 1);
+            }
+        });
+    }
+
+    @Test
+    public void testSetIntLEOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.setIntLE(buffer.capacity() - 3, 1);
+            }
+        });
+    }
+
+    @Test
+    public void testSetLongOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.setLong(buffer.capacity() - 7, 1);
+            }
+        });
+    }
+
+    @Test
+    public void testSetLongLEOutOfBounds() {
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                buffer.setLongLE(buffer.capacity() - 7, 1);
             }
         });
     }
@@ -4471,12 +4736,7 @@ public abstract class AbstractByteBufTest {
     public void testArrayAfterRelease() {
         ByteBuf buf = releasedBuffer();
         if (buf.hasArray()) {
-            try {
-                buf.array();
-                fail();
-            } catch (IllegalReferenceCountException e) {
-                // expected
-            }
+            assertThrows(IllegalReferenceCountException.class, () -> buf.array());
         }
     }
 
@@ -4484,12 +4744,22 @@ public abstract class AbstractByteBufTest {
     public void testMemoryAddressAfterRelease() {
         ByteBuf buf = releasedBuffer();
         if (buf.hasMemoryAddress()) {
-            try {
-                buf.memoryAddress();
-                fail();
-            } catch (IllegalReferenceCountException e) {
-                // expected
+            assertThrows(IllegalReferenceCountException.class, () -> buf.memoryAddress());
+        }
+    }
+
+    @Test
+    public void testMemoryAddressUnsupportedWhenNoMemoryAddress() {
+        ByteBuf buf = newBuffer(16);
+        try {
+            if (buf.hasMemoryAddress()) {
+                // Must not throw, and must not be the "no address" marker.
+                assertNotEquals(0L, buf.memoryAddress());
+            } else {
+                assertThrows(UnsupportedOperationException.class, () -> buf.memoryAddress());
             }
+        } finally {
+            buf.release();
         }
     }
 
@@ -4520,13 +4790,10 @@ public abstract class AbstractByteBufTest {
             }
         }
         for (ByteBuf buf : bufs) {
-            try {
+            assertThrows(IllegalReferenceCountException.class, () -> {
                 assertEquals(0, buf.refCnt());
                 buf.slice();
-                fail();
-            } catch (IllegalReferenceCountException ignored) {
-                // as expected
-            }
+            });
         }
     }
 
@@ -4595,13 +4862,10 @@ public abstract class AbstractByteBufTest {
             }
         }
         for (ByteBuf buf : bufs) {
-            try {
+            assertThrows(IllegalReferenceCountException.class, () -> {
                 assertEquals(0, buf.refCnt());
                 buf.retainedSlice();
-                fail();
-            } catch (IllegalReferenceCountException ignored) {
-                // as expected
-            }
+            });
         }
     }
 
@@ -4670,13 +4934,10 @@ public abstract class AbstractByteBufTest {
             }
         }
         for (ByteBuf buf : bufs) {
-            try {
+            assertThrows(IllegalReferenceCountException.class, () -> {
                 assertEquals(0, buf.refCnt());
                 buf.duplicate();
-                fail();
-            } catch (IllegalReferenceCountException ignored) {
-                // as expected
-            }
+            });
         }
     }
 
@@ -4710,13 +4971,10 @@ public abstract class AbstractByteBufTest {
             }
         }
         for (ByteBuf buf : bufs) {
-            try {
+            assertThrows(IllegalReferenceCountException.class, () -> {
                 assertEquals(0, buf.refCnt());
                 buf.retainedDuplicate();
-                fail();
-            } catch (IllegalReferenceCountException ignored) {
-                // as expected
-            }
+            });
         }
     }
 
@@ -4813,6 +5071,67 @@ public abstract class AbstractByteBufTest {
         } finally {
             buf.release();
         }
+    }
+
+    @Test
+    public void testSetUtf8CharSequenceMaxBytesOverflow() {
+        // 3 * 1431655766 overflows to 2.
+        final CharSequence seq = new HugeCharSequence(1431655766);
+        final ByteBuf buf = newBuffer(8);
+        try {
+            int writerIndex = buf.writerIndex();
+            assertThrows(HugeCharSequenceException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.setCharSequence(0, seq, CharsetUtil.UTF_8);
+                }
+            });
+            assertThrows(HugeCharSequenceException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.writeCharSequence(seq, CharsetUtil.UTF_8);
+                }
+            });
+            assertEquals(writerIndex, buf.writerIndex());
+        } finally {
+            buf.release();
+        }
+    }
+
+    /**
+     * A {@link CharSequence} which is too long to be encoded by the fast path, as the max bytes overflow.
+     * The slow path calls {@link #toString()} first, which throws {@link HugeCharSequenceException}.
+     */
+    private static final class HugeCharSequence implements CharSequence {
+        private final int length;
+
+        HugeCharSequence(int length) {
+            this.length = length;
+        }
+
+        @Override
+        public int length() {
+            return length;
+        }
+
+        @Override
+        public char charAt(int index) {
+            throw new IllegalStateException("The chars must not be encoded by the fast path");
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String toString() {
+            throw new HugeCharSequenceException();
+        }
+    }
+
+    private static final class HugeCharSequenceException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
     }
 
     @Test
@@ -5799,12 +6118,7 @@ public abstract class AbstractByteBufTest {
 
         ByteBuffer dst = direct ? ByteBuffer.allocateDirect(bytes.length) : ByteBuffer.allocate(bytes.length);
         ByteBuffer readOnlyDst = dst.asReadOnlyBuffer();
-        try {
-            buffer.getBytes(0, readOnlyDst);
-            fail();
-        } catch (ReadOnlyBufferException e) {
-            // expected
-        }
+        assertThrows(ReadOnlyBufferException.class, () -> buffer.getBytes(0, readOnlyDst));
         assertEquals(0, readOnlyDst.position());
         buffer.release();
     }
@@ -5984,6 +6298,7 @@ public abstract class AbstractByteBufTest {
 
             final ByteBuf buffer = newBuffer(4);
             assertEquals(1, buffer.refCnt());
+            final AtomicReference<Throwable> innerThrowable = new AtomicReference<>();
             final AtomicInteger cnt = new AtomicInteger(Integer.MAX_VALUE);
             Thread t1 = new Thread(new Runnable() {
                 @Override
@@ -5994,7 +6309,11 @@ public abstract class AbstractByteBufTest {
                     } else {
                         released = buffer.release();
                     }
-                    assertTrue(released);
+                    if (!released) {
+                        innerThrowable.set(new AssertionError("buffer was not released: " + buffer));
+                        latch.countDown();
+                        return;
+                    }
                     Thread t2 = new Thread(new Runnable() {
                         @Override
                         public void run() {
@@ -6014,6 +6333,10 @@ public abstract class AbstractByteBufTest {
             t1.start();
 
             latch.await();
+            Throwable inner = innerThrowable.get();
+            if (inner != null) {
+                fail(inner);
+            }
             assertEquals(0, cnt.get());
             innerLatch.countDown();
         }
@@ -6241,10 +6564,7 @@ public abstract class AbstractByteBufTest {
         buffer.writerIndex(buffer.readerIndex());
         buffer.writeByte(1);
         try {
-            buffer.ensureWritable(Integer.MAX_VALUE);
-            fail();
-        } catch (IndexOutOfBoundsException e) {
-            // expected
+            assertThrows(IndexOutOfBoundsException.class, () -> buffer.ensureWritable(Integer.MAX_VALUE));
         } finally {
             buffer.release();
         }
@@ -6448,4 +6768,22 @@ public abstract class AbstractByteBufTest {
         assertNotSame(capacity, buffer.capacity());
         buffer.release();
     }
+
+    @Test
+    public void test_internalNioBuffer() {
+        ByteBuf buf = buffer(8, 16);
+        ByteBuf buffer = buf;
+        if (buf instanceof SimpleLeakAwareByteBuf) {
+            buffer = buf.unwrap();
+        }
+        assumeThat(buffer).isInstanceOf(AbstractByteBuf.class);
+        try {
+            ByteBuffer nioBuffer = ((AbstractByteBuf) buffer)._internalNioBuffer();
+            assertEquals(0, nioBuffer.position());
+            assertThat(nioBuffer.remaining()).isGreaterThanOrEqualTo(8);
+        } finally {
+            buf.release();
+        }
+    }
+
 }

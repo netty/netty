@@ -27,6 +27,7 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiPredicate;
 
 import static io.netty.handler.codec.http.HttpHeaderNames.SET_COOKIE;
 import static io.netty.util.AsciiString.CASE_INSENSITIVE_HASHER;
@@ -146,6 +147,18 @@ public class CombinedHttpHeaders extends DefaultHttpHeaders {
         }
 
         @Override
+        public boolean containsAny(CharSequence name, CharSequence predicateArg,
+                                   BiPredicate<? super CharSequence, ? super CharSequence> valuePredicate) {
+            Iterator<CharSequence> itr = valueIterator(name);
+            while (itr.hasNext()) {
+                if (valuePredicate.test(itr.next(), predicateArg)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
         public List<CharSequence> getAll(CharSequence name) {
             List<CharSequence> values = super.getAll(name);
             if (values.isEmpty() || cannotBeCombined(name)) {
@@ -164,14 +177,9 @@ public class CombinedHttpHeaders extends DefaultHttpHeaders {
                 throw new IllegalArgumentException("can't add to itself.");
             }
             if (headers instanceof CombinedHttpHeadersImpl) {
-                if (isEmpty()) {
-                    // Can use the fast underlying copy
-                    addImpl(headers);
-                } else {
-                    // Values are already escaped so don't escape again
-                    for (Map.Entry<? extends CharSequence, ? extends CharSequence> header : headers) {
-                        addEscapedValue(header.getKey(), header.getValue());
-                    }
+                // Values are already escaped so don't escape again
+                for (Map.Entry<? extends CharSequence, ? extends CharSequence> header : headers) {
+                    addEscapedValue(header.getKey(), header.getValue());
                 }
             } else {
                 for (Map.Entry<? extends CharSequence, ? extends CharSequence> header : headers) {

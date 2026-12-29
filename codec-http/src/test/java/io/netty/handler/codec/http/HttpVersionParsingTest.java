@@ -16,6 +16,8 @@
 package io.netty.handler.codec.http;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -107,4 +109,120 @@ public class HttpVersionParsingTest {
         );
     }
 
+    @Test
+    void testLeadingNulInStrictValueOfIsRejected() {
+        String text = (char) 0x00 + "HTTP/1.1";
+        assertThrows(IllegalArgumentException.class, () -> HttpVersion.valueOf(text, true),
+                "leading NUL must be rejected");
+    }
+
+    @Test
+    void testTrailingNulInStrictValueOfIsRejected() {
+        String text = "HTTP/1.1" + (char) 0x00;
+        assertThrows(IllegalArgumentException.class, () -> HttpVersion.valueOf(text, true),
+                "trailing NUL must be rejected");
+    }
+
+    @Test
+    void testLeadingControlCharInStrictValueOfIsRejected() {
+        // CR, LF, VT and FF must all be rejected in the version token.
+        for (int control : new int[] {0x0D, 0x0A, 0x0B, 0x0C}) {
+            String text = (char) control + "HTTP/1.1";
+            assertThrows(IllegalArgumentException.class, () -> HttpVersion.valueOf(text, true),
+                    "control char 0x" + Integer.toHexString(control) + " must be rejected");
+        }
+    }
+
+    @Test
+    void testLeadingSpaceInStrictValueOfIsRejected() {
+        // A leading space in the version token must be rejected.
+        assertThrows(IllegalArgumentException.class, () -> HttpVersion.valueOf(" HTTP/1.1", true),
+                "leading space must be rejected");
+    }
+
+    @Test
+    void testLeadingNulInNonStrictValueOfIsRejected() {
+        String text = (char) 0x00 + "HTTP/1.1";
+        assertThrows(IllegalArgumentException.class, () -> HttpVersion.valueOf(text),
+                "leading NUL must be rejected in non-strict mode too");
+    }
+
+    @Test
+    void testValidVersionsResolveCorrectly() {
+        assertSame(HttpVersion.HTTP_1_1, HttpVersion.valueOf("HTTP/1.1", true));
+        assertSame(HttpVersion.HTTP_1_0, HttpVersion.valueOf("HTTP/1.0"));
+        assertEquals("ICAP", HttpVersion.valueOf("icap/1.0").protocolName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "H/9999999999.1",
+            "H/1.9999999999",
+            "H/2147483648.0",
+            "H/0.2147483648",
+            "H/4294967296.1",
+            "H/21474836470.1",
+    })
+    void testVersionNumberOverflowIsRejected(final String text) {
+        assertThrows(IllegalArgumentException.class, () -> HttpVersion.valueOf(text));
+    }
+
+    @Test
+    void testMaxVersionNumber() {
+        HttpVersion version = HttpVersion.valueOf("H/2147483647.0002147483647");
+        assertEquals(Integer.MAX_VALUE, version.majorVersion());
+        assertEquals(Integer.MAX_VALUE, version.minorVersion());
+        assertEquals("H/2147483647.2147483647", version.text());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "HTTP ",
+            " HTTP",
+            "H TTP",
+            " HTTP ",
+            "HTTP\r",
+            "HTTP\n",
+            "HTTP\r\n",
+            "HTT\rP",
+            "HTT\nP",
+            "HTT\r\nP",
+            "\rHTTP",
+            "\nHTTP",
+            "\r\nHTTP",
+            " \r\nHTTP",
+            "\r \nHTTP",
+            "\r\n HTTP",
+            "\r\nHTTP ",
+            "\nHTTP ",
+            "\rHTTP ",
+            "\r HTTP",
+            " \rHTTP",
+            "\nHTTP ",
+            "\n HTTP",
+            " \nHTTP",
+            "HTTP \n",
+            "HTTP \r",
+            " HTTP\r",
+            " HTTP\r",
+            "HTTP \n",
+            " HTTP\n",
+            " HTTP\n",
+            "HTT\nTP",
+            "HTT\rTP",
+            " HTT\rP",
+            " HTT\rP",
+            "HTT\nTP",
+            " HTT\nP",
+            " HTT\nP",
+    })
+    void httpVersionMustRejectIllegalTokens(String protocol) {
+        try {
+            HttpVersion httpVersion = new HttpVersion(protocol, 1, 0, true);
+            // If no exception is thrown, then the version must have been sanitized and made safe.
+            assertTrue(HttpUtil.isEncodingSafeStartLineToken(httpVersion.text()));
+        } catch (IllegalArgumentException ignore) {
+            // Throwing is good.
+        }
+    }
 }

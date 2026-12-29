@@ -66,6 +66,8 @@ import static io.netty.util.internal.ObjectUtil.checkNotNull;
 abstract class AbstractEpollChannel extends AbstractChannel implements UnixChannel {
     private static final ChannelMetadata METADATA = new ChannelMetadata(false);
     protected final LinuxSocket socket;
+    private final EpollIoOps initial;
+
     /**
      * The future of the current connection attempt.  If not null, subsequent
      * connection attempts will fail.
@@ -76,10 +78,15 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
     private volatile SocketAddress local;
     private volatile SocketAddress remote;
 
+    // The initial data that was sent by a TCP_FASTOPEN_CONNECT. Its bytes are only removed from the
+    // ChannelOutboundBuffer once the connect is complete, so listeners of the initial write see an active channel.
+    private ChannelOutboundBuffer fastOpenOutboundBuffer;
+    private Object fastOpenData;
+    private long fastOpenBytes;
+
     private IoRegistration registration;
     boolean inputClosedSeenErrorOnRead;
     private EpollIoOps ops;
-    private EpollIoOps inital;
 
     protected volatile boolean active;
 
@@ -93,6 +100,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
             this.local = fd.localAddress();
             this.remote = fd.remoteAddress();
         }
+        this.initial = initialOps;
         this.ops = initialOps;
     }
 
@@ -104,6 +112,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
         // See https://github.com/netty/netty/issues/2359
         this.remote = remote;
         this.local = fd.localAddress();
+        this.initial = initialOps;
         this.ops = initialOps;
     }
 
@@ -115,6 +124,23 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
         }
     }
 
+    /**
+     * Returns the {@link EpollIoOps} that should be registered with epoll.
+     * <p>
+     * Once the input of a half-closed {@link Channel} was shut down there is nothing we are interested in anymore,
+     * which would lead to registering with an empty event mask and so to the fd being removed from epoll. We still need
+     * to be notified about {@code EPOLLERR}, which is always reported by epoll, to be able to detect that the
+     * connection was reset and close the {@link Channel}. Otherwise the {@link Channel} and its fd would be leaked
+     * if the remote peer sends a RST after the FIN. To not get woken up over and over again for an event that is
+     * level-triggered (like {@code EPOLLHUP}), use edge-triggered mode for this case.
+     */
+    private EpollIoOps opsToSubmit() {
+        if (ops.value() == EpollIoOps.NONE.value() && shouldBreakEpollInReady(config())) {
+            return EpollIoOps.EPOLLET;
+        }
+        return ops;
+    }
+
     protected void setFlag(int flag) throws IOException {
         if (ops.contains(flag)) {
             // we can save a syscall if the ops did not change
@@ -123,7 +149,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
         ops = ops.with(EpollIoOps.valueOf(flag));
         if (isRegistered()) {
             IoRegistration registration = registration();
-            registration.submit(ops);
+            registration.submit(opsToSubmit());
         } else {
             ops = ops.with(EpollIoOps.valueOf(flag));
         }
@@ -136,7 +162,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
             return;
         }
         ops = ops.without(EpollIoOps.valueOf(flag));
-        registration.submit(ops);
+        registration.submit(opsToSubmit());
     }
 
     protected final IoRegistration registration() {
@@ -164,6 +190,40 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
     @Override
     public ChannelMetadata metadata() {
         return METADATA;
+    }
+
+    /**
+     * Remember that {@code bytes} of {@code data}, the current message of {@code in}, were sent by a
+     * TCP_FASTOPEN_CONNECT.
+     */
+    final void fastOpenDataSent(ChannelOutboundBuffer in, Object data, long bytes) {
+        fastOpenOutboundBuffer = in;
+        fastOpenData = data;
+        fastOpenBytes = bytes;
+    }
+
+    /**
+     * Removes the bytes that were sent by a TCP_FASTOPEN_CONNECT from the {@link ChannelOutboundBuffer} if the
+     * channel was connected, and forgets about them otherwise. Must be called before the
+     * {@link ChannelOutboundBuffer} is written or its messages are failed.
+     *
+     * @return {@code true} if bytes were removed.
+     */
+    final boolean removeFastOpenData() {
+        ChannelOutboundBuffer in = fastOpenOutboundBuffer;
+        if (in == null) {
+            return false;
+        }
+        Object data = fastOpenData;
+        long bytes = fastOpenBytes;
+        fastOpenOutboundBuffer = null;
+        fastOpenData = null;
+        fastOpenBytes = 0;
+        if (!isActive() || in.current() != data) {
+            return false;
+        }
+        in.removeBytes(bytes);
+        return true;
     }
 
     @Override
@@ -231,7 +291,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
     protected void doDeregister() throws Exception {
         IoRegistration registration = this.registration;
         if (registration != null) {
-            ops = inital;
+            ops = initial;
             registration.cancel();
         }
     }
@@ -296,8 +356,10 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
         ((IoEventLoop) eventLoop()).register((AbstractEpollUnsafe) unsafe()).addListener(f -> {
             if (f.isSuccess()) {
                 registration = (IoRegistration) f.getNow();
-                registration.submit(ops);
-                inital = ops;
+                if (isActive()) {
+                    // The channel is active, register with current ops now as we are ready to start receiving events.
+                    submitCurrentOps();
+                }
                 promise.setSuccess();
             } else {
                 promise.setFailure(f.cause());
@@ -482,6 +544,13 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
                 epollInReady();
             }
 
+            // If the input was already shut down (half-closed) epollInReady() will not try to read anymore and so would
+            // never notice that the connection was reset. Close the Channel in this case, otherwise we would leak it.
+            if ((ops & EpollIoOps.EPOLLERR.value) != 0 && isOpen() && shouldBreakEpollInReady(config())) {
+                close(voidPromise());
+                return;
+            }
+
             // Check if EPOLLRDHUP was set, this will notify us for connection-reset in which case
             // we may close the channel directly or try to read more data depending on the state of the
             // Channel and als depending on the AbstractEpollChannel subtype.
@@ -571,6 +640,20 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
             }
         }
 
+        /**
+         * Called when reading failed with an {@link IOException}, for example because the connection was reset or
+         * timed out. The connection is broken at this point, so half-closing the {@link Channel} would only leave
+         * the {@link Channel} and its fd open without anything left that would ever notice it (the error is consumed
+         * by the failed read). Close it instead.
+         */
+        final void closeAfterReadFailure() {
+            if (!socket.isInputShutdown() && isAllowHalfClosure(config())) {
+                // Keep notifying the user about the input being shut down, as it was done before.
+                pipeline().fireUserEventTriggered(ChannelInputShutdownEvent.INSTANCE);
+            }
+            close(voidPromise());
+        }
+
         private void fireEventAndClose(Object evt) {
             pipeline().fireUserEventTriggered(evt);
             close(voidPromise());
@@ -624,7 +707,7 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
                 }
                 ops = ops.without(EpollIoOps.EPOLLIN);
                 IoRegistration registration = registration();
-                registration.submit(ops);
+                registration.submit(opsToSubmit());
             } catch (UncheckedIOException e) {
                 // When this happens there is something completely wrong with either the filedescriptor or epoll,
                 // so fire the exception through the pipeline and close the Channel.
@@ -699,6 +782,9 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
             }
             active = true;
 
+            // The channel is active, register with current ops now as we are ready to start receiving events.
+            submitCurrentOps();
+
             // Get the state as trySuccess() may trigger an ChannelFutureListener that will close the Channel.
             // We still need to ensure we call fireChannelActive() in this case.
             boolean active = isActive();
@@ -712,6 +798,12 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
                 pipeline().fireChannelActive();
             }
 
+            // The connect is complete, so remove the initial data that was sent by TCP_FASTOPEN_CONNECT now and
+            // write what is left of it.
+            if (removeFastOpenData()) {
+                flush0();
+            }
+
             // If a user cancelled the connection attempt, close the channel, which is followed by channelInactive().
             if (!promiseSet) {
                 close(voidPromise());
@@ -719,6 +811,9 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
         }
 
         private void fulfillConnectPromise(ChannelPromise promise, Throwable cause) {
+            // The connect failed, so we don't know if the initial data that was sent by TCP_FASTOPEN_CONNECT
+            // was received.
+            removeFastOpenData();
             if (promise == null) {
                 // Closed via cancellation and the promise has been notified already.
                 return;
@@ -835,6 +930,11 @@ abstract class AbstractEpollChannel extends AbstractChannel implements UnixChann
                 doClose();
             }
         }
+    }
+
+    final void submitCurrentOps() {
+        IoRegistration registration = registration();
+        registration.submit(opsToSubmit());
     }
 
     @Override

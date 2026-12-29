@@ -52,7 +52,7 @@ public class Http3UnidirectionalStreamInboundHandlerTest {
 
     private void setup(boolean server) {
         parent = new EmbeddedQuicChannel(server);
-        qpackEncoder = new QpackEncoder();
+        qpackEncoder = new QpackEncoder(QpackSensitivityDetector.NEVER_SENSITIVE);
         qpackDecoder = new QpackDecoder(0, 0);
         localControlStreamHandler = new Http3ControlStreamInboundHandler(server, null, qpackEncoder,
                 remoteControlStreamHandler);
@@ -264,11 +264,13 @@ public class Http3UnidirectionalStreamInboundHandlerTest {
     private Http3UnidirectionalStreamInboundHandler newUniStreamInboundHandler(boolean server,
             @Nullable LongFunction<ChannelHandler> unknownStreamHandlerFactory) {
         return server ?
-                new Http3UnidirectionalStreamInboundServerHandler((v, __, ___) -> new CodecHandler(),
+                new Http3UnidirectionalStreamInboundServerHandler((v, __, ___, ____) -> new CodecHandler(),
+                        (id, v) -> false,
                         localControlStreamHandler, remoteControlStreamHandler, unknownStreamHandlerFactory,
                         () -> new QpackEncoderHandler((long) Integer.MAX_VALUE, qpackDecoder),
                         () -> new QpackDecoderHandler(qpackEncoder)) :
-                new Http3UnidirectionalStreamInboundClientHandler((v, __, ___) -> new CodecHandler(),
+                new Http3UnidirectionalStreamInboundClientHandler((v, __, ___, ____) -> new CodecHandler(),
+                        (id, v) -> false,
                         localControlStreamHandler, remoteControlStreamHandler,
                         unknownStreamHandlerFactory,
                         pushId -> new Http3PushStreamClientInitializer() {

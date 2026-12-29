@@ -439,8 +439,13 @@ static void netty_io_uring_linuxsocket_setTcpMd5Sig(JNIEnv* env, jclass clazz, j
     }
 
     if (key != NULL) {
-        md5sig.tcpm_keylen = (*env)->GetArrayLength(env, key);
-        (*env)->GetByteArrayRegion(env, key, 0, md5sig.tcpm_keylen, (void *) &md5sig.tcpm_key);
+        jint keylen = (*env)->GetArrayLength(env, key);
+        if (keylen > TCP_MD5SIG_MAXKEYLEN) {
+            netty_unix_errors_throwIOException(env, "key is too long");
+            return;
+        }
+        md5sig.tcpm_keylen = (u_int16_t) keylen;
+        (*env)->GetByteArrayRegion(env, key, 0, keylen, (void *) &md5sig.tcpm_key);
         if ((*env)->ExceptionCheck(env) == JNI_TRUE) {
             return;
         }
@@ -801,6 +806,7 @@ done:
         if (linuxSocketRegistered == 1) {
             netty_jni_util_unregister_natives(env, packagePrefix, LINUXSOCKET_CLASSNAME);
         }
+        NETTY_JNI_UTIL_UNLOAD_CLASS_WEAK(env, peerCredentialsClassWeak);
     }
     netty_jni_util_free_dynamic_methods_table(dynamicMethods, fixed_method_table_size, dynamicMethodsTableSize());
     free(nettyClassName);

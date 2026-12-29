@@ -26,13 +26,15 @@ import io.netty.channel.ChannelOption;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.ImmediateEventExecutor;
 import io.netty.util.concurrent.Promise;
+import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.InetSocketAddress;
-import java.util.Random;
+import java.util.SplittableRandom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -42,11 +44,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class QuicChannelDatagramTest extends AbstractQuicTest {
 
-    private static final Random random = new Random();
     static final byte[] data = new byte[512];
 
     static {
-        random.nextBytes(data);
+        ThreadLocalRandom.current().nextBytes(data);
     }
 
     @ParameterizedTest
@@ -65,6 +66,15 @@ public class QuicChannelDatagramTest extends AbstractQuicTest {
         AtomicReference<QuicDatagramExtensionEvent> serverEventRef = new AtomicReference<>();
 
         QuicChannelValidationHandler serverHandler = new QuicChannelValidationHandler() {
+
+            @Override
+            public void channelActive(ChannelHandlerContext ctx) {
+                if (serverEventRef.get() == null) {
+                    exceptionCaught(ctx, new IllegalStateException("Expected to have received datagram extension" +
+                            " before channel was active"));
+                }
+                super.channelActive(ctx);
+            }
 
             @Override
             public void channelRead(ChannelHandlerContext ctx, Object msg) {
@@ -107,6 +117,16 @@ public class QuicChannelDatagramTest extends AbstractQuicTest {
                 .datagram(10, 10));
 
         QuicChannelValidationHandler clientHandler = new QuicChannelValidationHandler() {
+
+            @Override
+            public void channelActive(ChannelHandlerContext ctx) {
+                if (clientEventRef.get() == null) {
+                    exceptionCaught(ctx, new IllegalStateException("Expected to have received datagram extension" +
+                            " before channel was active"));
+                }
+                super.channelActive(ctx);
+            }
+
             @Override
             public void channelRead(ChannelHandlerContext ctx, Object msg) {
                 if (!receivedBuffer.trySuccess((ByteBuf) msg)) {

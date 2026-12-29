@@ -20,7 +20,10 @@ import io.netty.buffer.ByteBufAllocator;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.collection.LongObjectHashMap;
+import io.netty.util.internal.ObjectUtil;
+import io.netty.util.internal.SystemPropertyUtil;
 
+import javax.annotation.Nullable;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Map;
@@ -39,26 +42,67 @@ final class QpackEncoder {
                     "QPACK - section acknowledgment received for unknown stream.");
     private static final int DYNAMIC_TABLE_ENCODE_NOT_DONE = -1;
     private static final int DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE = -2;
+    /**
+     * Maximum number of field sections for which we will track dynamic-table references while waiting for the
+     * peer's Section Acknowledgment or Stream Cancellation instruction. Both instructions are optional per
+     * <a href="https://www.rfc-editor.org/rfc/rfc9204.html#section-2.2.2.2">RFC 9204, section 2.2.2.2</a>, so a
+     * remote peer that never sends them (while still acknowledging dynamic-table insertions) must not be able to
+     * grow this per-connection state without bound. Once the limit is reached we stop referencing the dynamic
+     * table for new field sections (falling back to literal encoding, which is always legal, see
+     * <a href="https://www.rfc-editor.org/rfc/rfc9204.html#section-4.5.4">section 4.5.4</a>) until enough
+     * outstanding sections are acknowledged or cancelled to free up tracking capacity again.
+     */
+    // Visible for tests
+    static final int MAX_OUTSTANDING_SECTIONS = 10_000;
+
+    /**
+     * Default upper bound for the capacity of the encoder's dynamic table, independent of the
+     * {@code SETTINGS_QPACK_MAX_TABLE_CAPACITY} the remote peer advertises. The peer may advertise up to
+     * {@code 2^32 - 1} bytes, and without a local bound the encoder would retain every distinct field line it sends
+     * for the lifetime of the connection. An encoder may use any capacity up to the decoder's maximum, see
+     * <a href="https://www.rfc-editor.org/rfc/rfc9204.html#section-3.2.3">RFC 9204, section 3.2.3</a>. This matches
+     * the default HPACK table size. It can be changed with the
+     * {@code io.netty.handler.codec.http3.qpack.maxEncoderTableCapacity} system property.
+     */
+    static final long DEFAULT_MAX_ENCODER_TABLE_CAPACITY = 4096;
+    private static final long MAX_ENCODER_TABLE_CAPACITY = Math.min(QpackUtil.MAX_HEADER_TABLE_SIZE, Math.max(0,
+            SystemPropertyUtil.getLong("io.netty.handler.codec.http3.qpack.maxEncoderTableCapacity",
+                    DEFAULT_MAX_ENCODER_TABLE_CAPACITY)));
 
     private final QpackHuffmanEncoder huffmanEncoder;
     private final QpackEncoderDynamicTable dynamicTable;
+    private final QpackSensitivityDetector sensitivityDetector;
+    private final long maxEncoderTableCapacity;
     private int maxBlockedStreams;
     private int blockedStreams;
     private LongObjectHashMap<Queue<Indices>> streamSectionTrackers;
+    private int outstandingSections;
 
-    QpackEncoder() {
-        this(new QpackEncoderDynamicTable());
+    QpackEncoder(@Nullable QpackSensitivityDetector sensitivityDetector) {
+        this(new QpackEncoderDynamicTable(), sensitivityDetector);
     }
 
-    QpackEncoder(QpackEncoderDynamicTable dynamicTable) {
+    QpackEncoder(QpackEncoderDynamicTable dynamicTable, @Nullable QpackSensitivityDetector sensitivityDetector) {
+        this(dynamicTable, sensitivityDetector, MAX_ENCODER_TABLE_CAPACITY);
+    }
+
+    QpackEncoder(QpackEncoderDynamicTable dynamicTable, @Nullable QpackSensitivityDetector sensitivityDetector,
+                 long maxEncoderTableCapacity) {
         huffmanEncoder = new QpackHuffmanEncoder();
-        this.dynamicTable = dynamicTable;
+        this.dynamicTable = ObjectUtil.checkNotNull(dynamicTable, "dynamicTable");
+        this.maxEncoderTableCapacity = ObjectUtil.checkInRange(maxEncoderTableCapacity, 0,
+                QpackUtil.MAX_HEADER_TABLE_SIZE, "maxEncoderTableCapacity");
+        this.sensitivityDetector = sensitivityDetector == null ?
+                QpackSensitivityDetector.NEVER_SENSITIVE : sensitivityDetector;
     }
 
     /**
      * Encode the header field into the header block.
      *
-     * TODO: do we need to support sensitivity detector?
+     * <p>Fields for which {@link QpackSensitivityDetector#isSensitive(CharSequence, CharSequence)}
+     * returns {@code true} are encoded as literals with the
+     * <a href="https://www.rfc-editor.org/rfc/rfc9204.html#section-4.5.4">"Never Indexed"</a>
+     * ({@code N=1}) flag set, and are never inserted into the dynamic table.</p>
      */
     void encodeHeaders(QpackAttributes qpackAttributes, ByteBuf out, ByteBufAllocator allocator, long streamId,
                        Http3Headers headers) {
@@ -73,7 +117,13 @@ final class QpackEncoder {
             for (Map.Entry<CharSequence, CharSequence> header : headers) {
                 CharSequence name = header.getKey();
                 CharSequence value = header.getValue();
-                int dynamicTblIdx = encodeHeader(qpackAttributes, tmp, base, name, value);
+                int dynamicTblIdx;
+                if (sensitivityDetector.isSensitive(name, value)) {
+                    encodeSensitiveHeader(tmp, name, value);
+                    dynamicTblIdx = DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
+                } else {
+                    dynamicTblIdx = encodeHeader(qpackAttributes, tmp, base, name, value);
+                }
                 if (dynamicTblIdx >= 0) {
                     int req = dynamicTable.addReferenceToEntry(name, value, dynamicTblIdx);
                     if (dynamicTblIdx > maxDynamicTblIdx) {
@@ -92,6 +142,7 @@ final class QpackEncoder {
                 assert streamSectionTrackers != null;
                 streamSectionTrackers.computeIfAbsent(streamId, __ -> new ArrayDeque<>())
                         .add(dynamicTableIndices);
+                outstandingSections++;
             }
 
             // https://www.rfc-editor.org/rfc/rfc9204.html#name-encoded-field-section-prefi
@@ -115,17 +166,21 @@ final class QpackEncoder {
 
     void configureDynamicTable(QpackAttributes attributes, long maxTableCapacity, int blockedStreams)
             throws QpackException {
-        if (maxTableCapacity > 0) {
+        // Never use more than our local limit, regardless of what the remote peer allows, so the memory retained by
+        // the dynamic table stays bounded.
+        // https://www.rfc-editor.org/rfc/rfc9204.html#section-3.2.3
+        final long capacity = Math.min(maxTableCapacity, maxEncoderTableCapacity);
+        if (capacity > 0) {
             assert attributes.encoderStreamAvailable();
             final QuicStreamChannel encoderStream = attributes.encoderStream();
-            dynamicTable.maxTableCapacity(maxTableCapacity);
+            dynamicTable.maxTableCapacity(maxTableCapacity, capacity);
             final ByteBuf tableCapacity = encoderStream.alloc().buffer(8);
             // https://www.rfc-editor.org/rfc/rfc9204.html#name-set-dynamic-table-capacity
             //  0   1   2   3   4   5   6   7
             // +---+---+---+---+---+---+---+---+
             // | 0 | 0 | 1 |   Capacity (5+)   |
             // +---+---+---+-------------------+
-            encodePrefixedInteger(tableCapacity, (byte) 0b0010_0000, 5, maxTableCapacity);
+            encodePrefixedInteger(tableCapacity, (byte) 0b0010_0000, 5, capacity);
             closeOnFailure(encoderStream.writeAndFlush(tableCapacity));
 
             streamSectionTrackers = new LongObjectHashMap<>();
@@ -140,7 +195,13 @@ final class QpackEncoder {
      * @param streamId For which the header fields section is acknowledged.
      */
     void sectionAcknowledgment(long streamId) throws QpackException {
-        assert streamSectionTrackers != null;
+        // If the dynamic table capacity is 0 (because of the remote maxTableCapacity or our local limit) we will
+        // have not instanced streamSectionTrackers. The remote peer might still (incorrectly) send a section
+        // acknowledgment for a stream, so this must be treated as a protocol error instead of throwing an NPE.
+        // See https://www.rfc-editor.org/rfc/rfc9204.html#section-4.4.1
+        if (streamSectionTrackers == null) {
+            throw INVALID_SECTION_ACKNOWLEDGMENT;
+        }
         final Queue<Indices> tracker = streamSectionTrackers.get(streamId);
         if (tracker == null) {
             throw INVALID_SECTION_ACKNOWLEDGMENT;
@@ -155,6 +216,7 @@ final class QpackEncoder {
         if (dynamicTableIndices == null) {
             throw INVALID_SECTION_ACKNOWLEDGMENT;
         }
+        outstandingSections--;
 
         dynamicTableIndices.forEach(dynamicTable::acknowledgeInsertCountOnAck);
     }
@@ -166,9 +228,9 @@ final class QpackEncoder {
      * @param streamId which is cancelled.
      */
     void streamCancellation(long streamId) throws QpackException {
-        // If a configureDynamicTable(...) was called with a maxTableCapacity of 0 we will have not instanced
-        // streamSectionTrackers. The remote peer might still send a stream cancellation for a stream, while it
-        // is optional. See https://www.rfc-editor.org/rfc/rfc9204.html#section-2.2.2.2
+        // If the dynamic table capacity is 0 (because of the remote maxTableCapacity or our local limit) we will
+        // have not instanced streamSectionTrackers. The remote peer might still send a stream cancellation for a
+        // stream, while it is optional. See https://www.rfc-editor.org/rfc/rfc9204.html#section-2.2.2.2
         if (streamSectionTrackers == null) {
             return;
         }
@@ -179,6 +241,7 @@ final class QpackEncoder {
                 if (dynamicTableIndices == null) {
                     break;
                 }
+                outstandingSections--;
                 dynamicTableIndices.forEach(dynamicTable::acknowledgeInsertCountOnCancellation);
             }
         }
@@ -195,6 +258,31 @@ final class QpackEncoder {
     }
 
     /**
+     * Encode a header field that the {@link QpackSensitivityDetector} flagged as sensitive.
+     *
+     * <p>Sensitive fields are never inserted into the dynamic table and are encoded
+     * with the {@code "Never Indexed"} flag ({@code N=1}) so that intermediaries
+     * also avoid indexing them — see
+     * <a href="https://www.rfc-editor.org/rfc/rfc9204.html#section-7.1">RFC 9204 7.1</a>.
+     * </p>
+     */
+    private void encodeSensitiveHeader(ByteBuf out, CharSequence name, CharSequence value) {
+        final int index = QpackStaticTable.findFieldIndex(name, value);
+        if (index == QpackStaticTable.NOT_FOUND) {
+            encodeLiteral(out, name, value, true);
+        } else if ((index & QpackStaticTable.MASK_NAME_REF) == QpackStaticTable.MASK_NAME_REF) {
+            // Name-only match, reuse the cached lookup instead of calling getIndex(name) again.
+            encodeLiteralWithNameRefStaticTable(out, index ^ QpackStaticTable.MASK_NAME_REF, value, true);
+        } else {
+            // Exact (name, value) match in the static table, an indexed static reference
+            // does not leak more information than what is already public, and the
+            // intermediary cannot gain any compression benefit by inserting a copy into
+            // its own dynamic table (the entry is already there as part of the static table).
+            encodeIndexedStaticTable(out, index);
+        }
+    }
+
+    /**
      * Encode the header field into the header block.
      * @param qpackAttributes {@link QpackAttributes} for the channel.
      * @param out {@link ByteBuf} to which encoded header field is to be written.
@@ -208,8 +296,8 @@ final class QpackEncoder {
                              CharSequence value) {
         int index = QpackStaticTable.findFieldIndex(name, value);
         if (index == QpackStaticTable.NOT_FOUND) {
-            if (qpackAttributes.dynamicTableDisabled()) {
-                encodeLiteral(out, name, value);
+            if (isDynamicTableUnavailable(qpackAttributes)) {
+                encodeLiteral(out, name, value, false);
                 return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
             }
             return encodeWithDynamicTable(qpackAttributes, out, base, name, value);
@@ -219,7 +307,9 @@ final class QpackEncoder {
                 return dynamicTblIdx;
             }
             final int nameIdx = index ^ QpackStaticTable.MASK_NAME_REF;
-            dynamicTblIdx = tryAddToDynamicTable(qpackAttributes, true, nameIdx, name, value);
+            if (dynamicTblIdx == DYNAMIC_TABLE_ENCODE_NOT_DONE) {
+                dynamicTblIdx = tryAddToDynamicTable(qpackAttributes, true, nameIdx, name, value);
+            }
             if (dynamicTblIdx >= 0) {
                 if (dynamicTblIdx >= base) {
                     encodePostBaseIndexed(out, base, dynamicTblIdx);
@@ -228,11 +318,11 @@ final class QpackEncoder {
                 }
                 return dynamicTblIdx;
             }
-            encodeLiteralWithNameRefStaticTable(out, nameIdx, value);
+            encodeLiteralWithNameRefStaticTable(out, nameIdx, value, false);
         } else {
             encodeIndexedStaticTable(out, index);
         }
-        return qpackAttributes.dynamicTableDisabled() ? DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE :
+        return isDynamicTableUnavailable(qpackAttributes) ? DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE :
                 DYNAMIC_TABLE_ENCODE_NOT_DONE;
     }
 
@@ -265,7 +355,7 @@ final class QpackEncoder {
                 return idx;
             }
         }
-        encodeLiteral(out, name, value);
+        encodeLiteral(out, name, value, false);
         return idx;
     }
 
@@ -283,7 +373,7 @@ final class QpackEncoder {
      */
     private int tryEncodeWithDynamicTable(QpackAttributes qpackAttributes, ByteBuf out, int base, CharSequence name,
                                           CharSequence value) {
-        if (qpackAttributes.dynamicTableDisabled()) {
+        if (isDynamicTableUnavailable(qpackAttributes)) {
             return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
         }
         assert qpackAttributes.encoderStreamAvailable();
@@ -295,21 +385,38 @@ final class QpackEncoder {
         }
         if (idx >= 0) {
             if (dynamicTable.requiresDuplication(idx, sizeOf(name, value))) {
-                idx = dynamicTable.add(name, value, sizeOf(name, value));
-                assert idx >= 0;
+                if (!encoderStream.isWritable()) {
+                    // Do not queue up encoder instructions without bound if the peer does not read them.
+                    return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
+                }
+                // The index of the duplicated entry is relative to the insert count before the duplicate is added.
                 // https://www.rfc-editor.org/rfc/rfc9204.html#section-4.3.4
+                final int relativeIdx = dynamicTable.relativeIndexForEncoderInstructions(idx);
+                idx = dynamicTable.add(name, value, sizeOf(name, value));
+                if (idx < 0) {
+                    // The entry could not be added (e.g. the insert count is exhausted), so the decoder must not be
+                    // told to duplicate it either.
+                    return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
+                }
                 //  0   1   2   3   4   5   6   7
                 // +---+---+---+---+---+---+---+---+
                 // | 0 | 0 | 0 |    Index (5+)     |
                 // +---+---+---+-------------------+
                 ByteBuf duplicate = encoderStream.alloc().buffer(8);
-                encodePrefixedInteger(duplicate, (byte) 0b0000_0000, 5,
-                        dynamicTable.relativeIndexForEncoderInstructions(idx));
+                encodePrefixedInteger(duplicate, (byte) 0b0000_0000, 5, relativeIdx);
                 closeOnFailure(encoderStream.writeAndFlush(duplicate));
                 if (mayNotBlockStream()) {
                     // Add to the table but do not use the entry in the header block to avoid blocking.
                     return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
                 }
+                blockedStreams++;
+            } else if (!dynamicTable.isKnownReceived(idx)) {
+                // The decoder may not have received this entry yet, so referencing it may block the stream.
+                // See https://www.rfc-editor.org/rfc/rfc9204.html#section-2.1.2
+                if (mayNotBlockStream()) {
+                    return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
+                }
+                blockedStreams++;
             }
             if (idx >= base) {
                 encodePostBaseIndexed(out, base, idx);
@@ -347,11 +454,15 @@ final class QpackEncoder {
      */
     private int tryAddToDynamicTable(QpackAttributes qpackAttributes, boolean staticTableNameRef, int nameIdx,
                                      CharSequence name, CharSequence value) {
-        if (qpackAttributes.dynamicTableDisabled()) {
+        if (isDynamicTableUnavailable(qpackAttributes)) {
             return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
         }
         assert qpackAttributes.encoderStreamAvailable();
         final QuicStreamChannel encoderStream = qpackAttributes.encoderStream();
+        if (!encoderStream.isWritable()) {
+            // Do not queue up encoder instructions without bound if the peer does not read them.
+            return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
+        }
 
         int idx = dynamicTable.add(name, value, sizeOf(name, value));
         if (idx >= 0) {
@@ -376,7 +487,11 @@ final class QpackEncoder {
                     //   +---+---+---+-------------------+
                     //   |  Name String (Length bytes)   |
                     //   +---+---------------------------+
-                    // TODO: Force H = 1 till we support sensitivity detector
+                    // Names are always Huffman-encoded (H = 1). RFC 9204 makes
+                    // Huffman a pure size/CPU tradeoff and does not tie it to the
+                    // sensitivity of the field; whether intermediaries may index
+                    // the field is controlled separately by the N bit on the
+                    // matching literal field line.
                     encodeLengthPrefixedHuffmanEncodedLiteral(insert, (byte) 0b0110_0000, 5, name);
                 }
                 //    0   1   2   3   4   5   6   7
@@ -427,7 +542,8 @@ final class QpackEncoder {
         encodePrefixedInteger(out, (byte) 0b0001_0000, 4, index - base);
     }
 
-    private void encodeLiteralWithNameRefStaticTable(ByteBuf out, int nameIndex, CharSequence value) {
+    private void encodeLiteralWithNameRefStaticTable(ByteBuf out, int nameIndex, CharSequence value,
+                                                     boolean neverIndex) {
         // https://www.rfc-editor.org/rfc/rfc9204.html#name-literal-field-line-with-nam
         //     0   1   2   3   4   5   6   7
         //   +---+---+---+---+---+---+---+---+
@@ -437,8 +553,10 @@ final class QpackEncoder {
         //   +---+---------------------------+
         //   |  Value String (Length bytes)  |
         //   +-------------------------------+
-        // TODO: Force N = 0 till we support sensitivity detector
-        encodePrefixedInteger(out, (byte) 0b0101_0000, 4, nameIndex);
+        //
+        // T = 1 (static table). N is driven by the sensitivity detector.
+        final byte prefix = (byte) (0b0101_0000 | (neverIndex ? 0b0010_0000 : 0));
+        encodePrefixedInteger(out, prefix, 4, nameIndex);
         encodeStringLiteral(out, value);
     }
 
@@ -452,8 +570,11 @@ final class QpackEncoder {
         //   +---+---------------------------+
         //   |  Value String (Length bytes)  |
         //   +-------------------------------+
-        // TODO: Force N = 0 till we support sensitivity detector
-        encodePrefixedInteger(out, (byte) 0b0101_0000, 4, base - nameIndex - 1);
+        //
+        // T = 0 (dynamic table). Sensitive headers are routed through
+        // encodeSensitiveHeader() which bypasses the dynamic table entirely, so
+        // anything reaching this method is non-sensitive and N is always 0.
+        encodePrefixedInteger(out, (byte) 0b0100_0000, 4, base - nameIndex - 1);
         encodeStringLiteral(out, value);
     }
 
@@ -467,12 +588,15 @@ final class QpackEncoder {
         //   +---+---------------------------+
         //   |  Value String (Length bytes)  |
         //   +-------------------------------+
-        // TODO: Force N = 0 till we support sensitivity detector
-        encodePrefixedInteger(out, (byte) 0b0000_0000, 4, nameIndex - base);
+        //
+        // Same as above post-base references only exist for entries in the
+        // encoder's dynamic table, so sensitive headers never reach here and
+        // N is always 0.
+        encodePrefixedInteger(out, (byte) 0, 3, nameIndex - base);
         encodeStringLiteral(out, value);
     }
 
-    private void encodeLiteral(ByteBuf out, CharSequence name, CharSequence value) {
+    private void encodeLiteral(ByteBuf out, CharSequence name, CharSequence value, boolean neverIndex) {
         // https://www.rfc-editor.org/rfc/rfc9204.html#name-literal-field-line-with-lit
         //   0   1   2   3   4   5   6   7
         //   +---+---+---+---+---+---+---+---+
@@ -484,8 +608,10 @@ final class QpackEncoder {
         //   +---+---------------------------+
         //   |  Value String (Length bytes)  |
         //   +-------------------------------+
-        // TODO: Force N = 0 & H = 1 till we support sensitivity detector
-        encodeLengthPrefixedHuffmanEncodedLiteral(out, (byte) 0b0010_1000, 3, name);
+        //
+        // H = 1 (Huffman) is always set for the name length prefix.
+        final byte prefix = (byte) (0b0010_1000 | (neverIndex ? 0b0001_0000 : 0));
+        encodeLengthPrefixedHuffmanEncodedLiteral(out, prefix, 3, name);
         encodeStringLiteral(out, value);
     }
 
@@ -500,7 +626,9 @@ final class QpackEncoder {
         // +---+---------------------------+
         // |  String Data (Length octets)  |
         // +-------------------------------+
-        // TODO: Force H = 1 till we support sensitivity detector
+        // String values are always Huffman-encoded (H = 1). RFC 9204 treats the
+        // H bit as a pure size/CPU choice; whether intermediaries may index the
+        // field is controlled separately by the N bit on the literal field line.
         encodeLengthPrefixedHuffmanEncodedLiteral(out, (byte) 0b1000_0000, 7, value);
     }
 
@@ -515,6 +643,28 @@ final class QpackEncoder {
 
     private boolean mayNotBlockStream() {
         return blockedStreams >= maxBlockedStreams - 1;
+    }
+
+    /**
+     * Whether the dynamic table must not be used to encode the next header field: either because the encoder stream
+     * is not available (the dynamic table was disabled for this connection, or the encoder stream was not opened yet,
+     * for example when buffered writes are drained because the stream was closed), or because we are already tracking
+     * {@link #MAX_OUTSTANDING_SECTIONS} field sections that are awaiting a Section Acknowledgment or Stream
+     * Cancellation instruction from the peer.
+     *
+     * @param qpackAttributes  the attributes used.
+     * @return {@code true} if the dynamic table can't be used, {@code false} otherwise.
+     */
+    private boolean isDynamicTableUnavailable(QpackAttributes qpackAttributes) {
+        // The dynamic table can only be used once the encoder stream is available. Headers may be encoded before that
+        // (for example when buffered writes are drained because the stream was closed), in which case we need to
+        // fall back to the static table and literals.
+        return !qpackAttributes.encoderStreamAvailable() || outstandingSections >= MAX_OUTSTANDING_SECTIONS;
+    }
+
+    // Visible for tests
+    int outstandingSectionCount() {
+        return outstandingSections;
     }
 
     private static final class Indices {

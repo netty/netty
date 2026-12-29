@@ -5,6 +5,10 @@ services:
     build:
       context: ../
       dockerfile: docker/Dockerfile.al2023
+      cache_from:
+        - type=registry,ref=ghcr.io/netty/netty-build-cache:al2023
+      cache_to:
+        - type=registry,ref=ghcr.io/netty/netty-build-cache:al2023,mode=max,ignore-error=true
 
   common: &common
     image: netty-al2023:x86_64
@@ -30,21 +34,33 @@ services:
   install-tcnative:
     <<: *common-tcnative
     command: '/bin/bash -cl "
-      ./mvnw -am -pl openssl-dynamic clean install &&
-      env -u LDFLAGS -u CFLAGS -u CXXFLAGS -u LD_LIBRARY_PATH ./mvnw -am -pl boringssl-static clean install
+      ./mvnw -B -q -am -pl openssl-dynamic clean install &&
+      env -u LDFLAGS -u CFLAGS -u CXXFLAGS -u LD_LIBRARY_PATH ./mvnw -B -q -am -pl boringssl-static clean install
     "'
     working_dir: /netty-tcnative
 
   update-tcnative-version:
     <<: *common
     command: '/bin/bash -cl "
-      ./mvnw versions:update-property -Dproperty=tcnative.version -DnewVersion=$(cd /netty-tcnative && ./mvnw help:evaluate -Dexpression=project.version -q -DforceStdout) -DallowSnapshots=true -DprocessParent=true -DgenerateBackupPoms=false
+      ./mvnw -B -q versions:update-property -Dproperty=tcnative.version -DnewVersion=$(cd /netty-tcnative && ./mvnw help:evaluate -Dexpression=project.version -q -DforceStdout) -DallowSnapshots=true -DprocessParent=true -DgenerateBackupPoms=false
     "'
 
   build:
     <<: *common
     command: '/bin/bash -cl "
       ./mvnw -B -ntp clean install -Dio.netty.testsuite.badHost=netty.io -Dtcnative.classifier=linux-x86_64-fedora -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true
+    "'
+
+  # Same as "build" but only builds and tests the modules affected by a change, as given by the
+  # NETTY_AFFECTED_MODULES environment variable (see .github/scripts/mvn_affected.sh). Behaves like "build"
+  # when it is not set to a list of modules.
+  build-affected-only:
+    <<: *common
+    environment:
+      LD_LIBRARY_PATH: /opt/aws-lc/lib64
+      NETTY_AFFECTED_MODULES:
+    command: '/bin/bash -cl "
+      ./.github/scripts/mvn_affected.sh -B -ntp clean install -Dio.netty.testsuite.badHost=netty.io -Dtcnative.classifier=linux-x86_64-fedora -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true
     "'
 
   build-leak:

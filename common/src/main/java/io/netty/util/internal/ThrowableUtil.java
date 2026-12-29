@@ -80,4 +80,20 @@ public final class ThrowableUtil {
     public static Throwable[] getSuppressed(Throwable source) {
         return source.getSuppressed();
     }
+
+    /**
+     * Capture the stack trace of the given thread, interrupt it, and attach the stack trace as a suppressed exception
+     * to the given cause.
+     * @param thread The thread to interrupt.
+     * @param cause The cause to attach a stack trace to.
+     */
+    public static void interruptAndAttachAsyncStackTrace(Thread thread, Throwable cause) {
+        Thread.State state = thread.getState();
+        StackTraceElement[] stackTrace = thread.getStackTrace();
+        InterruptedException asyncIE = new InterruptedException(
+                "Asynchronous interruption: " + thread + " (" + state + ')');
+        thread.interrupt();
+        asyncIE.setStackTrace(stackTrace);
+        addSuppressed(cause, asyncIE);
+    }
 }

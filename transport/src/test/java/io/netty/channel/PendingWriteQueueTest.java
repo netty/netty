@@ -28,13 +28,15 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class PendingWriteQueueTest {
 
@@ -46,12 +48,7 @@ public class PendingWriteQueueTest {
                 assertFalse(ctx.channel().isWritable(), "Should not be writable anymore");
 
                 ChannelFuture future = queue.removeAndWrite();
-                future.addListener(new ChannelFutureListener() {
-                    @Override
-                    public void operationComplete(ChannelFuture future) {
-                        assertQueueEmpty(queue);
-                    }
-                });
+                future.addListener(f -> assertQueueEmpty(queue));
                 super.flush(ctx);
             }
         }, 1);
@@ -65,12 +62,7 @@ public class PendingWriteQueueTest {
                 assertFalse(ctx.channel().isWritable(), "Should not be writable anymore");
 
                 ChannelFuture future = queue.removeAndWriteAll();
-                future.addListener(new ChannelFutureListener() {
-                    @Override
-                    public void operationComplete(ChannelFuture future) {
-                        assertQueueEmpty(queue);
-                    }
-                });
+                future.addListener(f -> assertQueueEmpty(queue));
                 super.flush(ctx);
             }
         }, 3);
@@ -191,12 +183,8 @@ public class PendingWriteQueueTest {
         for (int i = 0; i < buffers.length; i++) {
             buffers[i] = buffer.retainedDuplicate();
         }
-        try {
-            assertFalse(channel.writeOutbound(buffers));
-            fail();
-        } catch (Exception e) {
-            assertTrue(e instanceof TestException);
-        }
+        Exception e = assertThrows(Exception.class, () -> assertFalse(channel.writeOutbound(buffers)));
+        assertInstanceOf(TestException.class, e);
         assertFalse(channel.finish());
         channel.closeFuture().syncUninterruptibly();
 
@@ -215,12 +203,7 @@ public class PendingWriteQueueTest {
         final PendingWriteQueue queue = new PendingWriteQueue(channel.pipeline().firstContext());
 
         ChannelPromise promise = channel.newPromise();
-        promise.addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) {
-                queue.removeAndFailAll(new IllegalStateException());
-            }
-        });
+        promise.addListener(future -> queue.removeAndFailAll(new IllegalStateException()));
         queue.add(1L, promise);
 
         ChannelPromise promise2 = channel.newPromise();
@@ -230,6 +213,43 @@ public class PendingWriteQueueTest {
         assertFalse(promise.isSuccess());
         assertTrue(promise2.isDone());
         assertFalse(promise2.isSuccess());
+        assertFalse(channel.finish());
+    }
+
+    @Test
+    public void testRemoveAndFailReentrantRemoveAndFail() {
+        EmbeddedChannel channel = newChannel();
+        final PendingWriteQueue queue = new PendingWriteQueue(channel.pipeline().firstContext());
+        ByteBuf buf1 = Unpooled.buffer().writeZero(8);
+        ByteBuf buf2 = Unpooled.buffer().writeZero(8);
+        ByteBuf buf3 = Unpooled.buffer().writeZero(8);
+
+        ChannelPromise promise1 = channel.newPromise();
+        promise1.addListener(future -> queue.removeAndFail(new IllegalStateException()));
+        ChannelPromise promise2 = channel.newPromise();
+        ChannelPromise promise3 = channel.newPromise();
+        queue.add(buf1, promise1);
+        queue.add(buf2, promise2);
+        queue.add(buf3, promise3);
+        long bytesPerWrite = queue.bytes() / 3;
+
+        queue.removeAndFail(new Exception());
+
+        // The listener of promise1 removed and failed the second write.
+        assertThat(promise1.isDone()).isTrue();
+        assertThat(promise2.isDone()).isTrue();
+        assertThat(promise2.isSuccess()).isFalse();
+        assertThat(buf1.refCnt()).isZero();
+        assertThat(buf2.refCnt()).isZero();
+        assertThat(promise3.isDone()).isFalse();
+        assertThat(buf3.refCnt()).isOne();
+        assertThat(queue.size()).isOne();
+        assertThat(queue.bytes()).isEqualTo(bytesPerWrite);
+
+        queue.removeAndFailAll(new Exception());
+        assertThat(promise3.isDone()).isTrue();
+        assertThat(buf3.refCnt()).isZero();
+        assertThat(channel.unsafe().outboundBuffer().totalPendingWriteBytes()).isZero();
         assertFalse(channel.finish());
     }
 
@@ -247,12 +267,7 @@ public class PendingWriteQueueTest {
 
         ChannelPromise promise = channel.newPromise();
         final ChannelPromise promise3 = channel.newPromise();
-        promise.addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) {
-                queue.add(3L, promise3);
-            }
-        });
+        promise.addListener(future -> queue.add(3L, promise3));
         queue.add(1L, promise);
         ChannelPromise promise2 = channel.newPromise();
         queue.add(2L, promise2);
@@ -302,28 +317,15 @@ public class PendingWriteQueueTest {
 
         ChannelPromise promise = channel.newPromise();
         final ChannelPromise promise3 = channel.newPromise();
-        promise3.addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) {
-                failOrder.add(3);
-            }
-        });
-        promise.addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) {
-                failOrder.add(1);
-                queue.add(3L, promise3);
-            }
+        promise3.addListener(future -> failOrder.add(3));
+        promise.addListener(future -> {
+            failOrder.add(1);
+            queue.add(3L, promise3);
         });
         queue.add(1L, promise);
 
         ChannelPromise promise2 = channel.newPromise();
-        promise2.addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) {
-                failOrder.add(2);
-            }
-        });
+        promise2.addListener(future -> failOrder.add(2));
         queue.add(2L, promise2);
         queue.removeAndFailAll(new Exception());
         assertTrue(promise.isDone());
@@ -344,12 +346,7 @@ public class PendingWriteQueueTest {
         final PendingWriteQueue queue = new PendingWriteQueue(channel.pipeline().firstContext());
 
         ChannelPromise promise = channel.newPromise();
-        promise.addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) {
-                queue.removeAndWriteAll();
-            }
-        });
+        promise.addListener(future -> queue.removeAndWriteAll());
         queue.add(1L, promise);
 
         ChannelPromise promise2 = channel.newPromise();

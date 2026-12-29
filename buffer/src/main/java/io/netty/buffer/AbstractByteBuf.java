@@ -515,6 +515,7 @@ public abstract class AbstractByteBuf extends ByteBuf {
 
     @Override
     public CharSequence readCharSequence(int length, Charset charset) {
+        checkReadableBytes(length);
         CharSequence sequence = getCharSequence(readerIndex, length, charset);
         readerIndex += length;
         return sequence;
@@ -522,6 +523,7 @@ public abstract class AbstractByteBuf extends ByteBuf {
 
     @Override
     public String readString(int length, Charset charset) {
+        checkReadableBytes(length);
         String string = toString(readerIndex, length, charset);
         readerIndex += length;
         return string;
@@ -703,7 +705,9 @@ public abstract class AbstractByteBuf extends ByteBuf {
     }
 
     private int setCharSequence0(int index, CharSequence sequence, Charset charset, boolean expand) {
-        if (charset.equals(CharsetUtil.UTF_8)) {
+        // utf8MaxBytes(...) overflows for very long sequences, so these use the slow path below which checks the
+        // bounds of the encoded bytes.
+        if (charset.equals(CharsetUtil.UTF_8) && ByteBufUtil.isUtf8MaxBytesInRange(sequence)) {
             int length = ByteBufUtil.utf8MaxBytes(sequence);
             if (expand) {
                 ensureWritable0(length);
@@ -1250,6 +1254,7 @@ public abstract class AbstractByteBuf extends ByteBuf {
 
     @Override
     public String toString(int index, int length, Charset charset) {
+        checkIndex(index, length);
         return ByteBufUtil.decodeString(this, index, length, charset);
     }
 
@@ -1495,5 +1500,13 @@ public abstract class AbstractByteBuf extends ByteBuf {
      */
     long _memoryAddress() {
         return isAccessible() && hasMemoryAddress() ? memoryAddress() : 0L;
+    }
+
+    boolean _isDirect() {
+        return isDirect();
+    }
+
+    ByteBuffer _internalNioBuffer() {
+        return internalNioBuffer(0, capacity());
     }
 }

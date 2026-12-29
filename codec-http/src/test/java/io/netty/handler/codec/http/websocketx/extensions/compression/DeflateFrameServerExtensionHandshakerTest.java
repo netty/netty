@@ -17,10 +17,12 @@ package io.netty.handler.codec.http.websocketx.extensions.compression;
 
 import static io.netty.handler.codec.http.websocketx.extensions.compression.
         DeflateFrameServerExtensionHandshaker.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.netty.handler.codec.http.websocketx.extensions.WebSocketServerExtension;
 import io.netty.handler.codec.http.websocketx.extensions.WebSocketExtensionData;
@@ -30,6 +32,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 public class DeflateFrameServerExtensionHandshakerTest {
 
@@ -47,8 +52,8 @@ public class DeflateFrameServerExtensionHandshakerTest {
         // test
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionDecoder() instanceof PerFrameDeflateDecoder);
-        assertTrue(extension.newExtensionEncoder() instanceof PerFrameDeflateEncoder);
+        assertInstanceOf(PerFrameDeflateDecoder.class, extension.newExtensionDecoder());
+        assertInstanceOf(PerFrameDeflateEncoder.class, extension.newExtensionEncoder());
     }
 
     @Test
@@ -65,8 +70,8 @@ public class DeflateFrameServerExtensionHandshakerTest {
         // test
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionDecoder() instanceof PerFrameDeflateDecoder);
-        assertTrue(extension.newExtensionEncoder() instanceof PerFrameDeflateEncoder);
+        assertInstanceOf(PerFrameDeflateDecoder.class, extension.newExtensionDecoder());
+        assertInstanceOf(PerFrameDeflateEncoder.class, extension.newExtensionEncoder());
     }
 
     @Test
@@ -88,4 +93,65 @@ public class DeflateFrameServerExtensionHandshakerTest {
         assertNull(extension);
     }
 
+    @Test
+    public void testCustomWindowAndMemLevel() {
+        DeflateFrameServerExtensionHandshaker handshaker =
+                new DeflateFrameServerExtensionHandshaker(
+                        DeflateFrameServerExtensionHandshaker.DEFAULT_COMPRESSION_LEVEL, 10, 4, 0);
+
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(DEFLATE_FRAME_EXTENSION, Collections.<String, String>emptyMap()));
+
+        assertNotNull(extension);
+        assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
+        assertInstanceOf(PerFrameDeflateEncoder.class, extension.newExtensionEncoder());
+    }
+
+    @Test
+    public void testWindowSizeOutOfRangeRejected() {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new DeflateFrameServerExtensionHandshaker(
+                        DeflateFrameServerExtensionHandshaker.DEFAULT_COMPRESSION_LEVEL, 16, 8, 0);
+            }
+        });
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new DeflateFrameServerExtensionHandshaker(
+                        DeflateFrameServerExtensionHandshaker.DEFAULT_COMPRESSION_LEVEL, 7, 8, 0);
+            }
+        });
+    }
+
+    @Test
+    public void testMemLevelOutOfRangeRejected() {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new DeflateFrameServerExtensionHandshaker(
+                        DeflateFrameServerExtensionHandshaker.DEFAULT_COMPRESSION_LEVEL, 15, 10, 0);
+            }
+        });
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new DeflateFrameServerExtensionHandshaker(
+                        DeflateFrameServerExtensionHandshaker.DEFAULT_COMPRESSION_LEVEL, 15, 0, 0);
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "deflate-frame, 8", "deflate-frame, 9", "deflate-frame, 15",
+                 "x-webkit-deflate-frame, 8", "x-webkit-deflate-frame, 9", "x-webkit-deflate-frame, 15" })
+    public void testConfiguredWindowCanCompress(String extensionName, int windowSize) throws Exception {
+        DeflateFrameServerExtensionHandshaker handshaker = new DeflateFrameServerExtensionHandshaker(
+                DEFAULT_COMPRESSION_LEVEL, windowSize, DEFAULT_MEM_LEVEL, 0);
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(extensionName, Collections.<String, String>emptyMap()));
+        assertThat(extension).isNotNull();
+        DeflateWindowTestUtil.assertCanCompress(extension, windowSize);
+    }
 }

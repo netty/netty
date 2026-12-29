@@ -18,7 +18,6 @@ package io.netty.handler.codec.http;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
@@ -91,16 +90,21 @@ public class HttpObjectAggregator
             new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.CONTINUE, Unpooled.EMPTY_BUFFER);
     private static final FullHttpResponse EXPECTATION_FAILED = new DefaultFullHttpResponse(
             HttpVersion.HTTP_1_1, HttpResponseStatus.EXPECTATION_FAILED, Unpooled.EMPTY_BUFFER);
+    private static final FullHttpResponse EXPECTATION_FAILED_CLOSE = new DefaultFullHttpResponse(
+            HttpVersion.HTTP_1_1, HttpResponseStatus.EXPECTATION_FAILED, Unpooled.EMPTY_BUFFER);
     private static final FullHttpResponse TOO_LARGE_CLOSE = new DefaultFullHttpResponse(
             HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE, Unpooled.EMPTY_BUFFER);
     private static final FullHttpResponse TOO_LARGE = new DefaultFullHttpResponse(
         HttpVersion.HTTP_1_1, HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE, Unpooled.EMPTY_BUFFER);
 
     static {
-        EXPECTATION_FAILED.headers().set(CONTENT_LENGTH, 0);
-        TOO_LARGE.headers().set(CONTENT_LENGTH, 0);
+        EXPECTATION_FAILED.headers().setInt(CONTENT_LENGTH, 0);
+        TOO_LARGE.headers().setInt(CONTENT_LENGTH, 0);
 
-        TOO_LARGE_CLOSE.headers().set(CONTENT_LENGTH, 0);
+        EXPECTATION_FAILED_CLOSE.headers().setInt(CONTENT_LENGTH, 0);
+        EXPECTATION_FAILED_CLOSE.headers().set(CONNECTION, HttpHeaderValues.CLOSE);
+
+        TOO_LARGE_CLOSE.headers().setInt(CONTENT_LENGTH, 0);
         TOO_LARGE_CLOSE.headers().set(CONNECTION, HttpHeaderValues.CLOSE);
     }
 
@@ -111,9 +115,11 @@ public class HttpObjectAggregator
      * @param maxContentLength the maximum length of the aggregated content in bytes.
      * If the length of the aggregated content exceeds this value,
      * {@link #handleOversizedMessage(ChannelHandlerContext, HttpMessage)} will be called.
+     * The connection is closed after a request with an {@code Expect} header is rejected, see
+     * {@link #HttpObjectAggregator(int, boolean)}.
      */
     public HttpObjectAggregator(int maxContentLength) {
-        this(maxContentLength, false);
+        this(maxContentLength, true);
     }
 
     /**
@@ -121,9 +127,11 @@ public class HttpObjectAggregator
      * @param maxContentLength the maximum length of the aggregated content in bytes.
      * If the length of the aggregated content exceeds this value,
      * {@link #handleOversizedMessage(ChannelHandlerContext, HttpMessage)} will be called.
-     * @param closeOnExpectationFailed If a 100-continue response is detected but the content length is too large
-     * then {@code true} means close the connection. otherwise the connection will remain open and data will be
-     * consumed and discarded until the next request is received.
+     * @param closeOnExpectationFailed If a request with an {@code Expect} header is rejected (417, or 413 for
+     * 100-continue with a too large content length) then {@code true} means close the connection. {@code false}
+     * keeps the connection open, which is unsafe: if no content of the rejected request has been received yet,
+     * content that arrives later is parsed as a new request. Only use {@code false} if every client on the
+     * connection is trusted and never sends the content after the rejection.
      */
     public HttpObjectAggregator(int maxContentLength, boolean closeOnExpectationFailed) {
         super(maxContentLength, HttpObject.class);
@@ -162,18 +170,27 @@ public class HttpObjectAggregator
     private Object continueResponse(HttpMessage start, int maxContentLength, ChannelPipeline pipeline) {
         if (HttpUtil.isUnsupportedExpectation(start)) {
             // if the request contains an unsupported expectation, we return 417
-            pipeline.fireUserEventTriggered(HttpExpectationFailedEvent.INSTANCE);
-            return EXPECTATION_FAILED.retainedDuplicate();
+            fireExpectationFailed(pipeline);
+            // Announce the close, so the client does not re-use the connection.
+            return (closeOnExpectationFailed ? EXPECTATION_FAILED_CLOSE : EXPECTATION_FAILED).retainedDuplicate();
         } else if (HttpUtil.is100ContinueExpected(start)) {
             // if the request contains 100-continue but the content-length is too large, we return 413
             if (!isContentLengthInvalid(start, maxContentLength)) {
                 return CONTINUE.retainedDuplicate();
             }
-            pipeline.fireUserEventTriggered(HttpExpectationFailedEvent.INSTANCE);
-            return TOO_LARGE.retainedDuplicate();
+            fireExpectationFailed(pipeline);
+            return (closeOnExpectationFailed ? TOO_LARGE_CLOSE : TOO_LARGE).retainedDuplicate();
         }
 
         return null;
+    }
+
+    private void fireExpectationFailed(ChannelPipeline pipeline) {
+        // The event resets the decoder so the connection can be re-used. When the connection is closed anyway, keep
+        // the framing so the body is never parsed as a new request, no matter when it arrives.
+        if (!closeOnExpectationFailed) {
+            pipeline.fireUserEventTriggered(HttpExpectationFailedEvent.INSTANCE);
+        }
     }
 
     @Override
@@ -233,9 +250,9 @@ public class HttpObjectAggregator
         //
         // See rfc2616 14.13 Content-Length
         if (!HttpUtil.isContentLengthSet(aggregated)) {
-            aggregated.headers().set(
+            aggregated.headers().setInt(
                     CONTENT_LENGTH,
-                    String.valueOf(aggregated.content().readableBytes()));
+                    aggregated.content().readableBytes());
         }
     }
 
@@ -246,26 +263,21 @@ public class HttpObjectAggregator
 
             // If the client started to send data already, close because it's impossible to recover.
             // If keep-alive is off and 'Expect: 100-continue' is missing, no need to leave the connection open.
-            if (oversized instanceof FullHttpMessage ||
+            // If auto read is false the channel must be closed or it will be stuck without a call to read()
+            if (oversized instanceof FullHttpMessage || !ctx.channel().config().isAutoRead() ||
                 !HttpUtil.is100ContinueExpected(oversized) && !HttpUtil.isKeepAlive(oversized)) {
                 ChannelFuture future = ctx.writeAndFlush(TOO_LARGE_CLOSE.retainedDuplicate());
-                future.addListener(new ChannelFutureListener() {
-                    @Override
-                    public void operationComplete(ChannelFuture future) throws Exception {
-                        if (!future.isSuccess()) {
-                            logger.debug("Failed to send a 413 Request Entity Too Large.", future.cause());
-                        }
-                        ctx.close();
+                future.addListener(f -> {
+                    if (!f.isSuccess()) {
+                        logger.debug("Failed to send a 413 Request Entity Too Large.", f.cause());
                     }
+                    ctx.close();
                 });
             } else {
-                ctx.writeAndFlush(TOO_LARGE.retainedDuplicate()).addListener(new ChannelFutureListener() {
-                    @Override
-                    public void operationComplete(ChannelFuture future) throws Exception {
-                        if (!future.isSuccess()) {
-                            logger.debug("Failed to send a 413 Request Entity Too Large.", future.cause());
-                            ctx.close();
-                        }
+                ctx.writeAndFlush(TOO_LARGE.retainedDuplicate()).addListener(future -> {
+                    if (!future.isSuccess()) {
+                        logger.debug("Failed to send a 413 Request Entity Too Large.", future.cause());
+                        ctx.close();
                     }
                 });
             }
@@ -400,7 +412,7 @@ public class HttpObjectAggregator
 
         @Override
         public FullHttpRequest copy() {
-            return replace(content().copy());
+            return replaceAndReleaseOnFailure(content().copy());
         }
 
         @Override
@@ -410,7 +422,7 @@ public class HttpObjectAggregator
 
         @Override
         public FullHttpRequest retainedDuplicate() {
-            return replace(content().retainedDuplicate());
+            return replaceAndReleaseOnFailure(content().retainedDuplicate());
         }
 
         @Override
@@ -419,6 +431,15 @@ public class HttpObjectAggregator
                     headers().copy(), trailingHeaders().copy());
             dup.setDecoderResult(decoderResult());
             return dup;
+        }
+
+        private FullHttpRequest replaceAndReleaseOnFailure(ByteBuf content) {
+            try {
+                return replace(content);
+            } catch (Throwable cause) {
+                content.release();
+                throw cause;
+            }
         }
 
         @Override

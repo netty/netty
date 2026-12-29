@@ -20,6 +20,7 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.AbstractChannel;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -33,6 +34,7 @@ import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.MultithreadEventLoopGroup;
+import io.netty.channel.RecvByteBufAllocator;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.SingleThreadEventLoop;
 import io.netty.util.ReferenceCountUtil;
@@ -49,8 +51,12 @@ import org.junit.jupiter.api.function.Executable;
 import java.net.ConnectException;
 import java.nio.channels.AlreadyConnectedException;
 import java.nio.channels.ClosedChannelException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -59,16 +65,16 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class LocalChannelTest {
 
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(LocalChannelTest.class);
 
-    private static final LocalAddress TEST_ADDRESS = new LocalAddress("test.id");
+    private static final LocalAddress TEST_ADDRESS = new LocalAddress(LocalChannelTest.class);
 
     private static EventLoopGroup group1;
     private static EventLoopGroup group2;
@@ -174,17 +180,14 @@ public class LocalChannelTest {
 
             // Close the channel and write something.
             cc.close().sync();
-            try {
-                cc.writeAndFlush(new Object()).sync();
-                fail("must raise a ClosedChannelException");
-            } catch (Exception e) {
-                assertInstanceOf(ClosedChannelException.class, e);
-                // Ensure that the actual write attempt on a closed channel was never made by asserting that
-                // the ClosedChannelException has been created by AbstractUnsafe rather than transport implementations.
-                if (e.getStackTrace().length > 0) {
-                   assertEquals(AbstractChannel.class.getName() +
-                           "$AbstractUnsafe", e.getStackTrace()[0].getClassName());
-                }
+            Channel finalCc = cc;
+            Exception e = assertThrows(Exception.class, () -> finalCc.writeAndFlush(new Object()).sync());
+            assertInstanceOf(ClosedChannelException.class, e);
+            // Ensure that the actual write attempt on a closed channel was never made by asserting that
+            // the ClosedChannelException has been created by AbstractUnsafe rather than transport implementations.
+            if (e.getStackTrace().length > 0) {
+               assertEquals(AbstractChannel.class.getName() +
+                       "$AbstractUnsafe", e.getStackTrace()[0].getClassName());
             }
         } finally {
             closeChannel(cc);
@@ -375,12 +378,7 @@ public class LocalChannelTest {
                     @Override
                     public void run() {
                         ChannelPromise promise = ccCpy.newPromise();
-                        promise.addListener(new ChannelFutureListener() {
-                            @Override
-                            public void operationComplete(ChannelFuture future) throws Exception {
-                                ccCpy.pipeline().lastContext().close();
-                            }
-                        });
+                        promise.addListener(future -> ccCpy.pipeline().lastContext().close());
                         ccCpy.writeAndFlush(data.retainedDuplicate(), promise);
                     }
                 });
@@ -518,12 +516,8 @@ public class LocalChannelTest {
                     @Override
                     public void run() {
                         ChannelPromise promise = ccCpy.newPromise();
-                        promise.addListener(new ChannelFutureListener() {
-                            @Override
-                            public void operationComplete(ChannelFuture future) throws Exception {
-                                ccCpy.writeAndFlush(data2.retainedDuplicate(), ccCpy.newPromise());
-                            }
-                        });
+                        promise.addListener(future ->
+                                ccCpy.writeAndFlush(data2.retainedDuplicate(), ccCpy.newPromise()));
                         ccCpy.writeAndFlush(data.retainedDuplicate(), promise);
                     }
                 });
@@ -600,12 +594,9 @@ public class LocalChannelTest {
                 @Override
                 public void run() {
                     ChannelPromise promise = ccCpy.newPromise();
-                    promise.addListener(new ChannelFutureListener() {
-                        @Override
-                        public void operationComplete(ChannelFuture future) throws Exception {
-                            Channel serverChannelCpy = serverChannelRef.get();
-                            serverChannelCpy.writeAndFlush(data2.retainedDuplicate(), serverChannelCpy.newPromise());
-                        }
+                    promise.addListener(future -> {
+                        Channel serverChannelCpy = serverChannelRef.get();
+                        serverChannelCpy.writeAndFlush(data2.retainedDuplicate(), serverChannelCpy.newPromise());
                     });
                     ccCpy.writeAndFlush(data.retainedDuplicate(), promise);
                 }
@@ -682,13 +673,10 @@ public class LocalChannelTest {
                     @Override
                     public void run() {
                         ChannelPromise promise = ccCpy.newPromise();
-                        promise.addListener(new ChannelFutureListener() {
-                            @Override
-                            public void operationComplete(ChannelFuture future) throws Exception {
-                                Channel serverChannelCpy = serverChannelRef.get();
-                                serverChannelCpy.writeAndFlush(
-                                        data2.retainedDuplicate(), serverChannelCpy.newPromise());
-                            }
+                        promise.addListener(future -> {
+                            Channel serverChannelCpy = serverChannelRef.get();
+                            serverChannelCpy.writeAndFlush(
+                                    data2.retainedDuplicate(), serverChannelCpy.newPromise());
                         });
                         ccCpy.writeAndFlush(data.retainedDuplicate(), promise);
                     }
@@ -764,40 +752,29 @@ public class LocalChannelTest {
                     @Override
                     public void run() {
                         ccCpy.writeAndFlush(data.retainedDuplicate(), ccCpy.newPromise())
-                        .addListener(new ChannelFutureListener() {
-                            @Override
-                            public void operationComplete(ChannelFuture future) throws Exception {
-                                serverChannelCpy.eventLoop().execute(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        // The point of this test is to write while the peer is closed, so we should
-                                        // ensure the peer is actually closed before we write.
-                                        int waitCount = 0;
-                                        while (ccCpy.isOpen()) {
-                                            try {
-                                                Thread.sleep(50);
-                                            } catch (InterruptedException ignored) {
-                                                // ignored
-                                            }
-                                            if (++waitCount > 5) {
-                                                fail();
-                                            }
-                                        }
-                                        serverChannelCpy.writeAndFlush(data2.retainedDuplicate(),
-                                                                       serverChannelCpy.newPromise())
-                                            .addListener(new ChannelFutureListener() {
-                                            @Override
-                                            public void operationComplete(ChannelFuture future) throws Exception {
-                                                if (!future.isSuccess() &&
-                                                    future.cause() instanceof ClosedChannelException) {
-                                                    writeFailLatch.countDown();
-                                                }
+                        .addListener(future -> {
+                            serverChannelCpy.eventLoop().execute(new Runnable() {
+                                @Override
+                                public void run() {
+                                    // The point of this test is to write while the peer is closed, so we should
+                                    // ensure the peer is actually closed before we write.
+                                    // closeFuture is completed by the event loop of ccCpy (group1), which is
+                                    // not this one, so blocking here can not dead-lock. If the wait times out
+                                    // we skip the write and writeFailLatch reports the failure.
+                                    if (!ccCpy.closeFuture().awaitUninterruptibly(5, SECONDS)) {
+                                        return;
+                                    }
+                                    serverChannelCpy.writeAndFlush(data2.retainedDuplicate(),
+                                                                   serverChannelCpy.newPromise())
+                                        .addListener(f -> {
+                                            if (!f.isSuccess() &&
+                                                f.cause() instanceof ClosedChannelException) {
+                                                writeFailLatch.countDown();
                                             }
                                         });
-                                    }
-                                });
-                                ccCpy.close();
-                            }
+                                }
+                            });
+                            ccCpy.close();
                         });
                     }
                 });
@@ -1013,12 +990,9 @@ public class LocalChannelTest {
     }
 
     private static void writeAndFlushReadOnSuccess(final ChannelHandlerContext ctx, Object msg) {
-        ctx.writeAndFlush(msg).addListener(new ChannelFutureListener() {
-            @Override
-            public void operationComplete(ChannelFuture future) {
-                if (future.isSuccess()) {
-                    ctx.read();
-                }
+        ctx.writeAndFlush(msg).addListener(future -> {
+            if (future.isSuccess()) {
+                ctx.read();
             }
         });
     }
@@ -1216,6 +1190,504 @@ public class LocalChannelTest {
             countDownLatch.await();
         } finally {
             closeChannel(sc);
+        }
+    }
+
+    @Test
+    @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
+    public void testServerMaxMessagesPerReadRespectedWithQueuedConnections() throws Exception {
+        testServerMaxMessagesPerRead(null);
+    }
+
+    @Test
+    @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
+    public void testServerMaxMessagesPerReadRespectedWithUserRecvByteBufAllocator() throws Exception {
+        testServerMaxMessagesPerRead(new AdaptiveRecvByteBufAllocator());
+    }
+
+    private void testServerMaxMessagesPerRead(RecvByteBufAllocator allocator) throws Exception {
+        final int maxMessagesPerRead = 2;
+        final int connections = 5;
+        final CountDownLatch queuedConnections = new CountDownLatch(connections);
+        final BlockingQueue<Integer> messagesPerReadComplete = new LinkedBlockingQueue<Integer>();
+        final List<ChannelFuture> connectFutures = new ArrayList<ChannelFuture>();
+
+        Bootstrap cb = new Bootstrap();
+        ServerBootstrap sb = new ServerBootstrap();
+
+        cb.group(sharedGroup)
+                .channel(LocalChannel.class)
+                .handler(new ChannelInitializer<Channel>() {
+                    @Override
+                    protected void initChannel(Channel ch) {
+                        // NOOP
+                    }
+                });
+
+        if (allocator != null) {
+            // Set before MAX_MESSAGES_PER_READ, which is applied to the allocator.
+            sb.option(ChannelOption.RCVBUF_ALLOCATOR, allocator);
+        }
+        sb.group(sharedGroup)
+                .channelFactory(() -> new LocalServerChannel() {
+                    @Override
+                    protected LocalChannel newLocalChannel(LocalChannel peer) {
+                        LocalChannel child = super.newLocalChannel(peer);
+                        queuedConnections.countDown();
+                        return child;
+                    }
+                })
+                .option(ChannelOption.AUTO_READ, false)
+                .option(ChannelOption.MAX_MESSAGES_PER_READ, maxMessagesPerRead)
+                .handler(new ChannelInboundHandlerAdapter() {
+                    private int messagesRead;
+
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        messagesRead++;
+                        ctx.fireChannelRead(msg);
+                    }
+
+                    @Override
+                    public void channelReadComplete(ChannelHandlerContext ctx) {
+                        messagesPerReadComplete.add(messagesRead);
+                        messagesRead = 0;
+                        ctx.fireChannelReadComplete();
+                    }
+                })
+                .childHandler(new ChannelInitializer<Channel>() {
+                    @Override
+                    protected void initChannel(Channel ch) {
+                        // NOOP
+                    }
+                });
+
+        Channel sc = null;
+        try {
+            sc = sb.bind(TEST_ADDRESS).sync().channel();
+            for (int i = 0; i < connections; i++) {
+                connectFutures.add(cb.connect(TEST_ADDRESS));
+            }
+
+            assertTrue(queuedConnections.await(5, SECONDS));
+
+            sc.config().setAutoRead(true);
+            assertEquals(maxMessagesPerRead, messagesPerReadComplete.take());
+            assertEquals(maxMessagesPerRead, messagesPerReadComplete.take());
+            assertEquals(connections - 2 * maxMessagesPerRead, messagesPerReadComplete.take());
+            for (ChannelFuture connectFuture : connectFutures) {
+                connectFuture.sync();
+            }
+        } finally {
+            for (ChannelFuture connectFuture : connectFutures) {
+                closeChannel(connectFuture.channel());
+            }
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    public void testConnectFailsWhenServerClosedWithQueuedConnection() throws Exception {
+        BlockingQueue<LocalChannel> accepted = new LinkedBlockingQueue<>();
+        Channel sc = bindServerWithAutoReadDisabled(accepted);
+        ChannelFuture cf = null;
+        try {
+            cf = connectClient();
+            assertNotNull(accepted.poll(5, SECONDS));
+
+            // The connection is queued but was not accepted yet.
+            sc.close().sync();
+
+            assertTrue(cf.await(5, SECONDS));
+            assertInstanceOf(ConnectException.class, cf.cause());
+            // The connect promise is failed before the channel is closed (as for any refused connection), and
+            // await() may return before the close, so wait for it.
+            assertTrue(cf.channel().closeFuture().await(5, SECONDS));
+            assertFalse(cf.channel().isOpen());
+            assertTrue(cf.channel().close().await().isSuccess());
+        } finally {
+            closeQuietly(cf);
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    public void testClientCloseAfterServerClosedWithQueuedConnection() throws Exception {
+        BlockingQueue<LocalChannel> accepted = new LinkedBlockingQueue<>();
+        Channel sc = bindServerWithAutoReadDisabled(accepted);
+        ChannelFuture cf = null;
+        try {
+            cf = connectClient();
+            assertNotNull(accepted.poll(5, SECONDS));
+
+            // Close the server and then the client in one event loop task, so the client is closed before it
+            // learns that the queued connection was closed: closing the server only schedules that notification on
+            // the client's event loop. Calling both from this thread would let the event loop run the server's
+            // close, and so the notification, before the client's close is submitted.
+            Channel client = cf.channel();
+            ChannelFuture closeFuture = sc.eventLoop().submit(() -> {
+                sc.close();
+                return client.close();
+            }).get(5, SECONDS);
+
+            assertTrue(closeFuture.await(5, SECONDS));
+            assertTrue(closeFuture.isSuccess(), () -> String.valueOf(closeFuture.cause()));
+            assertTrue(cf.isDone());
+            assertInstanceOf(ClosedChannelException.class, cf.cause());
+        } finally {
+            closeQuietly(cf);
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testPeerWriteAndCloseWhileWriteInProgressDeliversData() throws Exception {
+        final CountDownLatch writeListenerEntered = new CountDownLatch(1);
+        final CountDownLatch releaseWriteListener = new CountDownLatch(1);
+        final CountDownLatch dataReceived = new CountDownLatch(1);
+        final CountDownLatch clientInactive = new CountDownLatch(1);
+        final AtomicReference<Boolean> receivedBeforeInactive = new AtomicReference<>();
+        final BlockingQueue<LocalChannel> accepted = new LinkedBlockingQueue<>();
+
+        ServerBootstrap sb = new ServerBootstrap()
+                .group(group1, group2)
+                .channel(LocalServerChannel.class)
+                .childHandler(new ChannelInitializer<LocalChannel>() {
+                    @Override
+                    protected void initChannel(LocalChannel ch) {
+                        accepted.add(ch);
+                    }
+                });
+        Bootstrap cb = new Bootstrap()
+                .group(group1)
+                .channel(LocalChannel.class)
+                .handler(new ChannelInitializer<LocalChannel>() {
+                    @Override
+                    protected void initChannel(LocalChannel ch) {
+                        ch.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                            @Override
+                            public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                                ReferenceCountUtil.release(msg);
+                                dataReceived.countDown();
+                            }
+
+                            @Override
+                            public void channelInactive(ChannelHandlerContext ctx) {
+                                receivedBeforeInactive.set(dataReceived.getCount() == 0);
+                                clientInactive.countDown();
+                            }
+                        });
+                    }
+                });
+
+        Channel sc = null;
+        Channel cc = null;
+        try {
+            sc = sb.bind(TEST_ADDRESS).sync().channel();
+            cc = cb.connect(TEST_ADDRESS).sync().channel();
+            final LocalChannel child = accepted.poll(5, SECONDS);
+            assertNotNull(child);
+            while (!child.isActive()) {
+                Thread.sleep(10);
+            }
+
+            // Block the client inside doWrite(...) (the promise listener is run while writeInProgress is true) so
+            // that the peer sees the client as writing.
+            cc.writeAndFlush(Unpooled.wrappedBuffer(new byte[] { 'X' })).addListener(new ChannelFutureListener() {
+                @Override
+                public void operationComplete(ChannelFuture future) throws Exception {
+                    writeListenerEntered.countDown();
+                    try {
+                        releaseWriteListener.await();
+                    } catch (InterruptedException ignore) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+            assertTrue(writeListenerEntered.await(5, SECONDS));
+
+            // Write and close from the peer while the client is still writing, then unblock the client.
+            child.eventLoop().submit(new Runnable() {
+                @Override
+                public void run() {
+                    child.writeAndFlush(Unpooled.wrappedBuffer(new byte[] { 'P' }));
+                    child.close();
+                }
+            }).sync();
+            releaseWriteListener.countDown();
+
+            assertTrue(clientInactive.await(5, SECONDS));
+            assertEquals(Boolean.TRUE, receivedBeforeInactive.get(),
+                    "Data written by the peer before it closed must not be dropped");
+        } finally {
+            releaseWriteListener.countDown();
+            closeChannel(cc);
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testPeerWritesMoreThanOneReadAndClosesDeliversAllData() throws Exception {
+        testPeerWritesMoreThanOneReadAndClosesDeliversAllData(group1, group2);
+    }
+
+    @Test
+    @Timeout(30)
+    public void testPeerWritesMoreThanOneReadAndClosesDeliversAllDataSameEventLoop() throws Exception {
+        testPeerWritesMoreThanOneReadAndClosesDeliversAllData(group1, group1);
+    }
+
+    private static void testPeerWritesMoreThanOneReadAndClosesDeliversAllData(
+            EventLoopGroup serverGroup, EventLoopGroup clientGroup) throws Exception {
+        final int messages = 100;
+        final BlockingQueue<Integer> receivedBeforeInactive = new LinkedBlockingQueue<>();
+        final List<Object> received = new ArrayList<>();
+
+        ServerBootstrap sb = new ServerBootstrap()
+                .group(serverGroup)
+                .channel(LocalServerChannel.class)
+                .childHandler(new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        received.add(msg);
+                    }
+
+                    @Override
+                    public void channelInactive(ChannelHandlerContext ctx) {
+                        receivedBeforeInactive.add(received.size());
+                    }
+                });
+        Bootstrap cb = new Bootstrap()
+                .group(clientGroup)
+                .channel(LocalChannel.class)
+                .handler(new ChannelInboundHandlerAdapter());
+
+        Channel sc = null;
+        final Channel cc;
+        try {
+            sc = sb.bind(TEST_ADDRESS).sync().channel();
+            cc = cb.connect(TEST_ADDRESS).sync().channel();
+            // Write more messages than the peer reads in one go and close right away.
+            cc.eventLoop().submit(new Runnable() {
+                @Override
+                public void run() {
+                    for (int i = 0; i < messages; i++) {
+                        cc.write(i);
+                    }
+                    cc.flush();
+                    cc.close();
+                }
+            }).sync();
+
+            Integer count = receivedBeforeInactive.poll(10, SECONDS);
+            assertNotNull(count);
+            assertEquals(messages, count.intValue(),
+                    "Data written by the peer before it closed must not be dropped");
+            for (int i = 0; i < messages; i++) {
+                assertEquals(i, received.get(i));
+            }
+        } finally {
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testPeerWritesAndClosesDeliversAllBufferedDataWithAutoReadOff() throws Exception {
+        final int messages = 100;
+        final BlockingQueue<Integer> receivedBeforeInactive = new LinkedBlockingQueue<>();
+        final List<Integer> received = new ArrayList<>();
+
+        // The accepted channel never calls read(). Like the epoll and kqueue transports when they see the peer's
+        // FIN, it gets the data that is still buffered before it becomes inactive.
+        ServerBootstrap sb = new ServerBootstrap()
+                .group(group1, group2)
+                .channel(LocalServerChannel.class)
+                .childOption(ChannelOption.AUTO_READ, false)
+                .childHandler(new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        ByteBuf buf = (ByteBuf) msg;
+                        try {
+                            while (buf.isReadable()) {
+                                received.add((int) buf.readByte());
+                            }
+                        } finally {
+                            buf.release();
+                        }
+                    }
+
+                    @Override
+                    public void channelInactive(ChannelHandlerContext ctx) {
+                        receivedBeforeInactive.add(received.size());
+                    }
+                });
+        Bootstrap cb = new Bootstrap()
+                .group(group1)
+                .channel(LocalChannel.class)
+                .handler(new ChannelInboundHandlerAdapter());
+
+        Channel sc = null;
+        final Channel cc;
+        try {
+            sc = sb.bind(TEST_ADDRESS).sync().channel();
+            cc = cb.connect(TEST_ADDRESS).sync().channel();
+            cc.eventLoop().submit(new Runnable() {
+                @Override
+                public void run() {
+                    for (int i = 0; i < messages; i++) {
+                        cc.write(Unpooled.directBuffer(1).writeByte(i));
+                    }
+                    cc.flush();
+                    cc.close();
+                }
+            }).sync();
+
+            Integer count = receivedBeforeInactive.poll(10, SECONDS);
+            assertNotNull(count);
+            assertEquals(messages, count.intValue(),
+                    "Data written by the peer before it closed must not be dropped");
+            for (int i = 0; i < messages; i++) {
+                assertEquals(i, received.get(i));
+            }
+        } finally {
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    public void testClientCloseWhileConnectionIsQueued() throws Exception {
+        BlockingQueue<LocalChannel> accepted = new LinkedBlockingQueue<>();
+        Channel sc = bindServerWithAutoReadDisabled(accepted);
+        ChannelFuture cf = null;
+        try {
+            cf = connectClient();
+            LocalChannel child = accepted.poll(5, SECONDS);
+            assertNotNull(child);
+
+            assertTrue(cf.channel().close().await().isSuccess());
+            assertInstanceOf(ClosedChannelException.class, cf.cause());
+
+            // Accepting the queued connection now must not reopen or activate the client, and the accepted
+            // channel must be closed.
+            sc.config().setAutoRead(true);
+            assertTrue(child.closeFuture().await(5, SECONDS));
+            assertFalse(child.isActive());
+            assertFalse(cf.channel().isOpen());
+            assertFalse(cf.channel().isActive());
+        } finally {
+            closeQuietly(cf);
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    public void testConnectFailsWhenServerClosesBeforeConnectionArrives() throws Exception {
+        CountDownLatch arrived = new CountDownLatch(1);
+        Channel sc = new ServerBootstrap()
+                .group(group2)
+                .channelFactory(() -> new LocalServerChannel() {
+                    @Override
+                    protected LocalChannel newLocalChannel(LocalChannel peer) {
+                        arrived.countDown();
+                        return super.newLocalChannel(peer);
+                    }
+                })
+                .childHandler(new TestHandler())
+                .bind(TEST_ADDRESS).sync().channel();
+        CountDownLatch release = new CountDownLatch(1);
+        ChannelFuture cf = null;
+        try {
+            // Block the server's event loop, so the close below is queued and the server stays in the registry.
+            sc.eventLoop().execute(() -> {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            ChannelFuture closeFuture = sc.close();
+            cf = new Bootstrap()
+                    .group(group1)
+                    .channel(LocalChannel.class)
+                    .handler(new TestHandler())
+                    .connect(TEST_ADDRESS);
+            // Wait until the client found the server and handed the connection to the server's event loop, behind
+            // the close.
+            assertTrue(arrived.await(5, SECONDS));
+            cf.channel().eventLoop().submit(() -> { }).sync();
+            release.countDown();
+            closeFuture.sync();
+
+            assertTrue(cf.await(5, SECONDS));
+            assertInstanceOf(ConnectException.class, cf.cause());
+            assertTrue(cf.channel().close().await().isSuccess());
+        } finally {
+            release.countDown();
+            closeQuietly(cf);
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    public void testConnectFailsWhenAcceptedChannelCannotBeRegistered() throws Exception {
+        // The child group is terminated, so registering the accepted channel fails. This logs a WARN
+        // ("Force-closing a channel whose registration task was not accepted by an event loop") and an ERROR
+        // (a listener notification that cannot be submitted to the terminated event loop). Both are expected.
+        EventLoopGroup childGroup = new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory());
+        childGroup.shutdownGracefully(0, 0, SECONDS).sync();
+        Channel sc = new ServerBootstrap()
+                .group(sharedGroup, childGroup)
+                .channel(LocalServerChannel.class)
+                .childHandler(new TestHandler())
+                .bind(TEST_ADDRESS).sync().channel();
+        ChannelFuture cf = null;
+        try {
+            cf = connectClient();
+
+            assertTrue(cf.await(5, SECONDS));
+            assertInstanceOf(ConnectException.class, cf.cause());
+            assertTrue(cf.channel().closeFuture().await(5, SECONDS));
+            assertFalse(cf.channel().isOpen());
+            assertTrue(cf.channel().close().await().isSuccess());
+        } finally {
+            closeQuietly(cf);
+            closeChannel(sc);
+        }
+    }
+
+    // Client and server share the single event loop of sharedGroup, so the connection is queued by the time
+    // newLocalChannel(...) returns.
+    private static Channel bindServerWithAutoReadDisabled(BlockingQueue<LocalChannel> accepted)
+            throws InterruptedException {
+        return new ServerBootstrap()
+                .group(sharedGroup)
+                .channelFactory(() -> new LocalServerChannel() {
+                    @Override
+                    protected LocalChannel newLocalChannel(LocalChannel peer) {
+                        LocalChannel child = super.newLocalChannel(peer);
+                        accepted.add(child);
+                        return child;
+                    }
+                })
+                .option(ChannelOption.AUTO_READ, false)
+                .childHandler(new TestHandler())
+                .bind(TEST_ADDRESS).sync().channel();
+    }
+
+    private static ChannelFuture connectClient() {
+        return new Bootstrap()
+                .group(sharedGroup)
+                .channel(LocalChannel.class)
+                .handler(new TestHandler())
+                .connect(TEST_ADDRESS);
+    }
+
+    private static void closeQuietly(ChannelFuture cf) {
+        if (cf != null) {
+            cf.channel().close().awaitUninterruptibly();
         }
     }
 

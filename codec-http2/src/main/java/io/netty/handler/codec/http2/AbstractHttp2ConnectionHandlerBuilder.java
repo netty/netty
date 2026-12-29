@@ -13,7 +13,6 @@
  * License for the specific language governing permissions and limitations
  * under the License.
  */
-
 package io.netty.handler.codec.http2;
 
 import io.netty.channel.Channel;
@@ -21,7 +20,9 @@ import io.netty.handler.codec.http2.Http2HeadersEncoder.SensitivityDetector;
 
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_HEADER_LIST_SIZE;
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_MAX_RESERVED_STREAMS;
+import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_WINDOW_SIZE;
 import static io.netty.handler.codec.http2.Http2PromisedRequestVerifier.ALWAYS_VERIFY;
+import static io.netty.util.internal.ObjectUtil.checkInRange;
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
 import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
 
@@ -61,6 +62,7 @@ import static io.netty.util.internal.ObjectUtil.checkPositiveOrZero;
  *   <li>{@link #headerSensitivityDetector(SensitivityDetector)}</li>
  *   <li>{@link #encoderEnforceMaxConcurrentStreams(boolean)}</li>
  *   <li>{@link #encoderIgnoreMaxHeaderListSize(boolean)}</li>
+ *   <li>{@link #autoTuneFlowControlWindow(int)}</li>
  * </ul>
  *
  * <h3>Exposing necessary methods in a subclass</h3>
@@ -100,6 +102,7 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     // * mutually exclusive against codec() and
     // * OK to use with server() and connection()
     private Boolean validateHeaders;
+    private Boolean validateRequiredPseudoHeaders;
     private Http2FrameLogger frameLogger;
     private SensitivityDetector headerSensitivityDetector;
     private Boolean encoderEnforceMaxConcurrentStreams;
@@ -113,6 +116,9 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     private int maxDecodedRstFramesSecondsPerWindow = 30;
     private Integer maxEncodedRstFramesPerWindow;
     private int maxEncodedRstFramesSecondsPerWindow = 30;
+    private int maxSmallContinuationFrames = Http2CodecUtil.DEFAULT_MAX_SMALL_CONTINUATION_FRAME;
+    private Integer maxAutoTunedWindowSize;
+
     /**
      * Sets the {@link Http2Settings} to use for the initial connection settings exchange.
      */
@@ -260,8 +266,10 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
         enforceConstraint("codec", "connection", connection);
         enforceConstraint("codec", "frameLogger", frameLogger);
         enforceConstraint("codec", "validateHeaders", validateHeaders);
+        enforceConstraint("codec", "validateRequiredPseudoHeaders", validateRequiredPseudoHeaders);
         enforceConstraint("codec", "headerSensitivityDetector", headerSensitivityDetector);
         enforceConstraint("codec", "encoderEnforceMaxConcurrentStreams", encoderEnforceMaxConcurrentStreams);
+        enforceConstraint("codec", "autoTuneFlowControlWindow", maxAutoTunedWindowSize);
 
         checkNotNull(decoder, "decoder");
         checkNotNull(encoder, "encoder");
@@ -291,6 +299,25 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     protected B validateHeaders(boolean validateHeaders) {
         enforceNonCodecConstraints("validateHeaders");
         this.validateHeaders = validateHeaders;
+        return self();
+    }
+
+    /**
+     * Returns if mandatory pseudo-header fields are validated according to
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">RFC 9113, 8.3</a>. Disabled by default.
+     */
+    protected boolean isValidateRequiredPseudoHeaders() {
+        return validateRequiredPseudoHeaders != null ? validateRequiredPseudoHeaders : false;
+    }
+
+    /**
+     * Sets if request and response {@code HEADERS} that omit a mandatory pseudo-header field are rejected,
+     * according to <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">RFC 9113, 8.3</a>.
+     * Disabled by default.
+     */
+    protected B validateRequiredPseudoHeaders(boolean validateRequiredPseudoHeaders) {
+        enforceNonCodecConstraints("validateRequiredPseudoHeaders");
+        this.validateRequiredPseudoHeaders = validateRequiredPseudoHeaders;
         return self();
     }
 
@@ -467,6 +494,69 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     }
 
     /**
+     * Returns the maximum number of small CONTINUATION frames per HEADERS block that are allowed
+     * before the connection is closed. Small is defined as 8 KiB, half the minimum allowed HTTP2 frame size.
+     * This setting is to protect against the remote peer flooding us with such frames.
+     *
+     * {@code 0} means no protection is in place.
+     */
+    protected int decoderEnforceMaxSmallContinuationFrames() {
+        return maxSmallContinuationFrames;
+    }
+
+    /**
+     * Returns the maximum number of small CONTINUATION frames per HEADERS block that are allowed
+     * before the connection is closed. Small is defined as 8 KiB, half the minimum allowed HTTP2 frame size.
+     * This setting is to protect against the remote peer flooding us with such frames.
+     * {@code 0} means no protection should be applied.
+     */
+    protected B decoderEnforceMaxSmallContinuationFrames(int maxSmallContinuationFrames) {
+        enforceNonCodecConstraints("maxSmallContinuationFrames");
+        this.maxSmallContinuationFrames = checkPositiveOrZero(
+                maxSmallContinuationFrames, "maxSmallContinuationFrames");
+        return self();
+    }
+
+    /**
+     * Enables auto-tuning of the local flow control windows, like TCP receive buffer auto-tuning. Once per round trip,
+     * the stream windows grow to {@code 2 / windowUpdateRatio} times (four times by default) the bytes the application
+     * consumed per round trip, and the connection window to twice the stream windows, so that one stream cannot take
+     * all of it. The connection window sends a {@code WINDOW_UPDATE} after as many consumed bytes as a stream window
+     * (its window update ratio is raised to {@code (1 + windowUpdateRatio) / 2}, using the controller's ratio when the
+     * codec is built), so that a stream whose application stops reading does not slow down the others. Only bytes the
+     * application consumes count, not those consumed on its behalf when a stream closes. The connection window grows to
+     * at most {@code maxWindowSize} and each stream window to at most half of it, so a remote peer can make each
+     * connection buffer up to {@code maxWindowSize} bytes before the application consumes them. Windows never shrink,
+     * and windows that are configured larger are left as they are. Requires the default
+     * {@link DefaultHttp2LocalFlowController}, without {@code autoRefillConnectionWindow}.
+     * <p>
+     * The larger windows are announced by the {@code WINDOW_UPDATE} frames that return consumed bytes, so no other
+     * frames are sent, and a new stream starts at the configured window until its first {@code WINDOW_UPDATE}. Lowering
+     * a window with {@link Http2LocalFlowController#incrementWindowSize(Http2Stream, int)}, or lowering
+     * {@code SETTINGS_INITIAL_WINDOW_SIZE} after a window grew, turns auto-tuning off.
+     * <p>
+     * The round trip time is the shortest time between sending a {@code WINDOW_UPDATE} for consumed bytes and receiving
+     * the first byte it allowed, ignoring samples of one second or more. The remote peer decides when it sends that
+     * byte, so it can make the round trip time up to one second, and idle time between requests can do the same. The
+     * windows then grow to about {@code 2 / windowUpdateRatio} times the bytes the application consumes per second, up
+     * to the maximum, without being the bottleneck. When the windows are never the bottleneck, samples measure the time
+     * to use up the rest of a window rather than the round trip, so windows configured above about twice the
+     * bandwidth-delay product can still grow once: to about {@code 2 * n} times their size with {@code n} concurrent
+     * uploads, but with the default window update ratio to at most about three times the connection window, or six
+     * times the stream windows if the connection window is twice them, as with {@link Http2FrameCodec}. The shortest
+     * sample is kept, so windows do not follow a round trip time that grows later.
+     * <p>
+     * A {@code maxWindowSize} of {@code 0} disables auto-tuning, which is the default; otherwise it must be at least
+     * {@value Http2CodecUtil#DEFAULT_WINDOW_SIZE}.
+     */
+    protected B autoTuneFlowControlWindow(int maxWindowSize) {
+        enforceNonCodecConstraints("autoTuneFlowControlWindow");
+        maxAutoTunedWindowSize = maxWindowSize == 0 ? null :
+                checkInRange(maxWindowSize, DEFAULT_WINDOW_SIZE, Integer.MAX_VALUE, "maxWindowSize");
+        return self();
+    }
+
+    /**
      * Determine if settings frame should automatically be acknowledged and applied.
      * @return this.
      */
@@ -568,10 +658,14 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     }
 
     private T buildFromConnection(Http2Connection connection) {
+        // Enforce the advertised maxConcurrentStreams limit on the remote endpoint immediately,
+        // without waiting for the SETTINGS_ACK round-trip.
+        enforceMaxActiveStreams(connection, initialSettings);
+
         Long maxHeaderListSize = initialSettings.maxHeaderListSize();
         Http2FrameReader reader = new DefaultHttp2FrameReader(new DefaultHttp2HeadersDecoder(isValidateHeaders(),
                 maxHeaderListSize == null ? DEFAULT_HEADER_LIST_SIZE : maxHeaderListSize,
-                /* initialHuffmanDecodeCapacity= */ -1));
+                /* initialHuffmanDecodeCapacity= */ -1), maxSmallContinuationFrames);
         Http2FrameWriter writer = encoderIgnoreMaxHeaderListSize == null ?
                 new DefaultHttp2FrameWriter(headerSensitivityDetector()) :
                 new DefaultHttp2FrameWriter(headerSensitivityDetector(), encoderIgnoreMaxHeaderListSize);
@@ -614,11 +708,35 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
         }
 
         DefaultHttp2ConnectionDecoder decoder = new DefaultHttp2ConnectionDecoder(connection, encoder, reader,
-            promisedRequestVerifier(), isAutoAckSettingsFrame(), isAutoAckPingFrame(), isValidateHeaders());
+            promisedRequestVerifier(), isAutoAckSettingsFrame(), isAutoAckPingFrame(), isValidateHeaders(),
+            isValidateRequiredPseudoHeaders());
+        enableAutoTuning(decoder, encoder);
         return buildFromCodec(decoder, encoder);
     }
 
+    void enableAutoTuning(Http2ConnectionDecoder decoder, Http2ConnectionEncoder encoder) {
+        if (maxAutoTunedWindowSize == null) {
+            return;
+        }
+        Http2LocalFlowController flowController = decoder.flowController();
+        try {
+            if (!(flowController instanceof DefaultHttp2LocalFlowController)) {
+                throw new IllegalArgumentException(
+                        "autoTuneFlowControlWindow requires a DefaultHttp2LocalFlowController: " + flowController);
+            }
+            ((DefaultHttp2LocalFlowController) flowController).autoTuneWindowSize(maxAutoTunedWindowSize);
+        } catch (IllegalArgumentException e) {
+            encoder.close();
+            decoder.close();
+            throw e;
+        }
+    }
+
     private T buildFromCodec(Http2ConnectionDecoder decoder, Http2ConnectionEncoder encoder) {
+        // Enforce the advertised maxConcurrentStreams limit on the remote endpoint immediately,
+        // without waiting for the SETTINGS_ACK round-trip.
+        enforceMaxActiveStreams(encoder.connection(), initialSettings);
+
         int maxConsecutiveEmptyDataFrames = decoderEnforceMaxConsecutiveEmptyDataFrames();
         if (maxConsecutiveEmptyDataFrames > 0) {
             decoder = new Http2EmptyDataFrameConnectionDecoder(decoder, maxConsecutiveEmptyDataFrames);
@@ -653,6 +771,13 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
             handler.decoder().frameListener(frameListener);
         }
         return handler;
+    }
+
+    private static void enforceMaxActiveStreams(Http2Connection connection, Http2Settings initialSettings) {
+        Long maxConcurrentStreams = initialSettings.maxConcurrentStreams();
+        if (maxConcurrentStreams != null) {
+            connection.remote().maxActiveStreams((int) Math.min(maxConcurrentStreams, Integer.MAX_VALUE));
+        }
     }
 
     /**

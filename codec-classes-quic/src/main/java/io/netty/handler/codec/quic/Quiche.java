@@ -19,6 +19,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.util.collection.IntObjectHashMap;
 import io.netty.util.internal.ClassInitializerUtil;
+import io.netty.util.internal.EmptyArrays;
 import io.netty.util.internal.NativeLibraryLoader;
 import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.logging.InternalLogger;
@@ -29,6 +30,7 @@ import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 
 import static io.netty.handler.codec.quic.QuicheError.STREAM_RESET;
 
@@ -279,6 +281,9 @@ final class Quiche {
     static final int QUICHE_ERR_CRYPTO_BUFFER_EXCEEDED =
             QuicheNativeStaticallyReferencedJniMethods.quiche_err_crypto_buffer_exceeded();
 
+    static final int QUICHE_ERR_INVALID_DCID_INITIALIZATION =
+            QuicheNativeStaticallyReferencedJniMethods.quiche_err_invalid_dcid_initialization();
+
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L176">
      *     QUICHE_CC_RENO</a>.
@@ -340,11 +345,23 @@ final class Quiche {
                                                 long peerAddr, int peerLen,
                                                 long configAddr, long ssl, boolean isServer);
 
+    static native long quiche_conn_new_with_tls_and_client_dcid(long scidAddr, int scidLen, long odcidAddr,
+                                                                int odcidLen, long localAddr, int localLen,
+                                                                long peerAddr, int peerLen,
+                                                                long configAddr, long ssl);
+
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/master/include/quiche.h#L248">
      *     quiche_conn_set_qlog_path</a>.
      */
-    static native boolean quiche_conn_set_qlog_path(long connAddr, String path, String logTitle, String logDescription);
+    static boolean quiche_conn_set_qlog_path(long connAddr, String path, String logTitle, String logDescription) {
+        // quiche requires valid UTF-8, so we can not let JNI convert the strings as it uses modified UTF-8.
+        return quiche_conn_set_qlog_path0(connAddr, path.getBytes(StandardCharsets.UTF_8),
+                logTitle.getBytes(StandardCharsets.UTF_8), logDescription.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static native boolean quiche_conn_set_qlog_path0(
+            long connAddr, byte[] path, byte[] logTitle, byte[] logDescription);
 
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L249">quiche_conn_recv</a>.
@@ -367,7 +384,12 @@ final class Quiche {
         if (error == null) {
             return null;
         }
-        return new QuicConnectionCloseEvent((Boolean) error[0], (Integer) error[1], (byte[]) error[2]);
+        byte[] reason = (byte[]) error[2];
+        if (reason == null) {
+            // The native code returns null if the reason is empty.
+            reason = EmptyArrays.EMPTY_BYTES;
+        }
+        return new QuicConnectionCloseEvent((Boolean) error[0], (Integer) error[1], reason);
     }
 
     private static native Object @Nullable [] quiche_conn_peer_error0(long connAddr);
@@ -412,7 +434,8 @@ final class Quiche {
     /**
      * See <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L262">quiche_conn_stream_send</a>.
      */
-    static native int quiche_conn_stream_send(long connAddr, long streamId, long bufAddr, int bufLen, boolean fin);
+    static native int quiche_conn_stream_send(long connAddr, long streamId, long bufAddr, int bufLen, boolean fin,
+                                              long outErrorCodeAddr);
 
     /**
      * See
@@ -425,6 +448,14 @@ final class Quiche {
      * <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L274">quiche_conn_stream_capacity</a>.
      */
     static native long quiche_conn_stream_capacity(long connAddr, long streamId);
+
+    /**
+     * Returns the capacity of a stream like {@link #quiche_conn_stream_capacity(long, long)}, or
+     * {@link #QUICHE_ERR_STREAM_STOPPED} with the error code of the STOP_SENDING written to {@code outErrorCodeAddr}.
+     * An empty {@link #quiche_conn_stream_send(long, long, long, int, boolean, long)} is done first, as
+     * quiche_conn_stream_capacity does not return the error code and may collect the stream.
+     */
+    static native long quiche_conn_stream_writable_capacity(long connAddr, long streamId, long outErrorCodeAddr);
 
     /**
      * See
@@ -715,6 +746,26 @@ final class Quiche {
 
     /**
      * See
+     * <a href="https://docs.rs/quiche/latest/quiche/struct.Config.html#method.enable_pacing">
+     *     quiche_config_enable_pacing</a>.
+     */
+    static native void quiche_config_enable_pacing(long configAddr, boolean value);
+
+    /**
+     * See
+     * <a href="https://docs.rs/quiche/latest/quiche/struct.Config.html#method.set_max_pacing_rate">
+     *     quiche_config_set_max_pacing_rate</a>.
+     */
+    static native void quiche_config_set_max_pacing_rate(long configAddr, long value);
+
+    /**
+     * Returns the current time, in nanoseconds, of the clock that quiche uses for the {@code at} field of
+     * {@code quiche_send_info}, or {@code 0} if there is no such clock on this platform.
+     */
+    static native long send_time_now_nanos();
+
+    /**
+     * See
      * <a href="https://github.com/cloudflare/quiche/blob/0.6.0/include/quiche.h#L187">
      *     quiche_config_enable_dgram</a>.
      */
@@ -903,6 +954,8 @@ final class Quiche {
                 new QuicTransportErrorHolder(QuicTransportError.PROTOCOL_VIOLATION, "QUICHE_ERR_STREAM_STOPPED"));
         ERROR_MAPPINGS.put(QUICHE_ERR_OUT_OF_IDENTIFIERS,
                 new QuicTransportErrorHolder(QuicTransportError.PROTOCOL_VIOLATION, "QUICHE_ERR_OUT_OF_IDENTIFIERS"));
+        ERROR_MAPPINGS.put(QUICHE_ERR_INVALID_DCID_INITIALIZATION, new QuicTransportErrorHolder(
+                QuicTransportError.PROTOCOL_VIOLATION, "QUICHE_ERR_INVALID_DCID_INITIALIZATION"));
     }
 
     static Exception convertToException(int result) {

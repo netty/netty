@@ -22,9 +22,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
 /**
- * Default {@link AttributeMap} implementation which not exibit any blocking behaviour on attribute lookup while using a
- * copy-on-write approach on the modify path.<br> Attributes lookup and remove exibit {@code O(logn)} time worst-case
- * complexity, hence {@code attribute::set(null)} is to be preferred to {@code remove}.
+ * Default {@link AttributeMap} implementation which not exhibit any blocking behaviour on attribute lookup while
+ * using a copy-on-write approach on the modify path.<br> Attributes lookup and remove exhibit {@code O(logn)} time
+ * worst-case complexity, hence {@code attribute::set(null)} is to be preferred to {@code remove}.
  */
 public class DefaultAttributeMap implements AttributeMap {
 
@@ -68,11 +68,12 @@ public class DefaultAttributeMap implements AttributeMap {
         int i;
         for (i = srcLength - 1; i >= 0; i--) {
             DefaultAttribute attribute = sortedSrc[i];
-            assert attribute.key.id() != id;
-            if (attribute.key.id() < id) {
+            int attributeKeyId = attribute.key.id();
+            assert attributeKeyId != id;
+            if (attributeKeyId < id) {
                 break;
             }
-            copy[i + 1] = sortedSrc[i];
+            copy[i + 1] = attribute;
         }
         copy[i + 1] = toInsert;
         final int toCopy = i + 1;
@@ -153,7 +154,6 @@ public class DefaultAttributeMap implements AttributeMap {
         }
     }
 
-    @SuppressWarnings("serial")
     private static final class DefaultAttribute<T> extends AtomicReference<T> implements Attribute<T> {
 
         private static final AtomicReferenceFieldUpdater<DefaultAttribute, DefaultAttributeMap> MAP_UPDATER =

@@ -64,6 +64,16 @@ final class EmbeddedQuicChannel extends EmbeddedChannel implements QuicChannel {
     private final ConcurrentLinkedQueue<Integer> closeErrorCodes = new ConcurrentLinkedQueue<>();
     private QuicChannelConfig config;
 
+    /**
+     * QUIC stream IDs are 62-bit integers, with the two least-significant bits
+     * identifying the initiator (client/server) and stream direction (bi/uni).
+     * Therefore, the maximum number of streams per stream type is 2^60.
+     *
+     * @see <a href="https://www.rfc-editor.org/rfc/rfc9000.html#section-2.1">RFC 9000, Section 2.1</a>
+     * @see <a href="https://www.rfc-editor.org/rfc/rfc9000.html#section-4.6">RFC 9000, Section 4.6</a>
+     */
+    private static final long MAX_PEER_STREAMS_PER_STREAM_TYPE = 1L << 60;
+
     EmbeddedQuicChannel(boolean server) {
         this(server, new ChannelHandler[0]);
     }
@@ -140,10 +150,13 @@ final class EmbeddedQuicChannel extends EmbeddedChannel implements QuicChannel {
 
     @Override
     public long peerAllowedStreams(QuicStreamType type) {
-        return peerAllowedStreams.getOrDefault(type, Long.MAX_VALUE);
+        return peerAllowedStreams.getOrDefault(type, MAX_PEER_STREAMS_PER_STREAM_TYPE);
     }
 
     public void peerAllowedStreams(QuicStreamType type, long peerAllowedStreams) {
+        if (peerAllowedStreams > MAX_PEER_STREAMS_PER_STREAM_TYPE) {
+            peerAllowedStreams = MAX_PEER_STREAMS_PER_STREAM_TYPE;
+        }
         this.peerAllowedStreams.put(type, peerAllowedStreams);
     }
 

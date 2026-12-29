@@ -21,6 +21,7 @@ import sun.misc.Unsafe;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -29,6 +30,7 @@ import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.security.AccessController;
 import java.security.PrivilegedAction;
+import java.util.SplittableRandom;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static java.lang.invoke.MethodType.methodType;
@@ -49,16 +51,19 @@ final class PlatformDependent0 {
     private static final MethodHandle ALLOCATE_ARRAY_METHOD;
     private static final MethodHandle ALIGN_SLICE;
     private static final MethodHandle OFFSET_SLICE;
+    private static final MethodHandle ABSOLUTE_PUT_BUFFER;
+    private static final MethodHandle ABSOLUTE_PUT_ARRAY;
+    private static final MethodHandle MEMORY_SEGMENT_ADDRESS_OF_BUFFER;
+    private static final MethodHandle SPLITTABLE_RANDOM_NEXT_BYTES;
     private static final boolean IS_ANDROID = isAndroid0();
-    private static final int JAVA_VERSION = javaVersion0();
+
+    static {
+        logger.debug("Java version: {}", javaVersion());
+    }
+
     private static final Throwable EXPLICIT_NO_UNSAFE_CAUSE = explicitNoUnsafeCause0();
 
     private static final Throwable UNSAFE_UNAVAILABILITY_CAUSE;
-
-    // See https://github.com/oracle/graal/blob/master/sdk/src/org.graalvm.nativeimage/src/org/graalvm/nativeimage/
-    // ImageInfo.java
-    private static final boolean RUNNING_IN_NATIVE_IMAGE = SystemPropertyUtil.contains(
-            "org.graalvm.nativeimage.imagecode");
 
     private static final boolean IS_EXPLICIT_TRY_REFLECTION_SET_ACCESSIBLE = explicitTryReflectionSetAccessible0();
 
@@ -333,31 +338,43 @@ final class PlatformDependent0 {
             LONG_ARRAY_BASE_OFFSET = UNSAFE.arrayBaseOffset(long[].class);
             LONG_ARRAY_INDEX_SCALE = UNSAFE.arrayIndexScale(long[].class);
             final boolean unaligned;
+            String unalignedProperty = SystemPropertyUtil.get("io.netty.unalignedAccess", "").trim();
+
             // using a known type to avoid loading new classes
             final AtomicLong maybeMaxMemory = new AtomicLong(-1);
             Object maybeUnaligned = AccessController.doPrivileged(new PrivilegedAction<Object>() {
                 @Override
                 public Object run() {
+                    if ("true".equalsIgnoreCase(unalignedProperty)) {
+                        return Boolean.TRUE;
+                    }
+                    if ("false".equalsIgnoreCase(unalignedProperty)) {
+                        return Boolean.FALSE;
+                    }
                     try {
                         Class<?> bitsClass =
                                 Class.forName("java.nio.Bits", false, getSystemClassLoader());
                         int version = javaVersion();
                         if (version >= 9) {
-                            // Java9/10 use all lowercase and later versions all uppercase.
-                            String fieldName = version >= 11? "MAX_MEMORY" : "maxMemory";
-                            // On Java9 and later we try to directly access the field as we can do this without
-                            // adjust the accessible levels.
-                            try {
-                                Field maxMemoryField = bitsClass.getDeclaredField(fieldName);
-                                if (maxMemoryField.getType() == long.class) {
-                                    long offset = UNSAFE.staticFieldOffset(maxMemoryField);
-                                    Object object = UNSAFE.staticFieldBase(maxMemoryField);
-                                    maybeMaxMemory.lazySet(UNSAFE.getLong(object, offset));
+                            // Native Image substitutes this field with accessors; there is no field to read.
+                            // PlatformDependent.estimateMaxDirectMemory() uses RuntimeJvmArgs to look up
+                            // -XX:MaxDirectMemorySize and falls back to Runtime.maxMemory()
+                            // if no usable limit is found.
+                            if (!JavaVersion.IN_NATIVE_IMAGE) {
+                                // Java 9/10 use lowercase names; later versions use uppercase names.
+                                String fieldName = version >= 11 ? "MAX_MEMORY" : "maxMemory";
+                                try {
+                                    Field maxMemoryField = bitsClass.getDeclaredField(fieldName);
+                                    if (maxMemoryField.getType() == long.class) {
+                                        long offset = UNSAFE.staticFieldOffset(maxMemoryField);
+                                        Object object = UNSAFE.staticFieldBase(maxMemoryField);
+                                        maybeMaxMemory.lazySet(UNSAFE.getLong(object, offset));
+                                    }
+                                } catch (Throwable ignore) {
+                                    // ignore if can't access
                                 }
-                            } catch (Throwable ignore) {
-                                // ignore if can't access
                             }
-                            fieldName = version >= 11? "UNALIGNED" : "unaligned";
+                            String fieldName = version >= 11? "UNALIGNED" : "unaligned";
                             try {
                                 Field unalignedField = bitsClass.getDeclaredField(fieldName);
                                 if (unalignedField.getType() == boolean.class) {
@@ -496,6 +513,80 @@ final class PlatformDependent0 {
             OFFSET_SLICE = null;
         }
 
+        if (javaVersion() >= 16) {
+            ABSOLUTE_PUT_BUFFER = (MethodHandle) AccessController.doPrivileged(new PrivilegedAction<Object>() {
+                @Override
+                public Object run() {
+                    try {
+                        MethodType type =
+                                methodType(ByteBuffer.class, int.class, ByteBuffer.class, int.class, int.class);
+                        return MethodHandles.publicLookup().findVirtual(ByteBuffer.class, "put", type);
+                    } catch (Throwable e) {
+                        return null;
+                    }
+                }
+            });
+        } else {
+            ABSOLUTE_PUT_BUFFER = null;
+        }
+
+        if (javaVersion() >= 13) {
+            ABSOLUTE_PUT_ARRAY = (MethodHandle) AccessController.doPrivileged(new PrivilegedAction<Object>() {
+                @Override
+                public Object run() {
+                    try {
+                        MethodType type =
+                                methodType(ByteBuffer.class, int.class, byte[].class, int.class, int.class);
+                        return MethodHandles.publicLookup().findVirtual(ByteBuffer.class, "put", type);
+                    } catch (Throwable e) {
+                        return null;
+                    }
+                }
+            });
+        } else {
+            ABSOLUTE_PUT_ARRAY = null;
+        }
+        if (javaVersion() >= 22) {
+            MEMORY_SEGMENT_ADDRESS_OF_BUFFER = (MethodHandle) AccessController.doPrivileged(
+                    new PrivilegedAction<Object>() {
+                @Override
+                public Object run() {
+                    try {
+                        // We're recreating the following code snippet:
+                        // (long) MemorySegment.ofBuffer((Buffer) arg1).address();
+                        Class<?> memsegCls = Class.forName("java.lang.foreign.MemorySegment");
+                        MethodType ofBufferType = methodType(memsegCls, Buffer.class);
+                        MethodType addressType = methodType(long.class);
+                        MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+                        MethodHandle ofBuffer = lookup.findStatic(memsegCls, "ofBuffer", ofBufferType);
+                        MethodHandle address = lookup.findVirtual(memsegCls, "address", addressType);
+                        return MethodHandles.filterArguments(address, 0, ofBuffer);
+                    } catch (Throwable e) {
+                        return null;
+                    }
+                }
+            });
+        } else {
+            MEMORY_SEGMENT_ADDRESS_OF_BUFFER = null;
+        }
+
+        if (javaVersion() >= 10) {
+            SPLITTABLE_RANDOM_NEXT_BYTES = (MethodHandle) AccessController.doPrivileged(new PrivilegedAction<Object>() {
+                @Override
+                public Object run() {
+                    try {
+                        MethodType type = methodType(void.class, byte[].class);
+                        Class<SplittableRandom> cls = SplittableRandom.class;
+                        return MethodHandles.publicLookup().findVirtual(cls, "nextBytes", type);
+                    } catch (Exception e) {
+                        return null;
+                    }
+                }
+            });
+        } else {
+            SPLITTABLE_RANDOM_NEXT_BYTES = null;
+        }
+
         logger.debug("java.nio.DirectByteBuffer.<init>(long, {int,long}): {}",
                 DIRECT_BUFFER_CONSTRUCTOR != null ? "available" : "unavailable");
     }
@@ -537,7 +628,7 @@ final class PlatformDependent0 {
     }
 
     static boolean isNativeImage() {
-        return RUNNING_IN_NATIVE_IMAGE;
+        return JavaVersion.IN_NATIVE_IMAGE;
     }
 
     static boolean isExplicitNoUnsafe() {
@@ -606,8 +697,20 @@ final class PlatformDependent0 {
         return UNSAFE_UNAVAILABILITY_CAUSE;
     }
 
+    static boolean hasMemorySegmentAddressOfBuffer() {
+        return MEMORY_SEGMENT_ADDRESS_OF_BUFFER != null;
+    }
+
     static boolean unalignedAccess() {
         return UNALIGNED;
+    }
+
+    static void splittableRandomNextBytes(SplittableRandom rng, byte[] data) {
+        try {
+            SPLITTABLE_RANDOM_NEXT_BYTES.invokeExact(rng, data);
+        } catch (Throwable e) {
+            throw new LinkageError("Error calling SplittableRandom.nextBytes", e);
+        }
     }
 
     static void throwException(Throwable cause) {
@@ -660,6 +763,32 @@ final class PlatformDependent0 {
         }
     }
 
+    static boolean hasAbsolutePutBufferMethod() {
+        return ABSOLUTE_PUT_BUFFER != null;
+    }
+
+    static boolean hasAbsolutePutArrayMethod() {
+        return ABSOLUTE_PUT_ARRAY != null;
+    }
+
+    static ByteBuffer absolutePut(ByteBuffer dst, int dstOffset, ByteBuffer src, int srcOffset, int length) {
+        try {
+            return (ByteBuffer) ABSOLUTE_PUT_BUFFER.invokeExact(dst, dstOffset, src, srcOffset, length);
+        } catch (Throwable e) {
+            rethrowIfPossible(e);
+            throw new LinkageError("ByteBuffer.put(int, ByteBuffer, int, int) not available", e);
+        }
+    }
+
+    static ByteBuffer absolutePut(ByteBuffer dst, int dstOffset, byte[] src, int srcOffset, int length) {
+        try {
+            return (ByteBuffer) ABSOLUTE_PUT_ARRAY.invokeExact(dst, dstOffset, src, srcOffset, length);
+        } catch (Throwable e) {
+            rethrowIfPossible(e);
+            throw new LinkageError("ByteBuffer.put(int, byte[], int, int) not available", e);
+        }
+    }
+
     static boolean hasAllocateArrayMethod() {
         return ALLOCATE_ARRAY_METHOD != null;
     }
@@ -693,8 +822,26 @@ final class PlatformDependent0 {
         }
     }
 
+    static boolean hasDirectByteBufferAddress(ByteBuffer buffer) {
+        return buffer.isDirect() && (hasUnsafe() || hasMemorySegmentAddressOfBuffer());
+    }
+
     static long directBufferAddress(ByteBuffer buffer) {
-        return getLong(buffer, ADDRESS_FIELD_OFFSET);
+        if (hasUnsafe()) {
+            return getLong(buffer, ADDRESS_FIELD_OFFSET);
+        }
+        if (hasMemorySegmentAddressOfBuffer()) {
+            try {
+                // MemorySegment.ofBuffer(buffer).address() includes the current position offset.
+                // Netty/JNI GetDirectBufferAddress expects the base (index 0) address, so subtract position.
+                return (long) MEMORY_SEGMENT_ADDRESS_OF_BUFFER.invokeExact((Buffer) buffer) - buffer.position();
+            } catch (Throwable e) {
+                LinkageError error = new LinkageError("Failed to call MemorySegment.ofBuffer(arg1).address()");
+                error.initCause(e);
+                throw error;
+            }
+        }
+        throw new IllegalStateException("No address access method");
     }
 
     static long byteArrayBaseOffset() {
@@ -1084,7 +1231,7 @@ final class PlatformDependent0 {
     private static boolean explicitTryReflectionSetAccessible0() {
         // we disable reflective access
         return SystemPropertyUtil.getBoolean("io.netty.tryReflectionSetAccessible",
-                javaVersion() < 9 || RUNNING_IN_NATIVE_IMAGE);
+                javaVersion() < 9 || JavaVersion.IN_NATIVE_IMAGE);
     }
 
     static boolean isExplicitTryReflectionSetAccessible() {
@@ -1092,21 +1239,56 @@ final class PlatformDependent0 {
     }
 
     static int javaVersion() {
-        return JAVA_VERSION;
+        return JavaVersion.JAVA_VERSION;
     }
 
-    private static int javaVersion0() {
-        final int majorVersion;
+    private static final class JavaVersion {
+        static final boolean IN_NATIVE_IMAGE = getProperty("org.graalvm.nativeimage.imagecode") != null;
+        static final int JAVA_VERSION = javaVersion0();
 
-        if (isAndroid()) {
-            majorVersion = 6;
-        } else {
-            majorVersion = majorVersionFromJavaSpecificationVersion();
+        private JavaVersion() {
         }
 
-        logger.debug("Java version: {}", majorVersion);
+        private static int javaVersion0() {
+            if (!IN_NATIVE_IMAGE) {
+                if (isAndroid()) {
+                    return 6;
+                } else {
+                    return majorVersionFromJavaSpecificationVersion();
+                }
+            }
 
-        return majorVersion;
+            // Native Image initializes this holder at build time, independently of PlatformDependent0.
+            String version = getProperty("java.specification.version");
+            if (version == null) {
+                return 6;
+            }
+            try {
+                // Java 8 uses "1.8" rather than "8" for the specification version.
+                String major = version.startsWith("1.") ? version.substring(2) : version;
+                return Math.max(6, Integer.parseInt(major));
+            } catch (NumberFormatException e) {
+                return 6;
+            }
+        }
+
+        private static String getProperty(final String key) {
+            // A Native Image executable has no Security Manager, but an older builder JVM can have one.
+            // Keep both reads independent of SystemPropertyUtil so its logger isn't initialized at build time.
+            try {
+                if (System.getSecurityManager() == null) {
+                    return System.getProperty(key);
+                }
+                return AccessController.doPrivileged(new PrivilegedAction<String>() {
+                    @Override
+                    public String run() {
+                        return System.getProperty(key);
+                    }
+                });
+            } catch (SecurityException ignored) {
+                return null;
+            }
+        }
     }
 
     // Package-private for testing only

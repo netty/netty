@@ -20,6 +20,7 @@ import io.netty.channel.ChannelOption;
 import io.netty.channel.socket.ServerSocketChannel;
 import io.netty.channel.socket.ServerSocketChannelConfig;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
@@ -47,22 +48,39 @@ public final class IoUringServerSocketChannel extends AbstractIoUringServerChann
 
     @Override
     Channel newChildChannel(int fd, ByteBuffer acceptedAddressMemory) {
-        IoUringIoHandler handler = registration().attachment();
+        // Wrap the fd exactly once so we can close it if anything below fails.
         LinuxSocket socket = new LinuxSocket(fd);
-        if (acceptedAddressMemory != null) {
-            // We didnt use ACCEPT_MULTISHOT And so can depend on the addresses.
-            final InetSocketAddress address;
-            if (socket.isIpv6()) {
-                byte[] ipv6Array = handler.inet6AddressArray();
-                byte[] ipv4Array = handler.inet4AddressArray();
-                address = SockaddrIn.getIPv6(acceptedAddressMemory, ipv6Array, ipv4Array);
+        boolean success = false;
+        try {
+            Channel channel;
+            if (acceptedAddressMemory != null) {
+                IoUringIoHandler handler = registration().attachment();
+                // We didn't use ACCEPT_MULTISHOT And so can depend on the addresses.
+                final InetSocketAddress address;
+                if (socket.isIpv6()) {
+                    byte[] ipv6Array = handler.inet6AddressArray();
+                    byte[] ipv4Array = handler.inet4AddressArray();
+                    address = SockaddrIn.getIPv6(acceptedAddressMemory, ipv6Array, ipv4Array);
+                } else {
+                    byte[] addressArray = handler.inet4AddressArray();
+                    address = SockaddrIn.getIPv4(acceptedAddressMemory, addressArray);
+                }
+                channel = new IoUringSocketChannel(this, socket, address);
             } else {
-                byte[] addressArray = handler.inet4AddressArray();
-                address = SockaddrIn.getIPv4(acceptedAddressMemory, addressArray);
+                channel = new IoUringSocketChannel(this, socket);
             }
-            return new IoUringSocketChannel(this, new LinuxSocket(fd), address);
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    socket.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
         }
-        return new IoUringSocketChannel(this, new LinuxSocket(fd));
     }
 
     @Override

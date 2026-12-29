@@ -23,13 +23,22 @@ import org.jctools.queues.MpscArrayQueue;
 import org.jctools.queues.MpscChunkedArrayQueue;
 import org.jctools.queues.MpscUnboundedArrayQueue;
 import org.jctools.queues.SpscLinkedQueue;
+import org.jctools.queues.SpscUnboundedArrayQueue;
 import org.jctools.queues.atomic.MpmcAtomicArrayQueue;
 import org.jctools.queues.atomic.MpscAtomicArrayQueue;
 import org.jctools.queues.atomic.MpscChunkedAtomicArrayQueue;
 import org.jctools.queues.atomic.MpscUnboundedAtomicArrayQueue;
 import org.jctools.queues.atomic.SpscLinkedAtomicQueue;
+import org.jctools.queues.atomic.SpscUnboundedAtomicArrayQueue;
 import org.jctools.queues.atomic.unpadded.MpscAtomicUnpaddedArrayQueue;
 import org.jctools.queues.unpadded.MpscUnpaddedArrayQueue;
+import org.jctools.queues.varhandle.MpmcVarHandleArrayQueue;
+import org.jctools.queues.varhandle.MpscChunkedVarHandleArrayQueue;
+import org.jctools.queues.varhandle.MpscUnboundedVarHandleArrayQueue;
+import org.jctools.queues.varhandle.MpscVarHandleArrayQueue;
+import org.jctools.queues.varhandle.SpscLinkedVarHandleQueue;
+import org.jctools.queues.varhandle.SpscUnboundedVarHandleArrayQueue;
+import org.jctools.queues.varhandle.unpadded.MpscVarHandleUnpaddedArrayQueue;
 import org.jctools.util.Pow2;
 import org.jctools.util.UnsafeAccess;
 
@@ -37,7 +46,6 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.lang.reflect.Field;
@@ -53,12 +61,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
+import java.util.SplittableRandom;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentMap;
@@ -74,7 +82,6 @@ import static io.netty.util.internal.PlatformDependent0.hashCodeAsciiSanitize;
 import static io.netty.util.internal.PlatformDependent0.unalignedAccess;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
-import static java.lang.invoke.MethodType.methodType;
 
 /**
  * Utility that detects various properties specific to the current runtime
@@ -88,12 +95,13 @@ public final class PlatformDependent {
 
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(PlatformDependent.class);
 
-    private static Pattern MAX_DIRECT_MEMORY_SIZE_ARG_PATTERN;
     private static final boolean MAYBE_SUPER_USER;
 
     private static final boolean CAN_ENABLE_TCP_NODELAY_BY_DEFAULT = !isAndroid();
 
     private static final Throwable UNSAFE_UNAVAILABILITY_CAUSE = unsafeUnavailabilityCause0();
+    private static final boolean IS_J9_JVM = isJ9Jvm0();
+    private static final boolean IS_IVKVM_DOT_NET = isIkvmDotNet0();
     private static final boolean DIRECT_BUFFER_PREFERRED;
     private static final boolean EXPLICIT_NO_PREFER_DIRECT;
     private static final long MAX_DIRECT_MEMORY = estimateMaxDirectMemory();
@@ -114,20 +122,18 @@ public final class PlatformDependent {
 
     private static final boolean IS_WINDOWS = isWindows0();
     private static final boolean IS_OSX = isOsx0();
-    private static final boolean IS_J9_JVM = isJ9Jvm0();
-    private static final boolean IS_IVKVM_DOT_NET = isIkvmDotNet0();
 
     private static final int ADDRESS_SIZE = addressSize0();
-    private static final boolean USE_DIRECT_BUFFER_NO_CLEANER;
     private static final AtomicLong DIRECT_MEMORY_COUNTER;
     private static final long DIRECT_MEMORY_LIMIT;
     private static final Cleaner CLEANER;
-    private static final Cleaner DIRECT_CLEANER;
     private static final Cleaner LEGACY_CLEANER;
     private static final boolean HAS_ALLOCATE_UNINIT_ARRAY;
     private static final String LINUX_ID_PREFIX = "ID=";
     private static final String LINUX_ID_LIKE_PREFIX = "ID_LIKE=";
     public static final boolean BIG_ENDIAN_NATIVE_ORDER = ByteOrder.nativeOrder() == ByteOrder.BIG_ENDIAN;
+    private static final boolean IGNORE_EXPENSIVE_CLEAN =
+            SystemPropertyUtil.getBoolean("io.netty.ignoreExpensiveClean", false);
 
     private static final boolean JFR;
     private static final boolean VAR_HANDLE;
@@ -147,12 +153,27 @@ public final class PlatformDependent {
                 public void clean() {
                     // NOOP
                 }
+
+                @Override
+                public boolean hasMemoryAddress() {
+                    return hasDirectByteBufferAddress(byteBuffer);
+                }
+
+                @Override
+                public long memoryAddress() {
+                    return directBufferAddress(byteBuffer);
+                }
             };
         }
 
         @Override
         public void freeDirectBuffer(ByteBuffer buffer) {
             // NOOP
+        }
+
+        @Override
+        public boolean hasExpensiveClean() {
+            return false;
         }
     };
 
@@ -166,23 +187,19 @@ public final class PlatformDependent {
         //           (note: that JDK's direct memory limit is independent of this).
         long maxDirectMemory = SystemPropertyUtil.getLong("io.netty.maxDirectMemory", -1);
 
-        if (maxDirectMemory == 0 || !hasUnsafe() || !PlatformDependent0.hasDirectBufferNoCleanerConstructor()) {
-            USE_DIRECT_BUFFER_NO_CLEANER = false;
-            DIRECT_CLEANER = NOOP;
+        // Initialize the direct memory counter independently of Unsafe availability,
+        // so that io.netty.maxDirectMemory is enforced even when Unsafe is not available (e.g. Java 25+).
+        if (maxDirectMemory == 0) {
             DIRECT_MEMORY_COUNTER = null;
-        } else {
-            USE_DIRECT_BUFFER_NO_CLEANER = true;
-            DIRECT_CLEANER = new DirectCleaner();
-            if (maxDirectMemory < 0) {
-                maxDirectMemory = MAX_DIRECT_MEMORY;
-                if (maxDirectMemory <= 0) {
-                    DIRECT_MEMORY_COUNTER = null;
-                } else {
-                    DIRECT_MEMORY_COUNTER = new AtomicLong();
-                }
+        } else if (maxDirectMemory < 0) {
+            maxDirectMemory = MAX_DIRECT_MEMORY;
+            if (maxDirectMemory <= 0) {
+                DIRECT_MEMORY_COUNTER = null;
             } else {
                 DIRECT_MEMORY_COUNTER = new AtomicLong();
             }
+        } else {
+            DIRECT_MEMORY_COUNTER = new AtomicLong();
         }
         logger.debug("-Dio.netty.maxDirectMemory: {} bytes", maxDirectMemory);
         DIRECT_MEMORY_LIMIT = maxDirectMemory >= 1 ? maxDirectMemory : MAX_DIRECT_MEMORY;
@@ -201,10 +218,11 @@ public final class PlatformDependent {
                     // On Java 24+ we'd like to not use Unsafe because it produces warnings. We have MemorySegment,
                     // but we cannot use "shared" arenas due to JDK bugs.
                     // If the "linker" implementation is supported, then we have native access permissions
-                    // in the "io.netty.common" module, and we can link directly to malloc() and free() from libc.
+                    // in the "io.netty.common" module, and we can link directly to the process' malloc() and free().
                     LEGACY_CLEANER = new CleanerJava24Linker();
-                } else if (CleanerJava25.isSupported()) {
-                    // On Java 25+ we can't use Unsafe, but we have functioning MemorySegment support.
+                } else if (javaVersion() >= 25 && CleanerJava25.isSupported()) {
+                    // Keep the version check foldable so older native images do not reach the shared-arena cleaner.
+                    // Shared arenas require Java 25 because of JDK-8357145 and JDK-8357268.
                     // We don't have native access permissions to link malloc() and free() directly, but we can
                     // use shared memory segment instances.
                     LEGACY_CLEANER = new CleanerJava25();
@@ -217,7 +235,11 @@ public final class PlatformDependent {
         } else {
             LEGACY_CLEANER = NOOP;
         }
-        CLEANER = USE_DIRECT_BUFFER_NO_CLEANER ? DIRECT_CLEANER : LEGACY_CLEANER;
+        if (maxDirectMemory != 0 && hasUnsafe() && PlatformDependent0.hasDirectBufferNoCleanerConstructor()) {
+            CLEANER = new DirectCleaner();
+        } else {
+            CLEANER = LEGACY_CLEANER;
+        }
 
         EXPLICIT_NO_PREFER_DIRECT = SystemPropertyUtil.getBoolean("io.netty.noPreferDirect", false);
         // We should always prefer direct buffers by default if we can use a Cleaner to release direct buffers.
@@ -226,6 +248,8 @@ public final class PlatformDependent {
         if (logger.isDebugEnabled()) {
             logger.debug("-Dio.netty.noPreferDirect: {}", EXPLICIT_NO_PREFER_DIRECT);
         }
+
+        logger.debug("-Dio.netty.ignoreExpensiveClean: {}", IGNORE_EXPENSIVE_CLEAN);
 
         /*
          * We do not want to log this message if unsafe is explicitly disabled. Do not remove the explicit no unsafe
@@ -245,16 +269,19 @@ public final class PlatformDependent {
         }
         LINUX_OS_CLASSIFIERS = Collections.unmodifiableSet(availableClassifiers);
 
-        boolean jfrAvailable;
+        // Read the property first, so that disabling JFR support keeps Netty away from jdk.jfr entirely.
+        boolean jfr = SystemPropertyUtil.getBoolean("io.netty.jfr.enabled", true);
         Throwable jfrFailure = null;
-        try {
-            //noinspection Since15
-            jfrAvailable = FlightRecorder.isAvailable();
-        } catch (Throwable t) {
-            jfrFailure = t;
-            jfrAvailable = false;
+        if (jfr) {
+            try {
+                //noinspection Since15
+                jfr = FlightRecorder.isAvailable();
+            } catch (Throwable t) {
+                jfrFailure = t;
+                jfr = false;
+            }
         }
-        JFR = SystemPropertyUtil.getBoolean("io.netty.jfr.enabled", jfrAvailable);
+        JFR = jfr;
         if (logger.isTraceEnabled() && jfrFailure != null) {
             logger.debug("-Dio.netty.jfr.enabled: {}", JFR, jfrFailure);
         } else if (logger.isDebugEnabled()) {
@@ -264,7 +291,7 @@ public final class PlatformDependent {
     }
 
     private static boolean initializeVarHandle() {
-        if (UNSAFE_UNAVAILABILITY_CAUSE == null || javaVersion() < 9 ||
+        if (isUnaligned() || javaVersion() < 9 ||
                 PlatformDependent0.isNativeImage()) {
             return false;
         }
@@ -597,7 +624,35 @@ public final class PlatformDependent {
      * @return The {@link CleanableDirectBuffer} instance that contain the buffer and its deallocation mechanism.
      */
     public static CleanableDirectBuffer allocateDirect(int capacity) {
+        return allocateDirect(capacity, false);
+    }
+
+    /**
+     * Allocate a direct {@link ByteBuffer} of the given capacity, and return it alongside its deallocation mechanism.
+     * @param capacity The desired capacity of the direct byte buffer.
+     * @param permitExpensiveClean Whether to allow expensive clean operations or not. If expensive clean operations
+     * are not permitted ({@code false}), then the buffer cleaning may instead be delegated to the GC and reference
+     * processing. Pooling allocators would typically permit expensive clean operations, while unpooled buffers
+     * would not.
+     * @return The {@link CleanableDirectBuffer} instance that contain the buffer and its deallocation mechanism.
+     */
+    public static CleanableDirectBuffer allocateDirect(int capacity, boolean permitExpensiveClean) {
+        if (!IGNORE_EXPENSIVE_CLEAN && !permitExpensiveClean && CLEANER.hasExpensiveClean()) {
+            return NOOP.allocate(capacity);
+        }
         return CLEANER.allocate(capacity);
+    }
+
+    /**
+     * Reallocate a direct buffer with the given new capacity.
+     * The old buffer is invalidated and must not be used after this call.
+     *
+     * @param buffer The old buffer to reallocate.
+     * @param newCapacity The desired new capacity.
+     * @return The new {@link CleanableDirectBuffer} with the given capacity.
+     */
+    public static CleanableDirectBuffer reallocateDirect(CleanableDirectBuffer buffer, int newCapacity) {
+        return CLEANER.reallocate(buffer, newCapacity);
     }
 
     /**
@@ -608,11 +663,24 @@ public final class PlatformDependent {
      */
     @Deprecated
     public static void freeDirectBuffer(ByteBuffer buffer) {
-        // Use the LEGACY_CLEANER reference to avoid using the DIRECT_CLEANER implementation
-        // that just calls #freeDirectNoCleaner(ByteBuffer).
         LEGACY_CLEANER.freeDirectBuffer(buffer);
     }
 
+    /**
+     * Check if it is possible to call {@link #directBufferAddress(ByteBuffer)} on the given buffer.
+     * @param buffer The specific buffer instance to check for.
+     * @return {@code true} if {@link #directBufferAddress(ByteBuffer)} can be called on the given buffer,
+     * otherwise {@code false}.
+     */
+    public static boolean hasDirectByteBufferAddress(ByteBuffer buffer) {
+        return PlatformDependent0.hasDirectByteBufferAddress(buffer);
+    }
+
+    /**
+     * Obtain the native memory address of the given direct byte buffer, or throw an exception if it's not possible.
+     * @param buffer The buffer to get the native memory address for.
+     * @return The native memory address of the give buffer.
+     */
     public static long directBufferAddress(ByteBuffer buffer) {
         return PlatformDependent0.directBufferAddress(buffer);
     }
@@ -627,6 +695,30 @@ public final class PlatformDependent {
 
     public static boolean hasVarHandle() {
         return VAR_HANDLE;
+    }
+
+    static boolean hasJctoolsVarHandle() {
+        return javaVersion() >= 11;
+    }
+
+    /**
+     * {@code true} if {@code VarHandle} should be used for multi-byte access.
+     *
+     * The multi-byte access strategy is determined as follows:
+     * 1) If the platform supports unaligned access natively, use {@code Unsafe} as the fastest option.
+     * 2) Otherwise, if {@code VarHandle} is available, use it as a fallback.
+     * 3) Otherwise, fall back to manual byte-by-byte access.
+     */
+    public static boolean useVarHandleForMultiByteAccess() {
+        return !isUnaligned() && VAR_HANDLE;
+    }
+
+    /**
+     * {@code true} if multi-byte access at arbitrary offsets is possible, either natively through {@code Unsafe}
+     * or via {@code VarHandle} where the JVM handles alignment and byte ordering internally.
+     */
+    public static boolean canUnalignedAccess() {
+        return isUnaligned() || VAR_HANDLE;
     }
 
     public static VarHandle findVarHandleOfIntField(MethodHandles.Lookup lookup, Class<?> type, String fieldName) {
@@ -961,75 +1053,6 @@ public final class PlatformDependent {
         PlatformDependent0.setMemory(address, bytes, value);
     }
 
-    /**
-     * Allocate a new {@link ByteBuffer} with the given {@code capacity}. {@link ByteBuffer}s allocated with
-     * this method <strong>MUST</strong> be deallocated via {@link #freeDirectNoCleaner(ByteBuffer)}.
-     */
-    public static ByteBuffer allocateDirectNoCleaner(int capacity) {
-        assert USE_DIRECT_BUFFER_NO_CLEANER;
-
-        incrementMemoryCounter(capacity);
-        try {
-            return PlatformDependent0.allocateDirectNoCleaner(capacity);
-        } catch (Throwable e) {
-            decrementMemoryCounter(capacity);
-            throwException(e);
-            return null;
-        }
-    }
-
-    /**
-     * Allocate a new {@link ByteBuffer} with the given {@code capacity}, inside a {@link CleanableDirectBuffer}.
-     * The {@link ByteBuffer} <strong>MUST</strong> be deallocated via the {@link CleanableDirectBuffer#clean()}
-     * of the returned {@link CleanableDirectBuffer} object.
-     */
-    public static CleanableDirectBuffer allocateDirectBufferNoCleaner(int capacity) {
-        assert USE_DIRECT_BUFFER_NO_CLEANER;
-        return DIRECT_CLEANER.allocate(capacity);
-    }
-
-    /**
-     * Reallocate a new {@link ByteBuffer} with the given {@code capacity}. {@link ByteBuffer}s reallocated with
-     * this method <strong>MUST</strong> be deallocated via {@link #freeDirectNoCleaner(ByteBuffer)}.
-     */
-    public static ByteBuffer reallocateDirectNoCleaner(ByteBuffer buffer, int capacity) {
-        assert USE_DIRECT_BUFFER_NO_CLEANER;
-
-        int len = capacity - buffer.capacity();
-        incrementMemoryCounter(len);
-        try {
-            return PlatformDependent0.reallocateDirectNoCleaner(buffer, capacity);
-        } catch (Throwable e) {
-            decrementMemoryCounter(len);
-            throwException(e);
-            return null;
-        }
-    }
-
-    /**
-     * Reallocate a new {@link ByteBuffer} with the given {@code capacity}.
-     * The {@link ByteBuffer} is given as wrapped in its associated {@link CleanableDirectBuffer},
-     * and a new {@link CleanableDirectBuffer} instance will be returned.
-     * The {@link ByteBuffer}s reallocated with this method <strong>MUST</strong> be deallocated
-     * via the {@link CleanableDirectBuffer#clean()} method on the returned object.
-     */
-    public static CleanableDirectBuffer reallocateDirectBufferNoCleaner(CleanableDirectBuffer buffer, int capacity) {
-        assert USE_DIRECT_BUFFER_NO_CLEANER;
-        return ((DirectCleaner) DIRECT_CLEANER).reallocate(buffer, capacity);
-    }
-
-    /**
-     * This method <strong>MUST</strong> only be called for {@link ByteBuffer}s that were allocated via
-     * {@link #allocateDirectNoCleaner(int)}.
-     */
-    public static void freeDirectNoCleaner(ByteBuffer buffer) {
-        assert USE_DIRECT_BUFFER_NO_CLEANER;
-
-        int capacity = buffer.capacity();
-        PlatformDependent0.freeMemory(PlatformDependent0.directBufferAddress(buffer));
-        decrementMemoryCounter(capacity);
-    }
-
     public static boolean hasAlignDirectByteBuffer() {
         return hasUnsafe() || PlatformDependent0.hasAlignSliceMethod();
     }
@@ -1064,7 +1087,28 @@ public final class PlatformDependent {
         }
     }
 
-    private static void incrementMemoryCounter(int capacity) {
+    public static ByteBuffer absolutePut(ByteBuffer dst, int dstOffset, byte[] src, int srcOffset, int length) {
+        if (PlatformDependent0.hasAbsolutePutArrayMethod()) {
+            return PlatformDependent0.absolutePut(dst, dstOffset, src, srcOffset, length);
+        } else {
+            ByteBuffer tmp = (ByteBuffer) dst.duplicate().clear().position(dstOffset).limit(dstOffset + length);
+            tmp.put(ByteBuffer.wrap(src, srcOffset, length));
+            return dst;
+        }
+    }
+
+    public static ByteBuffer absolutePut(ByteBuffer dst, int dstOffset, ByteBuffer src, int srcOffset, int length) {
+        if (PlatformDependent0.hasAbsolutePutBufferMethod()) {
+            return PlatformDependent0.absolutePut(dst, dstOffset, src, srcOffset, length);
+        } else {
+            ByteBuffer a = (ByteBuffer) dst.duplicate().clear().position(dstOffset).limit(dstOffset + length);
+            ByteBuffer b = (ByteBuffer) src.duplicate().clear().position(srcOffset).limit(srcOffset + length);
+            a.put(b);
+            return dst;
+        }
+    }
+
+    static void incrementMemoryCounter(int capacity) {
         if (DIRECT_MEMORY_COUNTER != null) {
             long newUsedMemory = DIRECT_MEMORY_COUNTER.addAndGet(capacity);
             if (newUsedMemory > DIRECT_MEMORY_LIMIT) {
@@ -1076,7 +1120,7 @@ public final class PlatformDependent {
         }
     }
 
-    private static void decrementMemoryCounter(int capacity) {
+    static void decrementMemoryCounter(int capacity) {
         if (DIRECT_MEMORY_COUNTER != null) {
             long usedMemory = DIRECT_MEMORY_COUNTER.addAndGet(-capacity);
             assert usedMemory >= 0;
@@ -1084,7 +1128,7 @@ public final class PlatformDependent {
     }
 
     public static boolean useDirectBufferNoCleaner() {
-        return USE_DIRECT_BUFFER_NO_CLEANER;
+        return CLEANER instanceof DirectCleaner;
     }
 
     /**
@@ -1248,13 +1292,51 @@ public final class PlatformDependent {
         }
 
         static <T> Queue<T> newChunkedMpscQueue(final int chunkSize, final int capacity) {
-            return USE_MPSC_CHUNKED_ARRAY_QUEUE ? new MpscChunkedArrayQueue<T>(chunkSize, capacity)
-                    : new MpscChunkedAtomicArrayQueue<T>(chunkSize, capacity);
+            if (USE_MPSC_CHUNKED_ARRAY_QUEUE) {
+                return new MpscChunkedArrayQueue<T>(chunkSize, capacity);
+            }
+            return hasJctoolsVarHandle() ?
+                    VarHandleQueueHolder.newMpscChunkedQueue(chunkSize, capacity) :
+                    new MpscChunkedAtomicArrayQueue<T>(chunkSize, capacity);
         }
 
         static <T> Queue<T> newMpscQueue() {
-            return USE_MPSC_CHUNKED_ARRAY_QUEUE ? new MpscUnboundedArrayQueue<T>(MPSC_CHUNK_SIZE)
-                                                : new MpscUnboundedAtomicArrayQueue<T>(MPSC_CHUNK_SIZE);
+            if (USE_MPSC_CHUNKED_ARRAY_QUEUE) {
+                return new MpscUnboundedArrayQueue<T>(MPSC_CHUNK_SIZE);
+            }
+            return hasJctoolsVarHandle() ?
+                    VarHandleQueueHolder.newMpscUnboundedQueue(MPSC_CHUNK_SIZE) :
+                    new MpscUnboundedAtomicArrayQueue<T>(MPSC_CHUNK_SIZE);
+        }
+    }
+
+    private static final class VarHandleQueueHolder {
+        static <T> Queue<T> newMpscChunkedQueue(final int chunkSize, final int capacity) {
+            return new MpscChunkedVarHandleArrayQueue<T>(chunkSize, capacity);
+        }
+
+        static <T> Queue<T> newMpscUnboundedQueue(final int chunkSize) {
+            return new MpscUnboundedVarHandleArrayQueue<T>(chunkSize);
+        }
+
+        static <T> Queue<T> newSpscQueue() {
+            return new SpscLinkedVarHandleQueue<T>();
+        }
+
+        static <T> Queue<T> newSpscUnboundedQueue(final int chunkSize) {
+            return new SpscUnboundedVarHandleArrayQueue<T>(chunkSize);
+        }
+
+        static <T> Queue<T> newFixedMpscQueue(final int capacity) {
+            return new MpscVarHandleArrayQueue<T>(capacity);
+        }
+
+        static <T> Queue<T> newFixedMpscUnpaddedQueue(final int capacity) {
+            return new MpscVarHandleUnpaddedArrayQueue<T>(capacity);
+        }
+
+        static <T> Queue<T> newFixedMpmcQueue(final int capacity) {
+            return new MpmcVarHandleArrayQueue<T>(capacity);
         }
     }
 
@@ -1289,7 +1371,28 @@ public final class PlatformDependent {
      * consumer (one thread!).
      */
     public static <T> Queue<T> newSpscQueue() {
-        return hasUnsafe() ? new SpscLinkedQueue<T>() : new SpscLinkedAtomicQueue<T>();
+        if (hasUnsafe()) {
+            return new SpscLinkedQueue<T>();
+        }
+        return hasJctoolsVarHandle() ?
+                VarHandleQueueHolder.newSpscQueue() :
+                new SpscLinkedAtomicQueue<T>();
+    }
+
+    /**
+     * Create a new unbounded {@link Queue} which is safe to use for single producer (one thread!) and a single
+     * consumer (one thread!).
+     * The queue grows in units of the given chunk size.
+     *
+     * @param chunkSize the number of elements per chunk; rounded up to a power of two.
+     */
+    public static <T> Queue<T> newChunkedSpscQueue(final int chunkSize) {
+        if (hasUnsafe()) {
+            return new SpscUnboundedArrayQueue<T>(chunkSize);
+        }
+        return hasJctoolsVarHandle() ?
+                VarHandleQueueHolder.<T>newSpscUnboundedQueue(chunkSize) :
+                new SpscUnboundedAtomicArrayQueue<T>(chunkSize);
     }
 
     /**
@@ -1297,7 +1400,12 @@ public final class PlatformDependent {
      * consumer (one thread!) with the given fixes {@code capacity}.
      */
     public static <T> Queue<T> newFixedMpscQueue(int capacity) {
-        return hasUnsafe() ? new MpscArrayQueue<T>(capacity) : new MpscAtomicArrayQueue<T>(capacity);
+        if (hasUnsafe()) {
+            return new MpscArrayQueue<T>(capacity);
+        }
+        return hasJctoolsVarHandle() ?
+                VarHandleQueueHolder.newFixedMpscQueue(capacity) :
+                new MpscAtomicArrayQueue<T>(capacity);
     }
 
     /**
@@ -1306,7 +1414,12 @@ public final class PlatformDependent {
      * This should be preferred to {@link #newFixedMpscQueue(int)} when the queue is not to be heavily contended.
      */
     public static <T> Queue<T> newFixedMpscUnpaddedQueue(int capacity) {
-        return hasUnsafe() ? new MpscUnpaddedArrayQueue<T>(capacity) : new MpscAtomicUnpaddedArrayQueue<T>(capacity);
+        if (hasUnsafe()) {
+            return new MpscUnpaddedArrayQueue<T>(capacity);
+        }
+        return hasJctoolsVarHandle() ?
+                VarHandleQueueHolder.newFixedMpscUnpaddedQueue(capacity) :
+                new MpscAtomicUnpaddedArrayQueue<T>(capacity);
     }
 
     /**
@@ -1314,7 +1427,12 @@ public final class PlatformDependent {
      * consumers with the given fixes {@code capacity}.
      */
     public static <T> Queue<T> newFixedMpmcQueue(int capacity) {
-        return hasUnsafe() ? new MpmcArrayQueue<T>(capacity) : new MpmcAtomicArrayQueue<T>(capacity);
+        if (hasUnsafe()) {
+            return new MpmcArrayQueue<T>(capacity);
+        }
+        return hasJctoolsVarHandle() ?
+                VarHandleQueueHolder.newFixedMpmcQueue(capacity) :
+                new MpmcAtomicArrayQueue<T>(capacity);
     }
 
     /**
@@ -1352,6 +1470,37 @@ public final class PlatformDependent {
     @Deprecated
     public static Random threadLocalRandom() {
         return ThreadLocalRandom.current();
+    }
+
+    public static void splittableRandomNextBytes(SplittableRandom rng, byte[] data) {
+        if (javaVersion() >= 10) {
+            PlatformDependent0.splittableRandomNextBytes(rng, data);
+        } else {
+            splittableRandomNextBytesFallback(rng, data);
+        }
+    }
+
+    /**
+     * Fills {@code data} the way {@code SplittableRandom.nextBytes(byte[])} (Java 10+) does.
+     */
+    static void splittableRandomNextBytesFallback(SplittableRandom rng, byte[] data) {
+        int i = 0;
+        int len = data.length;
+        int longs = len >>> 3;
+        while (longs-- > 0) {
+            long val = rng.nextLong();
+            for (int j = 0; j < Long.BYTES; j++) {
+                data[i++] = (byte) val;
+                val = val >>> Byte.SIZE;
+            }
+        }
+        if (i < len) {
+            long val = rng.nextLong();
+            for (; i < len; i++) {
+                data[i] = (byte) val;
+                val = val >>> Byte.SIZE;
+            }
+        }
     }
 
     private static boolean isWindows0() {
@@ -1431,16 +1580,6 @@ public final class PlatformDependent {
         return vmName.equals("IKVM.NET");
     }
 
-    private static Pattern getMaxDirectMemorySizeArgPattern() {
-        // Pattern's is immutable so it's always safe published
-        Pattern pattern = MAX_DIRECT_MEMORY_SIZE_ARG_PATTERN;
-        if (pattern == null) {
-            pattern = Pattern.compile("\\s*-XX:MaxDirectMemorySize\\s*=\\s*([0-9]+)\\s*([kKmMgG]?)\\s*$");
-            MAX_DIRECT_MEMORY_SIZE_ARG_PATTERN =  pattern;
-        }
-        return pattern;
-    }
-
     /**
      * Compute an estimate of the maximum amount of direct memory available to this JVM.
      * <p>
@@ -1457,48 +1596,8 @@ public final class PlatformDependent {
             return maxDirectMemory;
         }
 
-        try {
-            // Now try to get the JVM option (-XX:MaxDirectMemorySize) and parse it.
-            // Note that we are using reflection because Android doesn't have these classes.
-            ClassLoader systemClassLoader = getSystemClassLoader();
-            Class<?> mgmtFactoryClass = Class.forName(
-                    "java.lang.management.ManagementFactory", true, systemClassLoader);
-            Class<?> runtimeClass = Class.forName(
-                    "java.lang.management.RuntimeMXBean", true, systemClassLoader);
-
-            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            MethodHandle getRuntime = lookup.findStatic(
-                    mgmtFactoryClass, "getRuntimeMXBean", methodType(runtimeClass));
-            MethodHandle getInputArguments = lookup.findVirtual(
-                    runtimeClass, "getInputArguments", methodType(List.class));
-            List<String> vmArgs = (List<String>) getInputArguments.invoke(getRuntime.invoke());
-
-            Pattern maxDirectMemorySizeArgPattern = getMaxDirectMemorySizeArgPattern();
-
-            for (int i = vmArgs.size() - 1; i >= 0; i --) {
-                Matcher m = maxDirectMemorySizeArgPattern.matcher(vmArgs.get(i));
-                if (!m.matches()) {
-                    continue;
-                }
-
-                maxDirectMemory = Long.parseLong(m.group(1));
-                switch (m.group(2).charAt(0)) {
-                    case 'k': case 'K':
-                        maxDirectMemory *= 1024;
-                        break;
-                    case 'm': case 'M':
-                        maxDirectMemory *= 1024 * 1024;
-                        break;
-                    case 'g': case 'G':
-                        maxDirectMemory *= 1024 * 1024 * 1024;
-                        break;
-                    default:
-                        break;
-                }
-                break;
-            }
-        } catch (Throwable ignored) {
-            // Ignore
+        if (!isAndroid() && !ignoreMaxDirectMemorySize()) {
+            maxDirectMemory = RuntimeJvmArgs.parseMaxDirectMemorySize(maxDirectMemory);
         }
 
         if (maxDirectMemory <= 0) {
@@ -1509,6 +1608,10 @@ public final class PlatformDependent {
         }
 
         return maxDirectMemory;
+    }
+
+    private static boolean ignoreMaxDirectMemorySize() {
+        return SystemPropertyUtil.getBoolean("io.netty.ignoreMaxDirectMemorySize", false);
     }
 
     private static File tmpdir0() {
