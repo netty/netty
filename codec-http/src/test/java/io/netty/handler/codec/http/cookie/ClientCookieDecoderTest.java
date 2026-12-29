@@ -180,14 +180,18 @@ public class ClientCookieDecoderTest {
     public void testDecodingLongDates() {
         Calendar cookieDate = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
         cookieDate.set(9999, Calendar.DECEMBER, 31, 23, 59, 59);
-        long expectedMaxAge = (cookieDate.getTimeInMillis() - System
-                .currentTimeMillis()) / 1000;
+        cookieDate.set(Calendar.MILLISECOND, 0);
+        long date = cookieDate.getTimeInMillis();
 
         String source = "Format=EU; expires=Fri, 31-Dec-9999 23:59:59 GMT; path=/";
 
+        long before = System.currentTimeMillis();
         Cookie cookie = ClientCookieDecoder.STRICT.decode(source);
+        long after = System.currentTimeMillis();
 
-        assertTrue(Math.abs(expectedMaxAge - cookie.maxAge()) < 2);
+        // The decoder rounds up to whole seconds.
+        assertTrue(cookie.maxAge() >= (date - after) / 1000);
+        assertTrue(cookie.maxAge() <= (date - before) / 1000 + 1);
     }
 
     @Test
