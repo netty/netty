@@ -79,6 +79,38 @@ public abstract class AbstractByteBufAllocatorTest<T extends AbstractByteBufAllo
     }
 
     @Test
+    public void testCalculateNewCapacityOverThreshold() {
+        testCalculateNewCapacityOverThreshold(newAllocator(true));
+        testCalculateNewCapacityOverThreshold(newAllocator(false));
+    }
+
+    private static void testCalculateNewCapacityOverThreshold(ByteBufAllocator allocator) {
+        final int mib = 1024 * 1024;
+        // Below 32 MiB the capacity grows in steps of the threshold.
+        assertEquals(20 * mib, allocator.calculateNewCapacity(16 * mib + 1, Integer.MAX_VALUE));
+        assertEquals(32 * mib, allocator.calculateNewCapacity(32 * mib - 1, Integer.MAX_VALUE));
+        // Above that the steps grow with the capacity.
+        assertEquals(40 * mib, allocator.calculateNewCapacity(32 * mib + 1, Integer.MAX_VALUE));
+        assertEquals(1280 * mib, allocator.calculateNewCapacity(1024 * mib + 1, Integer.MAX_VALUE));
+        // Smaller steps are used when getting close to the maxCapacity, which is never exceeded.
+        assertEquals(68 * mib, allocator.calculateNewCapacity(64 * mib + 1, 70 * mib));
+        assertEquals(70 * mib, allocator.calculateNewCapacity(68 * mib + 1, 70 * mib));
+        assertEquals(1920 * mib, allocator.calculateNewCapacity(1792 * mib + 1, Integer.MAX_VALUE));
+        assertEquals(Integer.MAX_VALUE, allocator.calculateNewCapacity(Integer.MAX_VALUE, Integer.MAX_VALUE));
+    }
+
+    @Test
+    public void testExpansionsGrowLogarithmically() {
+        ByteBufAllocator allocator = newAllocator(true);
+        int expansions = 0;
+        for (int capacity = 256; capacity < 1024 * 1024 * 1024; expansions++) {
+            capacity = allocator.calculateNewCapacity(capacity + 1, Integer.MAX_VALUE);
+        }
+        // Expanding by a constant 4 MiB would need more than 250 expansions.
+        assertTrue(expansions < 50, "expansions: " + expansions);
+    }
+
+    @Test
     public void testUnsafeHeapBufferAndUnsafeDirectBuffer() {
         T allocator = newUnpooledAllocator();
         ByteBuf directBuffer = allocator.directBuffer();

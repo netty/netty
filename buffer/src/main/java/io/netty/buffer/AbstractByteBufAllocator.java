@@ -242,13 +242,20 @@ public abstract class AbstractByteBufAllocator implements ByteBufAllocator {
             return threshold;
         }
 
-        // If over threshold, do not double but just increase by threshold.
+        // If over threshold, do not double but round up to the next step. The step is a quarter of the largest power of
+        // two that fits into minNewCapacity, and at least threshold. A constant step would make appending n bytes to a
+        // buffer copy O(n^2) bytes, as every expansion copies everything that was written before.
         if (minNewCapacity > threshold) {
-            int newCapacity = minNewCapacity / threshold * threshold;
-            if (newCapacity > maxCapacity - threshold) {
+            int step = Math.max(threshold, Integer.highestOneBit(minNewCapacity) >>> 2);
+            // Use smaller steps when getting close to maxCapacity, so we do not jump to it too early.
+            while (step > threshold && minNewCapacity / step * step > maxCapacity - step) {
+                step >>>= 1;
+            }
+            int newCapacity = minNewCapacity / step * step;
+            if (newCapacity > maxCapacity - step) {
                 newCapacity = maxCapacity;
             } else {
-                newCapacity += threshold;
+                newCapacity += step;
             }
             return newCapacity;
         }
