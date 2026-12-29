@@ -688,9 +688,9 @@ public class ParameterizedSslHandlerTest {
                         }
                     }).connect(sc.localAddress()).get();
 
-            serverLatch.await();
+            assertTrue(serverLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverLatch");
             assertEquals(expectedContent, serverQueue.toString());
-            clientLatch.await();
+            assertTrue(clientLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for clientLatch");
             assertEquals(expectedContent, clientQueue.toString());
         } finally {
             if (cc != null) {
