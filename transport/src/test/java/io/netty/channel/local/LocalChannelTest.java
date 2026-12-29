@@ -70,7 +70,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class LocalChannelTest {
 
@@ -782,16 +781,11 @@ public class LocalChannelTest {
                                     public void run() {
                                         // The point of this test is to write while the peer is closed, so we should
                                         // ensure the peer is actually closed before we write.
-                                        int waitCount = 0;
-                                        while (ccCpy.isOpen()) {
-                                            try {
-                                                Thread.sleep(50);
-                                            } catch (InterruptedException ignored) {
-                                                // ignored
-                                            }
-                                            if (++waitCount > 5) {
-                                                fail();
-                                            }
+                                        // closeFuture is completed by the event loop of ccCpy (group1), which is
+                                        // not this one, so blocking here can not dead-lock. If the wait times out
+                                        // we skip the write and writeFailLatch reports the failure.
+                                        if (!ccCpy.closeFuture().awaitUninterruptibly(5, SECONDS)) {
+                                            return;
                                         }
                                         serverChannelCpy.writeAndFlush(data2.retainedDuplicate(),
                                                                        serverChannelCpy.newPromise())
