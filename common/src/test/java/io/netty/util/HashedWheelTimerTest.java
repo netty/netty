@@ -324,21 +324,32 @@ public class HashedWheelTimerTest {
         timer.stop();
     }
 
-    @Test()
+    @Test
+    @org.junit.jupiter.api.Timeout(value = 30, unit = TimeUnit.SECONDS)
     public void reportPendingTimeouts() throws InterruptedException {
         final CountDownLatch latch = new CountDownLatch(1);
         final HashedWheelTimer timer = new HashedWheelTimer();
-        final Timeout t1 = timer.newTimeout(createNoOpTimerTask(), 100, TimeUnit.MINUTES);
-        final Timeout t2 = timer.newTimeout(createNoOpTimerTask(), 100, TimeUnit.MINUTES);
-        timer.newTimeout(createCountDownLatchTimerTask(latch), 90, TimeUnit.MILLISECONDS);
+        try {
+            final Timeout t1 = timer.newTimeout(createNoOpTimerTask(), 100, TimeUnit.MINUTES);
+            final Timeout t2 = timer.newTimeout(createNoOpTimerTask(), 100, TimeUnit.MINUTES);
 
-        assertEquals(3, timer.pendingTimeouts());
-        t1.cancel();
-        t2.cancel();
-        latch.await();
+            assertEquals(2, timer.pendingTimeouts());
+            t1.cancel();
+            t2.cancel();
 
-        assertEquals(0, timer.pendingTimeouts());
-        timer.stop();
+            // Schedule a task that expires, so we know the worker thread processed at least one more tick.
+            timer.newTimeout(createCountDownLatchTimerTask(latch), 90, TimeUnit.MILLISECONDS);
+            latch.await();
+
+            // Cancelled timeouts are only removed by the worker thread, so do not assume exactly when that happens.
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (timer.pendingTimeouts() != 0 && System.nanoTime() - deadline < 0) {
+                Thread.sleep(10);
+            }
+            assertEquals(0, timer.pendingTimeouts());
+        } finally {
+            timer.stop();
+        }
     }
 
     @Test
