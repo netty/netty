@@ -23,6 +23,9 @@ final class PendingOpMap {
     private static final long HASH_MULTIPLIER = 0x9E3779B97F4A7C15L;
     private static final long EMPTY = 0;
     private static final long TOMBSTONE = 1;
+    // The sequences before are reserved for the internal tokens of IoUringIoHandler (EVENTFD_TOKEN, RINGFD_TOKEN and
+    // WAKEUP_TIMEOUT_TOKEN), so we must never hand them out. Increase it if another one is added.
+    static final long FIRST_SEQUENCE = 4;
 
     private long[] tokens;
     private int[] registrationIds;
@@ -32,7 +35,7 @@ final class PendingOpMap {
     private int maxSize;
     private int size;
     private int tombstones;
-    private final AtomicLong nextSequence = new AtomicLong(3);
+    private final AtomicLong nextSequence = new AtomicLong(FIRST_SEQUENCE);
 
     PendingOpMap(int initialCapacity) {
         tokens = new long[initialCapacity];
@@ -46,7 +49,7 @@ final class PendingOpMap {
     long nextToken() {
         long sequence = nextSequence.getAndIncrement();
         if (sequence <= 0) {
-            // Monotonic sequence starting at 3; ~29k years to exhaust positive long space at 10M/s,
+            // Monotonic sequence starting at FIRST_SEQUENCE; ~29k years to exhaust positive long space at 10M/s,
             // so overflow is purely theoretical.
             throw new IllegalStateException("slow path sequence overflow");
         }

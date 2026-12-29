@@ -15,12 +15,15 @@
  */
 package io.netty.channel.uring;
 
+import io.netty.channel.EventLoop;
+import io.netty.channel.EventLoopGroup;
 import io.netty.channel.IoEvent;
 import io.netty.channel.IoHandler;
 import io.netty.channel.IoHandlerContext;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.IoRegistration;
 import io.netty.channel.ManualIoEventLoop;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.unix.FileDescriptor;
 import io.netty.util.concurrent.ThreadAwareExecutor;
 import org.junit.jupiter.api.BeforeAll;
@@ -37,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -134,6 +138,90 @@ public class IoUringIoHandlerTest {
         handler.initialize();
         handler.prepareToDestroy();
         handler.destroy();
+    }
+
+    @Test
+    public void testMinWaitTimeoutOptions() {
+        IoUringIoHandlerConfig config = new IoUringIoHandlerConfig();
+        assertEquals(0, config.getMinWaitTimeout(TimeUnit.MICROSECONDS));
+        assertEquals(1, config.getMinWaitBatchSize());
+
+        assertThrows(IllegalArgumentException.class, () -> config.setMinWaitTimeout(-1, TimeUnit.MILLISECONDS, 2));
+        // A batch of 1 would never wait.
+        assertThrows(IllegalArgumentException.class, () -> config.setMinWaitTimeout(1, TimeUnit.MILLISECONDS, 1));
+        // Less than a microsecond.
+        assertThrows(IllegalArgumentException.class, () -> config.setMinWaitTimeout(1, TimeUnit.NANOSECONDS, 2));
+        // More than Integer.MAX_VALUE microseconds.
+        assertThrows(IllegalArgumentException.class, () -> config.setMinWaitTimeout(1, TimeUnit.DAYS, 2));
+        // Failed calls must not change anything.
+        assertEquals(0, config.getMinWaitTimeout(TimeUnit.MICROSECONDS));
+        assertEquals(1, config.getMinWaitBatchSize());
+
+        config.setMinWaitTimeout(2, TimeUnit.MILLISECONDS, 16);
+        assertEquals(2000, config.getMinWaitTimeout(TimeUnit.MICROSECONDS));
+        assertEquals(16, config.getMinWaitBatchSize());
+
+        if (IoUring.isMinWaitTimeoutSupported()) {
+            IoHandler handler = IoUringIoHandler.newFactory(config.setRingSize(4)).newHandler(
+                    new ThreadAwareExecutor() {
+                        @Override
+                        public boolean isExecutorThread(Thread thread) {
+                            return false;
+                        }
+
+                        @Override
+                        public void execute(Runnable command) {
+                            command.run();
+                        }
+                    });
+            handler.initialize();
+            handler.prepareToDestroy();
+            handler.destroy();
+
+            // Without IORING_SETUP_DEFER_TASKRUN the kernel may not wake up for a single completion after the
+            // minimum wait time, so we don't allow it.
+            assertThrows(UnsupportedOperationException.class, () -> IoUringIoHandler.newFactory(
+                    new IoUringIoHandlerConfig().setSingleIssuer(false)
+                            .setMinWaitTimeout(2, TimeUnit.MILLISECONDS, 16)));
+        } else {
+            assertThrows(UnsupportedOperationException.class, () -> IoUringIoHandler.newFactory(config));
+        }
+
+        // 0 disables it again.
+        config.setMinWaitTimeout(0, TimeUnit.MILLISECONDS, 16);
+        assertEquals(0, config.getMinWaitTimeout(TimeUnit.MICROSECONDS));
+        assertEquals(1, config.getMinWaitBatchSize());
+    }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    public void testMinWaitTimeoutWakeup() throws Exception {
+        assumeTrue(IoUring.isMinWaitTimeoutSupported());
+        // Use a minimum wait time that is much longer than the test timeout: wakeup() must still make the event loop
+        // return right away, even if there are not enough completions.
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, IoUringIoHandler.newFactory(
+                new IoUringIoHandlerConfig().setMinWaitTimeout(30, TimeUnit.MINUTES, 1024)));
+        try {
+            EventLoop loop = group.next();
+            // Make sure the event loop is started.
+            loop.submit(() -> { }).sync();
+            for (int i = 0; i < 10; i++) {
+                // Tasks that are submitted from another thread.
+                loop.submit(() -> { }).sync();
+                // Scheduled tasks that are scheduled from another thread and need to run before the minimum wait
+                // time expired.
+                loop.schedule(() -> { }, 10, TimeUnit.MILLISECONDS).sync();
+            }
+        } finally {
+            group.shutdownGracefully(0, 0, TimeUnit.SECONDS).sync();
+        }
+    }
+
+    @Test
+    public void testMinWaitTimeoutNeedsRingSizeOfTwo() {
+        assumeTrue(IoUring.isMinWaitTimeoutSupported());
+        assertThrows(IllegalArgumentException.class, () -> IoUringIoHandler.newFactory(
+                new IoUringIoHandlerConfig().setRingSize(1).setMinWaitTimeout(1, TimeUnit.MILLISECONDS, 2)));
     }
 
     @Test
