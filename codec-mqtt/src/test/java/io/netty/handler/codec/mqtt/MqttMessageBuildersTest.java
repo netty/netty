@@ -18,8 +18,11 @@ package io.netty.handler.codec.mqtt;
 
 import io.netty.handler.codec.mqtt.MqttMessageBuilders.PropertiesInitializer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 public class MqttMessageBuildersTest {
 
@@ -42,4 +45,22 @@ public class MqttMessageBuildersTest {
         assertEquals("client1234", clientId);
     }
 
+    @Test
+    public void testConnAckRetainAvailableNotSet() {
+        MqttProperties properties = new MqttMessageBuilders.ConnAckPropertiesBuilder()
+                .assignedClientId("client1234")
+                .build();
+
+        assertNull(properties.getProperty(MqttProperties.RETAIN_AVAILABLE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void testConnAckRetainAvailable(boolean retainAvailable) {
+        MqttProperties properties = new MqttMessageBuilders.ConnAckPropertiesBuilder()
+                .retainAvailable(retainAvailable)
+                .build();
+
+        assertEquals(retainAvailable ? 1 : 0, properties.getProperty(MqttProperties.RETAIN_AVAILABLE).value());
+    }
 }
