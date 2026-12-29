@@ -678,6 +678,7 @@ public class CompositeByteBuf extends AbstractReferenceCountedByteBuf implements
             int localStart = c.idx(start);
             int localLength = Math.min(length, c.endOffset - start);
             // avoid additional checks in AbstractByteBuf case
+            checkUnwrappedIndex(s, localStart, localLength);
             int result = s instanceof AbstractByteBuf
                 ? ((AbstractByteBuf) s).forEachByteAsc0(localStart, localStart + localLength, processor)
                 : s.forEachByte(localStart, localLength, processor);
@@ -704,6 +705,7 @@ public class CompositeByteBuf extends AbstractReferenceCountedByteBuf implements
             int localRStart = c.idx(length + rEnd);
             int localLength = Math.min(length, localRStart), localIndex = localRStart - localLength;
             // avoid additional checks in AbstractByteBuf case
+            checkUnwrappedIndex(s, localIndex, localLength);
             int result = s instanceof AbstractByteBuf
                 ? ((AbstractByteBuf) s).forEachByteDesc0(localRStart - 1, localIndex, processor)
                 : s.forEachByteDesc(localIndex, localLength, processor);
@@ -831,6 +833,17 @@ public class CompositeByteBuf extends AbstractReferenceCountedByteBuf implements
             return c.buf.memoryAddress() + c.adjustment;
         default:
             throw new UnsupportedOperationException();
+        }
+    }
+
+    @Override
+    void checkMemoryBounds(int index, int length) {
+        if (componentCount == 1) {
+            // The memory of a component may be shared with the unwrapped buffer of a derived buffer, which may have
+            // been shrunk after it was added.
+            Component c = components[0];
+            checkUnwrappedIndex(c.buf, c.idx(index), length);
+            c.buf.checkMemoryBounds(c.idx(index), length);
         }
     }
 

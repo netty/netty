@@ -122,6 +122,11 @@ public class ReadOnlyByteBuf extends AbstractDerivedByteBuf {
     }
 
     @Override
+    void checkMemoryBounds(int index, int length) {
+        unwrap().checkMemoryBounds(index, length);
+    }
+
+    @Override
     public ByteBuf discardReadBytes() {
         throw new ReadOnlyBufferException();
     }

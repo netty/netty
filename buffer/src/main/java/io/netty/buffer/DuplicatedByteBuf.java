@@ -116,6 +116,11 @@ public class DuplicatedByteBuf extends AbstractDerivedByteBuf {
     }
 
     @Override
+    void checkMemoryBounds(int index, int length) {
+        unwrap().checkMemoryBounds(index, length);
+    }
+
+    @Override
     public byte getByte(int index) {
         return unwrap().getByte(index);
     }

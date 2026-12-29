@@ -943,6 +943,8 @@ public final class ByteBufUtil {
             writeAsciiString(buffer, writerIndex, (AsciiString) seq, start, end);
             return end - start;
         }
+        // The fast-paths below access the memory directly, so check that it is still backed by the memory.
+        buffer.checkMemoryBounds(writerIndex, reservedBytes);
         if (PlatformDependent.hasUnsafe()) {
             if (buffer.hasArray()) {
                 return unsafeWriteUtf8(buffer.array(), PlatformDependent.byteArrayBaseOffset(),
@@ -968,6 +970,8 @@ public final class ByteBufUtil {
     static void writeAsciiString(AbstractByteBuf buffer, int writerIndex, AsciiString seq, int start, int end) {
         final int begin = seq.arrayOffset() + start;
         final int length = end - start;
+        // The fast-paths below access the memory directly, so check that it is still backed by the memory.
+        buffer.checkMemoryBounds(writerIndex, length);
         if (PlatformDependent.hasUnsafe()) {
             if (buffer.hasArray()) {
                 PlatformDependent.copyMemory(seq.array(), begin,
@@ -1405,6 +1409,7 @@ public final class ByteBufUtil {
         final int offset;
 
         if (src.hasArray()) {
+            src.checkMemoryBounds(readerIndex, len);
             array = src.array();
             offset = src.arrayOffset() + readerIndex;
         } else {
@@ -1466,6 +1471,7 @@ public final class ByteBufUtil {
         }
 
         if (buf.hasArray()) {
+            buf.checkMemoryBounds(start, length);
             int baseOffset = buf.arrayOffset() + start;
             byte[] bytes = buf.array();
             if (copy || baseOffset != 0 || length != bytes.length) {

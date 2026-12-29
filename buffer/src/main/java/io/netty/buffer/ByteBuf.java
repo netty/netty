@@ -2403,6 +2403,17 @@ public abstract class ByteBuf implements ReferenceCounted, Comparable<ByteBuf>, 
     public abstract long memoryAddress();
 
     /**
+     * Checks that {@code length} bytes starting at {@code index}, which were already checked against the bounds of
+     * this buffer, are backed by the memory returned by {@link #array()} or {@link #memoryAddress()}. Buffers that
+     * expose the memory of another buffer must override this, as the other buffer may have been shrunk after they
+     * were created.
+     *
+     * @throws IllegalStateException if the bytes are not backed by the memory anymore.
+     */
+    void checkMemoryBounds(int index, int length) {
+    }
+
+    /**
      * Returns {@code true} if this {@link ByteBuf} implementation is backed by a single memory region.
      * Composite buffer implementations must return false even if they currently hold &le; 1 components.
      * For buffers that return {@code true}, it's guaranteed that a successful call to {@link #discardReadBytes()}

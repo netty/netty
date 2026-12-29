@@ -61,6 +61,11 @@ public class WrappedByteBuf extends ByteBuf {
     }
 
     @Override
+    void checkMemoryBounds(int index, int length) {
+        buf.checkMemoryBounds(index, length);
+    }
+
+    @Override
     public final int capacity() {
         return buf.capacity();
     }

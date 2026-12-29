@@ -1423,6 +1423,31 @@ public abstract class AbstractByteBuf extends ByteBuf {
                 "%s: %d, length: %d (expected: range(0, %d))", indexName, index, fieldLength, capacity));
     }
 
+    /**
+     * Returns {@code index} after checking that {@code fieldLength} bytes starting at it are in the bounds of the
+     * {@code unwrapped} buffer, which a derived buffer shares its memory with. The unwrapped buffer may have been
+     * shrunk after the derived buffer was created, so checking the bounds of the derived buffer is not enough.
+     *
+     * @throws IllegalStateException if the bytes are not in the bounds of the {@code unwrapped} buffer anymore.
+     */
+    static int checkUnwrappedIndex(ByteBuf unwrapped, int index, int fieldLength) {
+        if (checkBounds) {
+            int capacity = unwrapped.capacity();
+            if (isOutOfBoundsTrustedCapacity(index, fieldLength, capacity)) {
+                unwrappedIndexCheckFailed(index, fieldLength, capacity);
+            }
+        }
+        return index;
+    }
+
+    private static void unwrappedIndexCheckFailed(int index, int fieldLength, int capacity) {
+        // The index was already checked against the derived buffer, so the unwrapped buffer must have been shrunk.
+        throw new IllegalStateException(String.format(
+                "index: %d, length: %d (expected: range(0, %d) of the unwrapped buffer, " +
+                        "which might have been shrunk after this derived buffer was created)",
+                index, fieldLength, capacity));
+    }
+
     final void checkIndex0(int index, int fieldLength) {
         if (checkBounds) {
             checkRangeBoundsTrustedCapacity("index", index, fieldLength, capacity());

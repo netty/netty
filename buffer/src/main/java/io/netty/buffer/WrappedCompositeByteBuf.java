@@ -622,6 +622,11 @@ class WrappedCompositeByteBuf extends CompositeByteBuf {
     }
 
     @Override
+    void checkMemoryBounds(int index, int length) {
+        wrapped.checkMemoryBounds(index, length);
+    }
+
+    @Override
     public final int capacity() {
         return wrapped.capacity();
     }
