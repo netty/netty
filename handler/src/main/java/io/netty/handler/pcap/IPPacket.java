@@ -27,7 +27,7 @@ final class IPPacket {
     /**
      * Version + Traffic class + Flow label
      */
-    private static final int IPV6_VERSION_TRAFFIC_FLOW = 60000000;
+    private static final int IPV6_VERSION_TRAFFIC_FLOW = 0x60000000;
 
     private IPPacket() {
         // Prevent outside initialization

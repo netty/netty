@@ -259,6 +259,7 @@ final class Native {
     static final int IORING_FEAT_SUBMIT_STABLE = 1 << 2;
     static final int IORING_FEAT_EXT_ARG = 1 << 8;
     static final int IORING_FEAT_RECVSEND_BUNDLE = 1 << 14;
+    static final int IORING_FEAT_MIN_TIMEOUT = 1 << 15;
     static final int IORING_FEAT_NO_IOWAIT = 1 << 17;
 
     static final int IORING_SQ_NEED_WAKEUP = 1 << 0;
@@ -644,10 +645,11 @@ final class Native {
      * Calls {@code io_uring_enter(...)} with {@code IORING_ENTER_EXT_ARG} and a relative timeout, so the kernel stops
      * waiting for completions once the timeout expires. {@code IORING_ENTER_EXT_ARG} must be part of the
      * {@code flags}. Returns {@code 0} instead of {@code -ETIME} if the timeout expired before anything was submitted
-     * or completed.
+     * or completed. If {@code minWaitUsec} is not {@code 0} it is passed as {@code min_wait_usec}, which is only
+     * supported if {@code IORING_FEAT_MIN_TIMEOUT} is supported.
      */
     static native int ioUringEnterWithTimeout(int ringFd, int toSubmit, int minComplete, int flags,
-                                              long timeoutNanos);
+                                              long timeoutNanos, int minWaitUsec);
 
     static native void eventFdWrite(int fd, long value);
 

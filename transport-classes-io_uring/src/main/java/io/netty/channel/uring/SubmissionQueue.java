@@ -209,8 +209,40 @@ final class SubmissionQueue {
     }
 
     long addEventFdRead(int fd, long bufferAddress, int pos, int limit, long udata) {
-        return enqueueSqe(Native.IORING_OP_READ, (byte) 0, (short) 0, fd, 0, bufferAddress + pos, limit - pos,
+        return addEventFdRead((byte) 0, fd, bufferAddress, pos, limit, udata);
+    }
+
+    private long addEventFdRead(byte flags, int fd, long bufferAddress, int pos, int limit, long udata) {
+        return enqueueSqe(Native.IORING_OP_READ, flags, (short) 0, fd, 0, bufferAddress + pos, limit - pos,
                 0, udata, (short) 0, (short) 0, 0, 0);
+    }
+
+    /**
+     * Add a read of the eventfd, and link an {@code IORING_OP_TIMEOUT} to it that uses the
+     * {@code __kernel_timespec} at {@code timespecAddress}. The timeout is only started once the read completed.
+     * Both are always submitted together, as otherwise the link would be lost.
+     *
+     * @return the {@code udata} of the read.
+     */
+    long addEventFdReadWithLinkedTimeout(int fd, long bufferAddress, int pos, int limit, long udata,
+                                         long timespecAddress, long timeoutUdata) {
+        // Make room for both, so they end up in the same submission.
+        while (remaining() < 2) {
+            if (submit() == 0) {
+                throw new RuntimeException("SQ ring full and no submissions accepted");
+            }
+        }
+        addEventFdRead((byte) Native.IOSQE_LINK, fd, bufferAddress, pos, limit, udata);
+        addTimeout(timespecAddress, timeoutUdata);
+        return udata;
+    }
+
+    // Mimic what liburing does:
+    // https://github.com/axboe/liburing/blob/liburing-2.8/src/include/liburing.h#L654
+    private long addTimeout(long timespecAddress, long udata) {
+        // A count (off) of 0 means it only completes once the timer expired.
+        return enqueueSqe(Native.IORING_OP_TIMEOUT, (byte) 0, (short) 0, -1, 0, timespecAddress, 1, 0,
+                udata, (short) 0, (short) 0, 0, 0);
     }
 
     // Mimic what liburing does:
@@ -228,7 +260,7 @@ final class SubmissionQueue {
     int submit() {
         checkClosed();
         int submit = tail - head;
-        return submit > 0 ? submit(submit, 0, 0, NO_TIMEOUT) : 0;
+        return submit > 0 ? submit(submit, 0, 0, NO_TIMEOUT, 0) : 0;
     }
 
     /**
@@ -259,14 +291,31 @@ final class SubmissionQueue {
      * @return  the number of submitted entries.
      */
     int submitAndGet(long timeoutNanos) {
-        return submitAndGet0(1, timeoutNanos);
+        return submitAndGet0(1, timeoutNanos, 0);
+    }
+
+    /**
+     * Submit entries and wait for up to {@code minWaitUsec} for {@code minComplete} completions. Once
+     * {@code minWaitUsec} expired, this returns as soon as there is at least one completion, or the given timeout
+     * expired. See {@code min_wait_usec} in {@code io_uring_enter(2)}.
+     * <p>
+     * This must only be used if {@link IoUring#isMinWaitTimeoutSupported()} returns {@code true}.
+     *
+     * @param minComplete   the number of completions to wait for during {@code minWaitUsec}.
+     * @param timeoutNanos  the maximum time to wait for a completion, in nanoseconds.
+     * @param minWaitUsec   the time to wait for {@code minComplete} completions, in microseconds.
+     * @return  the number of submitted entries.
+     */
+    int submitAndGet(int minComplete, long timeoutNanos, int minWaitUsec) {
+        assert minWaitUsec > 0;
+        return submitAndGet0(minComplete, timeoutNanos, minWaitUsec);
     }
 
     private int submitAndGet0(int minComplete) {
-        return submitAndGet0(minComplete, NO_TIMEOUT);
+        return submitAndGet0(minComplete, NO_TIMEOUT, 0);
     }
 
-    private int submitAndGet0(int minComplete, long timeoutNanos) {
+    private int submitAndGet0(int minComplete, long timeoutNanos, int minWaitUsec) {
         checkClosed();
         int flags = Native.IORING_ENTER_GETEVENTS;
         if (timeoutNanos != NO_TIMEOUT) {
@@ -274,19 +323,19 @@ final class SubmissionQueue {
         }
         int submit = tail - head;
         if (submit > 0) {
-            return submit(submit, minComplete, flags, timeoutNanos);
+            return submit(submit, minComplete, flags, timeoutNanos, minWaitUsec);
         }
         assert submit == 0;
-        int ret = ioUringEnter(0, minComplete, flags, timeoutNanos);
+        int ret = ioUringEnter(0, minComplete, flags, timeoutNanos, minWaitUsec);
         if (ret < 0) {
             throw new UncheckedIOException(Errors.newIOException("io_uring_enter", ret));
         }
         return ret; // should be 0
     }
 
-    private int submit(int toSubmit, int minComplete, int flags, long timeoutNanos) {
+    private int submit(int toSubmit, int minComplete, int flags, long timeoutNanos, int minWaitUsec) {
         INT_HANDLE.setRelease(kTail, 0, tail);
-        int ret = ioUringEnter(toSubmit, minComplete, flags, timeoutNanos);
+        int ret = ioUringEnter(toSubmit, minComplete, flags, timeoutNanos, minWaitUsec);
         head = (int) INT_HANDLE.getVolatile(kHead, 0); // acquire memory barrier
         if (ret != toSubmit) {
             if (ret < 0) {
@@ -296,17 +345,17 @@ final class SubmissionQueue {
         return ret;
     }
 
-    private int ioUringEnter(int toSubmit, int minComplete, int flags, long timeoutNanos) {
+    private int ioUringEnter(int toSubmit, int minComplete, int flags, long timeoutNanos, int minWaitUsec) {
         int f = enterFlags | flags;
 
         if (IoUring.isSetupSubmitAllSupported()) {
-            return ioUringEnter0(toSubmit, minComplete, f, timeoutNanos);
+            return ioUringEnter0(toSubmit, minComplete, f, timeoutNanos, minWaitUsec);
         }
         // If IORING_SETUP_SUBMIT_ALL is not supported we need to loop until we submitted everything as
         // io_uring_enter(...) will stop submitting once the first inline executed submission fails.
         int submitted = 0;
         for (;;) {
-            int ret = ioUringEnter0(toSubmit, minComplete, f, timeoutNanos);
+            int ret = ioUringEnter0(toSubmit, minComplete, f, timeoutNanos, minWaitUsec);
             if (ret < 0) {
                 return ret;
             }
@@ -327,16 +376,17 @@ final class SubmissionQueue {
         }
     }
 
-    private int ioUringEnter0(int toSubmit, int minComplete, int f, long timeoutNanos) {
+    private int ioUringEnter0(int toSubmit, int minComplete, int f, long timeoutNanos, int minWaitUsec) {
         if (logger.isTraceEnabled()) {
             logger.trace("io_uring_enter(ring={}, enterRing={}, toSubmit={}, minComplete={}, flags={}, " +
-                            "timeoutNanos={}): {}", ringFd, enterRingFd, toSubmit, minComplete, f, timeoutNanos,
-                    toString());
+                            "timeoutNanos={}, minWaitUsec={}): {}", ringFd, enterRingFd, toSubmit, minComplete, f,
+                    timeoutNanos, minWaitUsec, toString());
         }
         if (timeoutNanos == NO_TIMEOUT) {
+            assert minWaitUsec == 0;
             return Native.ioUringEnter(enterRingFd, toSubmit, minComplete, f);
         }
-        return Native.ioUringEnterWithTimeout(enterRingFd, toSubmit, minComplete, f, timeoutNanos);
+        return Native.ioUringEnterWithTimeout(enterRingFd, toSubmit, minComplete, f, timeoutNanos, minWaitUsec);
     }
 
     public int count() {

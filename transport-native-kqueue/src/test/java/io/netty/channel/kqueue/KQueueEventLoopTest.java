@@ -39,7 +39,7 @@ public class KQueueEventLoopTest extends AbstractSingleThreadEventLoopTest {
 
     @Override
     protected EventLoopGroup newEventLoopGroup() {
-        return new KQueueEventLoopGroup();
+        return new KQueueEventLoopGroup(1);
     }
 
     @Override

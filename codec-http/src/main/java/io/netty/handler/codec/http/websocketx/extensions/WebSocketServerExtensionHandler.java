@@ -55,6 +55,11 @@ import java.util.Queue;
 public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
     private static final int DEFAULT_MAX_PIPELINE_DEPTH = 128;
     private final int maxPipelineDepth;
+
+    /**
+     * When set, a request was rejected because of the pipelining limit, and everything that follows it is discarded.
+     */
+    private boolean pipelineDepthExceeded;
     private final List<WebSocketServerExtensionHandshaker> extensionHandshakers;
 
     private final Queue<List<WebSocketServerExtension>> validExtensions = new ArrayDeque<>(4);
@@ -87,6 +92,10 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(msg);
+            return;
+        }
         // JDK type checks vs non-implemented interfaces costs O(N), where
         // N is the number of interfaces already implemented by the concrete type that's being tested.
         // The only requirement for this call is to make HttpRequest(s) implementors to call onHttpRequestChannelRead
@@ -108,34 +117,27 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
     }
 
     /**
-     * This is a method exposed to perform fail-fast checks of user-defined http types.<p>
-     * eg:<br>
-     * If the user has defined a specific {@link HttpRequest} type i.e.{@code CustomHttpRequest} and
-     * {@link #channelRead} can receive {@link LastHttpContent#EMPTY_LAST_CONTENT} {@code msg}
-     * types too, can override it like this:
+     * Handles and forwards a request. Subclasses can call this method directly for a known request type.
+     * Delegate all other messages, including non-request content, to {@link #channelRead} so that
+     * content following a rejected request is discarded.
      * <pre>
      *     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-     *         if (msg != LastHttpContent.EMPTY_LAST_CONTENT) {
-     *             if (msg instanceof CustomHttpRequest) {
-     *                 onHttpRequestChannelRead(ctx, (CustomHttpRequest) msg);
-     *             } else {
-     *                 // if it's handling other HttpRequest types it MUST use onHttpRequestChannelRead again
-     *                 // or have to delegate it to super.channelRead (that can perform redundant checks).
-     *                 // If msg is not implementing HttpRequest, it can call ctx.fireChannelRead(msg) on it
-     *                 // ...
-     *                 super.channelRead(ctx, msg);
-     *             }
+     *         if (msg instanceof CustomHttpRequest) {
+     *             onHttpRequestChannelRead(ctx, (CustomHttpRequest) msg);
      *         } else {
-     *             // given that msg isn't a HttpRequest type we can just skip calling super.channelRead
-     *             ctx.fireChannelRead(msg);
+     *             super.channelRead(ctx, msg);
      *         }
      *     }
      * </pre>
-     * <strong>IMPORTANT:</strong>
-     * It already call {@code super.channelRead(ctx, request)} before returning.
      */
     protected void onHttpRequestChannelRead(ChannelHandlerContext ctx, HttpRequest request) throws Exception {
+        // A subclass may have bypassed the discard check in channelRead.
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(request);
+            return;
+        }
         if (maxPipelineDepth <= validExtensions.size()) {
+            pipelineDepthExceeded = true;
             ReferenceCountUtil.release(request);
             ctx.close();
             throw new HttpPipelineDepthExceededException(maxPipelineDepth);

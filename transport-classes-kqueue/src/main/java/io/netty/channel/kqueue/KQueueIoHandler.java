@@ -83,6 +83,8 @@ public final class KQueueIoHandler implements IoHandler {
     private final LongObjectMap<DefaultKqueueIoRegistration> registrations = new LongObjectHashMap<>(4096);
     private int numChannels;
     private long nextId;
+    // Set once the shutdown started. No new registrations or changes are accepted anymore.
+    private boolean shuttingDown;
 
     // AWAKE:            the event loop is running and will not block without checking for work first.
     // SELECTING:        the event loop is about to block in (or is blocked in) kevent(...).
@@ -342,6 +344,7 @@ public final class KQueueIoHandler implements IoHandler {
 
     @Override
     public void prepareToDestroy() {
+        shuttingDown = true;
         try {
             kqueueWaitNow();
         } catch (IOException e) {
@@ -361,6 +364,7 @@ public final class KQueueIoHandler implements IoHandler {
 
     @Override
     public void destroy() {
+        shuttingDown = true;
         try {
             try {
                 kqueueFd.close();
@@ -378,6 +382,9 @@ public final class KQueueIoHandler implements IoHandler {
     @Override
     public IoRegistration register(IoHandle handle) {
         final KQueueIoHandle kqueueHandle = cast(handle);
+        if (shuttingDown) {
+            throw new IllegalStateException("KQueueIoHandler is shutting down");
+        }
         if (kqueueHandle.ident() == KQUEUE_WAKE_UP_IDENT) {
             throw new IllegalArgumentException("ident " + KQUEUE_WAKE_UP_IDENT + " is reserved for internal usage");
         }
@@ -469,8 +476,9 @@ public final class KQueueIoHandler implements IoHandler {
         }
 
         private void evSet(short filter, short flags, int fflags, long data) {
-            if (cancellationPending) {
-                // This registration was already cancelled but not removed from the map yet, just ignore.
+            if (cancellationPending || shuttingDown) {
+                // This registration was already cancelled but not removed from the map yet, or the handler is
+                // shutting down, just ignore.
                 return;
             }
             changeList.evSet(handle.ident(), filter, flags, fflags, data, id);

@@ -226,7 +226,16 @@ public class SnappyFrameDecoder extends ByteToMessageDecoder {
                             }
                             validateChecksum(checksum, uncompressed, 0, uncompressed.writerIndex());
                         } else {
-                            snappy.decode(in.readSlice(chunkLength - 4), uncompressed);
+                            // Decode exactly the chunk payload, keeping the parent's marks intact.
+                            int end = in.readerIndex() + chunkLength - 4;
+                            int oldWriterIndex = in.writerIndex();
+                            in.writerIndex(end);
+                            try {
+                                snappy.decode(in, uncompressed);
+                            } finally {
+                                // readSlice consumed the entire payload even on partial decode or failure.
+                                in.setIndex(end, oldWriterIndex);
+                            }
                         }
                         out.add(uncompressed);
                         uncompressed = null;
