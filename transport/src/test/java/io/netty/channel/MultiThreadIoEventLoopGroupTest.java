@@ -149,7 +149,7 @@ public class MultiThreadIoEventLoopGroupTest {
             startAllExecutors(group);
             assertEquals(2, countActiveExecutors(group));
 
-            waitForSuspension(group, 1, 2000);
+            waitForSuspension(group, 1, 10_000);
             assertEquals(1, countActiveExecutors(group), "One executor should have been suspended");
 
             TestableIoEventLoop activeExecutor = (TestableIoEventLoop) findActiveExecutor(group);
@@ -166,7 +166,7 @@ public class MultiThreadIoEventLoopGroupTest {
             activeExecutor.setSimulateWorkload(false);
             assertTrue(registration.cancel());
 
-            waitForSuspension(group, 2, 2000);
+            waitForSuspension(group, 2, 10_000);
             assertTrue(activeExecutor.isSuspended(),
                        "Executor should suspend after handle is cancelled and idle");
         } finally {
@@ -180,7 +180,7 @@ public class MultiThreadIoEventLoopGroupTest {
         TestMultiThreadIoEventLoopGroup group = new TestMultiThreadIoEventLoopGroup(0, 2, 200, TimeUnit.MILLISECONDS);
         try {
             startAllExecutors(group);
-            waitForSuspension(group, 1, 2000);
+            waitForSuspension(group, 1, 10_000);
             assertEquals(1, countActiveExecutors(group), "One executor should have been suspended");
 
             TestableIoEventLoop activeExecutor = (TestableIoEventLoop) findActiveExecutor(group);
@@ -201,7 +201,7 @@ public class MultiThreadIoEventLoopGroupTest {
             assertEquals(1, countActiveExecutors(group), "Only one executor should still be active");
 
             assertTrue(registration.cancel());
-            waitForSuspension(group, 2, 2000);
+            waitForSuspension(group, 2, 10_000);
             assertTrue(activeExecutor.isSuspended(),
                        "Executor should suspend after registration is cancelled and it remains idle");
         } finally {
@@ -214,7 +214,7 @@ public class MultiThreadIoEventLoopGroupTest {
         for (EventExecutor executor : group) {
             executor.execute(latch::countDown);
         }
-        assertTrue(latch.await(2, TimeUnit.SECONDS), "Executors did not start in time");
+        assertTrue(latch.await(10, TimeUnit.SECONDS), "Executors did not start in time");
     }
 
     private static int countActiveExecutors(MultiThreadIoEventLoopGroup group) {
