@@ -18,8 +18,8 @@
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 
-$repository=$args[1]
-$branch=$args[2]
+$repository=$args[0]
+$branch=$args[1]
 $url = "git@github.com:" + $repository + ".git"
 # The workspace is uploaded without .git/config, so there is no remote yet.
 git remote add origin $url

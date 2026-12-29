@@ -18,6 +18,7 @@ package io.netty.testsuite_native;
 import io.netty.channel.epoll.Epoll;
 import io.netty.channel.kqueue.KQueue;
 import io.netty.resolver.dns.macos.MacOSDnsServerAddressStreamProvider;
+import io.netty.resolver.dns.windows.WindowsDnsServerAddressStreamProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -34,6 +35,12 @@ public class NativeLoadingTest {
     @EnabledOnOs(OS.MAC)
     public void testNativeLoadingDnsServerAddressStreamProvider() {
         MacOSDnsServerAddressStreamProvider.ensureAvailability();
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    public void testNativeLoadingWindowsDnsServerAddressStreamProvider() {
+        WindowsDnsServerAddressStreamProvider.ensureAvailability();
     }
 
     @Test
