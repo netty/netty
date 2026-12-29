@@ -52,14 +52,16 @@ public class ServerCookieEncoderTest {
         cookie.setSameSite(SameSite.Lax);
         cookie.setPartitioned(true);
 
+        long before = System.currentTimeMillis();
         String encodedCookie = ServerCookieEncoder.STRICT.encode(cookie);
+        long after = System.currentTimeMillis();
 
         Matcher matcher = Pattern.compile(result).matcher(encodedCookie);
         assertTrue(matcher.find());
         Date expiresDate = DateFormatter.parseHttpDate(matcher.group(1));
-        long diff = (expiresDate.getTime() - System.currentTimeMillis()) / 1000;
-        // 2 secs should be fine
-        assertTrue(Math.abs(diff - maxAge) <= 2);
+        // The HTTP date has a precision of one second, so up to 999 ms are lost.
+        assertThat(expiresDate.getTime())
+                .isBetween(before + maxAge * 1000L - 1000, after + maxAge * 1000L);
     }
 
     @Test
