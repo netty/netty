@@ -72,6 +72,8 @@ class HttpDataTest {
 
     static HttpData[] diskData() {
         return new HttpData[]{
+                // starts in memory
+                new MixedFileUpload("test", "", "text/plain", null, CharsetUtil.UTF_8, 10, 100),
                 new MixedAttribute("test", 10, -1),
                 new MixedFileUpload("test", "", "text/plain", null, CharsetUtil.UTF_8, 10, -1),
                 new DiskAttribute("test", 10),
@@ -189,6 +191,24 @@ class HttpDataTest {
 
         httpData.release();
         assertThat(userFile).hasSize(10);
+    }
+
+    @ParameterizedDiskHttpDataTest
+    void testSetContentWithOwnFile(HttpData httpData) throws IOException {
+        httpData.setContent(new ByteArrayInputStream(new byte[] {1, 2, 3}));
+        File file = httpData.getFile();
+        try {
+            httpData.setContent(file);
+            assertThat(httpData.getFile()).isEqualTo(file);
+            assertThat(httpData.length()).isEqualTo(3);
+            assertThat(httpData.get()).containsExactly(1, 2, 3);
+
+            // Like any other file passed to setContent(File), it is not deleted.
+            httpData.release();
+            assertThat(file).hasSize(3);
+        } finally {
+            file.delete();
+        }
     }
 
     @ParameterizedDiskHttpDataTest

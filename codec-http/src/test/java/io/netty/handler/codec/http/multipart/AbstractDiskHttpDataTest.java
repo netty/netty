@@ -20,10 +20,13 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.util.Arrays;
 import java.util.UUID;
@@ -31,6 +34,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import static io.netty.util.CharsetUtil.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -99,7 +103,24 @@ public class AbstractDiskHttpDataTest {
         }
     }
 
+    @Test
+    public void testContentIsKeptWhenTemporaryFileCannotBeCreated(@TempDir File dir) throws Exception {
+        TestHttpData test = new TestHttpData("test", UTF_8, 0);
+        test.baseDirectory = dir.getPath();
+        try {
+            test.setContent(new ByteArrayInputStream(new byte[] {1, 2, 3}));
+            test.baseDirectory = new File(dir, "missing").getPath();
+            assertThrows(IOException.class, () -> test.setContent(new ByteArrayInputStream(new byte[5])));
+            assertEquals(3, test.length());
+            assertArrayEquals(new byte[] {1, 2, 3}, test.get());
+        } finally {
+            test.delete();
+        }
+        assertEquals(0, dir.list().length);
+    }
+
     private static final class TestHttpData extends AbstractDiskHttpData {
+        private String baseDirectory;
 
         private TestHttpData(String name, Charset charset, long size) {
             super(name, charset, size);
@@ -117,7 +138,7 @@ public class AbstractDiskHttpDataTest {
 
         @Override
         protected String getBaseDirectory() {
-            return null;
+            return baseDirectory;
         }
 
         @Override

@@ -101,6 +101,7 @@ public class DeleteFileOnExitHookTest {
 
     @Test
     public void testTooLargeInputStreamContentIsRemoved() {
+        fu.release();
         final DiskFileUpload upload = new DiskFileUpload(
                 "attribute1", "tmp_f.txt", "text/plain", null, null, 2, HOOK_TEST_TMP, true);
         final AtomicReference<File> file = new AtomicReference<File>();
