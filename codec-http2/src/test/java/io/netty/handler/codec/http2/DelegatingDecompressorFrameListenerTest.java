@@ -26,10 +26,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
+import java.util.stream.Stream;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -135,8 +137,15 @@ public class DelegatingDecompressorFrameListenerTest {
         assertThat(endOfStreamCount).isZero();
     }
 
+    static Stream<Arguments> zstdStreamCases() {
+        return Stream.of(
+                Arguments.of(false, true),
+                Arguments.of(true, true),
+                Arguments.of(true, false));
+    }
+
     @ParameterizedTest(name = "truncated={0}, endOfStream={1}")
-    @CsvSource({"false, true", "true, true", "true, false"})
+    @MethodSource("zstdStreamCases")
     public void zstdStreamHandlesEndOfInputAndCancellation(boolean truncated, boolean endOfStream) throws Exception {
         initDecompressor("zstd");
         byte[] compressed;
