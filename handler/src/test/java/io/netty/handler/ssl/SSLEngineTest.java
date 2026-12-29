@@ -3405,14 +3405,16 @@ public abstract class SSLEngineTest {
                     }
                 }
             } else {
-                // getLastAccessedTime() and getCreationTime() are in milliseconds. Wait until the clock has moved past
-                // the creation time, as otherwise a fast resumption (or a coarse clock, e.g. on Windows) records the
-                // same value and we will see test-failures once we go into the reuse branch.
+                // getLastAccessedTime() and getCreationTime() are in milliseconds. Always sleep at least 1ms and then
+                // wait until the clock has moved past the creation time. We can't rely on the creation time alone as
+                // with TLSv1.3 getSession() may still return the handshake session while the session that ends up in
+                // the cache (and is later resumed) is created slightly later. Without this we will see test-failures
+                // once we go into the reuse branch.
                 long creationTime = clientEngine.getSession().getCreationTime();
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (System.currentTimeMillis() <= creationTime && System.nanoTime() - deadline < 0) {
+                do {
                     Thread.sleep(1);
-                }
+                } while (System.currentTimeMillis() <= creationTime && System.nanoTime() - deadline < 0);
 
                 clientEngine.getSession().putValue(key, Boolean.TRUE);
             }
