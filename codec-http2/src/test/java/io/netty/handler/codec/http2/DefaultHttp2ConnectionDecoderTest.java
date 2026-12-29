@@ -492,6 +492,50 @@ public class DefaultHttp2ConnectionDecoderTest {
     }
 
     @Test
+    public void errorAfterReturningBytesOfEarlierFramesShouldNotReturnNegativeBytes() throws Exception {
+        final ByteBuf data = dummyData();
+        final int padding = 10;
+        // The application still holds 100 bytes of earlier frames.
+        final AtomicInteger unconsumed = new AtomicInteger(100 + data.readableBytes() + padding);
+        when(localFlow.unconsumedBytes(eq(stream))).thenAnswer(new Answer<Integer>() {
+            @Override
+            public Integer answer(InvocationOnMock in) {
+                return unconsumed.get();
+            }
+        });
+        when(localFlow.consumeBytes(eq(stream), anyInt())).thenAnswer(new Answer<Boolean>() {
+            @Override
+            public Boolean answer(InvocationOnMock in) {
+                int numBytes = in.getArgument(1);
+                assertThat(numBytes).isNotNegative();
+                unconsumed.addAndGet(-numBytes);
+                return false;
+            }
+        });
+        final Http2Exception error = Http2Exception.streamError(STREAM_ID, Http2Error.INTERNAL_ERROR, "corrupt");
+        when(listener.onDataRead(eq(ctx), eq(STREAM_ID), any(ByteBuf.class), eq(padding), eq(false)))
+                .thenAnswer(new Answer<Integer>() {
+                    @Override
+                    public Integer answer(InvocationOnMock in) throws Throwable {
+                        // Return everything, including the bytes of the earlier frames, and then fail.
+                        localFlow.consumeBytes(stream, unconsumed.get());
+                        throw error;
+                    }
+                });
+        try {
+            try {
+                decode().onDataRead(ctx, STREAM_ID, data, padding, false);
+                fail("Expected an exception");
+            } catch (Http2Exception e) {
+                assertThat(e).isSameAs(error);
+            }
+            assertThat(unconsumed).hasValue(0);
+        } finally {
+            data.release();
+        }
+    }
+
+    @Test
     public void errorDuringDeliveryShouldReturnCorrectNumberOfBytes() throws Exception {
         final ByteBuf data = dummyData();
         final int padding = 10;
