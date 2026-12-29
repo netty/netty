@@ -22,6 +22,7 @@ import io.netty.handler.codec.http.HttpStatusClass;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http2.Http2Connection.Endpoint;
 import io.netty.handler.codec.http2.Http2Headers.PseudoHeaderName;
+import io.netty.util.internal.ThrowableUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
@@ -416,12 +417,11 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                     break;
             }
 
+            // If this throws, the frame exceeded a window and is not delivered. Don't return any bytes here: the bytes
+            // counted towards the window of the stream are returned when the stream is closed.
+            flowController.receiveFlowControlledFrame(stream, data, padding, endOfStream);
             int unconsumedBytes = unconsumedBytes(stream);
             try {
-                flowController.receiveFlowControlledFrame(stream, data, padding, endOfStream);
-                // Update the unconsumed bytes after flow control is applied.
-                unconsumedBytes = unconsumedBytes(stream);
-
                 // If the stream is in an invalid state to receive the frame, throw the error.
                 if (error != null) {
                     throw error;
@@ -436,29 +436,31 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
                 if (endOfStream) {
                     lifecycleManager.closeStreamRemote(stream, ctx.newSucceededFuture());
                 }
-
-                return bytesToReturn;
             } catch (Http2Exception e) {
-                // If an exception happened during delivery, the listener may have returned part
-                // of the bytes before the error occurred. If that's the case, subtract that from
-                // the total processed bytes so that we don't return too many bytes.
-                // The listener may also have returned bytes of earlier frames, so this can be more than the size of
-                // this frame. Never return a negative number of bytes, as that would replace the original error.
-                int delta = unconsumedBytes - unconsumedBytes(stream);
-                bytesToReturn = Math.max(0, bytesToReturn - delta);
+                consumeBytesAfterError(flowController, stream, unconsumedBytes, bytesToReturn, e);
                 throw e;
             } catch (RuntimeException e) {
-                // If an exception happened during delivery, the listener may have returned part
-                // of the bytes before the error occurred. If that's the case, subtract that from
-                // the total processed bytes so that we don't return too many bytes.
-                // The listener may also have returned bytes of earlier frames, so this can be more than the size of
-                // this frame. Never return a negative number of bytes, as that would replace the original error.
-                int delta = unconsumedBytes - unconsumedBytes(stream);
-                bytesToReturn = Math.max(0, bytesToReturn - delta);
+                consumeBytesAfterError(flowController, stream, unconsumedBytes, bytesToReturn, e);
                 throw e;
-            } finally {
-                // If appropriate, return the processed bytes to the flow controller.
-                flowController.consumeBytes(stream, bytesToReturn);
+            }
+            flowController.consumeBytes(stream, bytesToReturn);
+            return bytesToReturn;
+        }
+
+        private void consumeBytesAfterError(Http2LocalFlowController flowController, Http2Stream stream,
+                                            int unconsumedBytes, int bytesToReturn, Exception error) {
+            // If an exception happened during delivery, the listener may have returned part
+            // of the bytes before the error occurred. If that's the case, subtract that from
+            // the total processed bytes so that we don't return too many bytes.
+            // The listener may also have returned bytes of earlier frames, so this can be more than the size of
+            // this frame. Never return a negative number of bytes, as that would replace the original error.
+            int delta = unconsumedBytes - unconsumedBytes(stream);
+            try {
+                flowController.consumeBytes(stream, Math.max(0, bytesToReturn - delta));
+            } catch (Exception e) {
+                if (e != error) {
+                    ThrowableUtil.addSuppressed(error, e);
+                }
             }
         }
 
