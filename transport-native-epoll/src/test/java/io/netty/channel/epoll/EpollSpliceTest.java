@@ -53,6 +53,7 @@ public class EpollSpliceTest {
     }
 
     @Test
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void spliceToSocket() throws Throwable {
         final EchoHandler sh = new EchoHandler();
         final EchoHandler ch = new EchoHandler();
