@@ -734,6 +734,23 @@ public class @K@ObjectHashMap<V> implements @K@ObjectMap<V> {
             return prevValue;
         }
 
+        @Override
+        public boolean equals(Object obj) {
+            if (!(obj instanceof Entry)) {
+                return false;
+            }
+            Entry<?, ?> other = (Entry<?, ?>) obj;
+            V value = getValue();
+            Object otherValue = other.getValue();
+            return getKey().equals(other.getKey()) && (value == null ? otherValue == null : value.equals(otherValue));
+        }
+
+        @Override
+        public int hashCode() {
+            V value = getValue();
+            return getKey().hashCode() ^ (value == null ? 0 : value.hashCode());
+        }
+
         private void verifyExists() {
             if (values[entryIndex] == null) {
                 throw new IllegalStateException("The map entry has been removed");
