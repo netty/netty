@@ -1176,9 +1176,18 @@ public final class ByteBufUtil {
 
     /**
      * Returns max bytes length of UTF8 character sequence of the given length.
+     * <p>
+     * The result overflows if {@code seqLength} is greater than {@code Integer.MAX_VALUE / 3}.
      */
     public static int utf8MaxBytes(final int seqLength) {
         return seqLength * MAX_BYTES_PER_CHAR_UTF8;
+    }
+
+    /**
+     * Returns {@code true} if {@link #utf8MaxBytes(CharSequence)} does not overflow for {@code seq}.
+     */
+    static boolean isUtf8MaxBytesInRange(CharSequence seq) {
+        return seq instanceof AsciiString || seq.length() <= Integer.MAX_VALUE / MAX_BYTES_PER_CHAR_UTF8;
     }
 
     /**
