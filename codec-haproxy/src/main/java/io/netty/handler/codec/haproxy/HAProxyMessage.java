@@ -500,8 +500,8 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
             throw new IllegalArgumentException("invalid port: " + value, e);
         }
 
-        if (port <= 0 || port > 65535) {
-            throw new IllegalArgumentException("invalid port: " + value + " (expected: 1 ~ 65535)");
+        if (port < 0 || port > 65535) {
+            throw new IllegalArgumentException("invalid port: " + value + " (expected: 0 ~ 65535)");
         }
 
         return port;
