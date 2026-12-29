@@ -301,7 +301,7 @@ public class Lz4FrameEncoderTest extends AbstractEncoderTest {
                     });
                 }
             });
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             Throwable writeFailCause = writeFailCauseRef.get();
             assertNotNull(writeFailCause);
             Throwable writeFailCauseCause = writeFailCause.getCause();
