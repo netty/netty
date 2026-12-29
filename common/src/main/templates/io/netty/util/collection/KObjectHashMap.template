@@ -24,7 +24,6 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.NoSuchElementException;
-import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -741,12 +740,15 @@ public class @K@ObjectHashMap<V> implements @K@ObjectMap<V> {
                 return false;
             }
             Entry<?, ?> other = (Entry<?, ?>) obj;
-            return getKey().equals(other.getKey()) && Objects.equals(getValue(), other.getValue());
+            V value = getValue();
+            Object otherValue = other.getValue();
+            return getKey().equals(other.getKey()) && (value == null ? otherValue == null : value.equals(otherValue));
         }
 
         @Override
         public int hashCode() {
-            return getKey().hashCode() ^ Objects.hashCode(getValue());
+            V value = getValue();
+            return getKey().hashCode() ^ (value == null ? 0 : value.hashCode());
         }
 
         private void verifyExists() {
