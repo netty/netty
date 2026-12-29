@@ -216,13 +216,33 @@ public class Http2ConnectionRoundtripTest {
         assertTrue(requestLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
         verify(serverListener).onHeadersRead(any(ChannelHandlerContext.class), eq(3), eq(headers),
                 eq(0), eq(weight), eq(false), eq(0), eq(true));
-        // Wait for some time to see if a go_away or reset frame will be received.
-        Thread.sleep(1000);
+        // Frames are delivered in order, so once the ack of a PING sent after the HEADERS arrives at the client, a
+        // GOAWAY or RST_STREAM the server would have sent in response to the HEADERS must already have been seen.
+        final CountDownLatch pingAckLatch = new CountDownLatch(1);
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock in) {
+                pingAckLatch.countDown();
+                return null;
+            }
+        }).when(clientListener).onPingAckRead(any(ChannelHandlerContext.class), anyLong());
+        runInChannel(clientChannel, new Http2Runnable() {
+            @Override
+            public void run() throws Http2Exception {
+                http2Client.encoder().writePing(ctx(), false, 1L, newPromise());
+                http2Client.flush(ctx());
+            }
+        });
+        assertTrue(pingAckLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
 
         // Verify that no errors have been received.
         verify(serverListener, never()).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(),
                 anyLong(), any(ByteBuf.class));
         verify(serverListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(),
+                anyLong());
+        verify(clientListener, never()).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(),
+                anyLong(), any(ByteBuf.class));
+        verify(clientListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(),
                 anyLong());
 
         // The server will not respond, and so don't wait for graceful shutdown
