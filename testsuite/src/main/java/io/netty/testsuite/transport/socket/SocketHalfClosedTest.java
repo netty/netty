@@ -536,7 +536,20 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             serverChannel = sb.bind().sync().channel();
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
 
-            doneLatch.await();
+            // Use a bounded wait so a hang is reported with the state of both handlers instead of only
+            // as an opaque test timeout.
+            if (!doneLatch.await(10, TimeUnit.SECONDS)) {
+                AssertionError error = new AssertionError("Timed out waiting for completion: allowHalfClosed=" +
+                        allowHalfClosed + ", clientIsLeader=" + clientIsLeader +
+                        ", doneLatch=" + doneLatch.getCount() +
+                        ", followerCloseLatch=" + serverReadExpectedLatch.getCount() +
+                        ", leaderBytesRead=" + leaderHandler.bytesRead +
+                        ", leaderSeenOutputShutdown=" + leaderHandler.seenOutputShutdown +
+                        ", followerBytesRead=" + followerHandler.bytesRead +
+                        ", cause=" + causeRef.get());
+                error.initCause(causeRef.get());
+                throw error;
+            }
             assertNull(causeRef.get());
             assertTrue(leaderHandler.seenOutputShutdown);
         } finally {
@@ -549,12 +562,24 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
         }
     }
 
+    /**
+     * Record the first failure and release everyone waiting on {@code doneLatch}, so the test fails with the
+     * actual cause instead of hanging until the test times out because only some of the countdowns happened.
+     */
+    private static void failAndComplete(AtomicReference<Throwable> causeRef, CountDownLatch doneLatch,
+                                        Throwable cause) {
+        causeRef.compareAndSet(null, cause);
+        while (doneLatch.getCount() > 0) {
+            doneLatch.countDown();
+        }
+    }
+
     private static final class AutoCloseFalseFollower extends SimpleChannelInboundHandler<ByteBuf> {
         private final int expectedBytes;
         private final CountDownLatch followerCloseLatch;
         private final CountDownLatch doneLatch;
         private final AtomicReference<Throwable> causeRef;
-        private int bytesRead;
+        volatile int bytesRead;
 
         AutoCloseFalseFollower(int expectedBytes, CountDownLatch followerCloseLatch, CountDownLatch doneLatch,
                                AtomicReference<Throwable> causeRef) {
@@ -608,8 +633,7 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
 
         private void checkPrematureClose() {
             if (bytesRead < expectedBytes) {
-                causeRef.set(new IllegalStateException("follower premature close"));
-                doneLatch.countDown();
+                failAndComplete(causeRef, doneLatch, new IllegalStateException("follower premature close"));
             }
         }
     }
@@ -619,8 +643,8 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
         private final CountDownLatch followerCloseLatch;
         private final CountDownLatch doneLatch;
         private final AtomicReference<Throwable> causeRef;
-        private int bytesRead;
-        boolean seenOutputShutdown;
+        volatile int bytesRead;
+        volatile boolean seenOutputShutdown;
 
         AutoCloseFalseLeader(int expectedBytes, CountDownLatch followerCloseLatch, CountDownLatch doneLatch,
                              AtomicReference<Throwable> causeRef) {
@@ -638,15 +662,18 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
 
             // We wait here to ensure that we write before we have a chance to process the outbound
             // shutdown event.
-            followerCloseLatch.await();
+            if (!followerCloseLatch.await(5, TimeUnit.SECONDS)) {
+                failAndComplete(causeRef, doneLatch, new IllegalStateException("follower did not close in time"));
+                return;
+            }
 
             // This write should fail, but we should still be allowed to read the peer's data
             ctx.writeAndFlush(buf).addListener(new ChannelFutureListener() {
                 @Override
                 public void operationComplete(ChannelFuture future) throws Exception {
                     if (future.cause() == null) {
-                        causeRef.set(new IllegalStateException("second write should have failed!"));
-                        doneLatch.countDown();
+                        failAndComplete(causeRef, doneLatch,
+                                new IllegalStateException("second write should have failed!"));
                     }
                 }
             });
@@ -681,8 +708,7 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
 
         private void checkPrematureClose() {
             if (bytesRead < expectedBytes || !seenOutputShutdown) {
-                causeRef.set(new IllegalStateException("leader premature close"));
-                doneLatch.countDown();
+                failAndComplete(causeRef, doneLatch, new IllegalStateException("leader premature close"));
             }
         }
     }
