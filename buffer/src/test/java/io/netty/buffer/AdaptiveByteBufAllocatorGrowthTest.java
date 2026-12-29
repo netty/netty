@@ -32,6 +32,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 @Isolated("Uses a large amount of heap memory, so we don't want it to run concurrently with other allocator tests")
 public class AdaptiveByteBufAllocatorGrowthTest {
     private static final int THREAD_COUNT = Math.max(4, NettyRuntime.availableProcessors() * 2);
@@ -73,7 +75,7 @@ public class AdaptiveByteBufAllocatorGrowthTest {
 
         for (int t = 0; t < threadCount; t++) {
             futures.add(THREAD_POOL.submit(() -> {
-                startLatch.await();
+                assertTrue(startLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startLatch");
                 SplittableRandom rng = new SplittableRandom();
                 for (int i = 0; i < 2000; i++) {
                     // Allocate buffers in various sizes.

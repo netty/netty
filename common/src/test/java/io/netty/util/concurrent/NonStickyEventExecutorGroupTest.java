@@ -372,7 +372,7 @@ public class NonStickyEventExecutorGroupTest {
         int tasks = 10000;
         List<Future<?>> futures = new ArrayList<Future<?>>(tasks);
         final CountDownLatch latch = new CountDownLatch(tasks);
-        startLatch.await();
+        assertTrue(startLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startLatch");
 
         for (int i = 1 ; i <= tasks; i++) {
             final int id = i;
@@ -401,7 +401,7 @@ public class NonStickyEventExecutorGroupTest {
                 }
             }));
         }
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         for (Future<?> future: futures) {
             future.syncUninterruptibly();
         }
