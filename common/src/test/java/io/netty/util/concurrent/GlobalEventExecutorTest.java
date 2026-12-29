@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public class GlobalEventExecutorTest {
 
@@ -44,9 +45,15 @@ public class GlobalEventExecutorTest {
     @BeforeEach
     public void setUp() throws Exception {
         // Wait until the global executor is stopped (just in case there is a task running due to previous test cases)
+        // Do not wait forever: @Timeout does not cover lifecycle methods, so a thread that never stops would hang.
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         for (;;) {
-            if (e.thread == null || !e.thread.isAlive()) {
+            Thread thread = e.thread;
+            if (thread == null || !thread.isAlive()) {
                 break;
+            }
+            if (System.nanoTime() - deadline >= 0) {
+                fail("The GlobalEventExecutor thread did not stop in time");
             }
 
             Thread.sleep(50);
