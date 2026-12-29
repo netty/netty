@@ -18,7 +18,9 @@ package io.netty.testsuite.transport.socket;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.testsuite.transport.AbstractComboTestsuiteTest;
 import io.netty.testsuite.transport.TestsuitePermutation;
 import io.netty.util.NetUtil;
@@ -26,6 +28,10 @@ import io.netty.util.NetUtil;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public abstract class AbstractSocketTest extends AbstractComboTestsuiteTest<ServerBootstrap, Bootstrap> {
     @Override
@@ -43,5 +49,19 @@ public abstract class AbstractSocketTest extends AbstractComboTestsuiteTest<Serv
 
     protected SocketAddress newSocketAddress() {
         return new InetSocketAddress(NetUtil.LOCALHOST, 0);
+    }
+
+    // A channel close future can complete before the pipeline has finished using the handler's executor.
+    abstract static class RemovalAwareHandler<T> extends SimpleChannelInboundHandler<T> {
+        private final CountDownLatch removed = new CountDownLatch(1);
+
+        @Override
+        public final void handlerRemoved(ChannelHandlerContext ctx) {
+            removed.countDown();
+        }
+
+        final void awaitRemoval() throws InterruptedException {
+            assertTrue(removed.await(5, TimeUnit.SECONDS), getClass().getSimpleName() + " was not removed");
+        }
     }
 }
