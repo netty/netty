@@ -201,71 +201,58 @@ static jbyteArray netty_unix_socket_createDomainSocketAddressArray(JNIEnv* env, 
     return pathBytes;
 }
 
-static jsize addressLength(const struct sockaddr_storage* addr) {
-    int len = netty_unix_socket_ipAddressLength(addr);
-    if (len == 4) {
-        // Only encode port into it
-        return len + 4;
-    }
-    // we encode port + scope into it
-    return len + 8;
-}
+// The maximum length of an encoded address: 16 bytes of address, 4 bytes of scope id and 4 bytes of port.
+#define INET_SOCKET_ADDRESS_MAX_LENGTH 24
 
-static void initInetSocketAddressArray(JNIEnv* env, const struct sockaddr_storage* addr, jbyteArray bArray, int offset, jsize len) {
+// Encodes the address into out, which must be able to hold INET_SOCKET_ADDRESS_MAX_LENGTH bytes, and returns the
+// number of bytes written. This allows to copy the whole address into a java array with a single JNI call.
+static jsize encodeInetSocketAddress(const struct sockaddr_storage* addr, jbyte* out) {
     int port;
     if (addr->ss_family == AF_INET) {
-        struct sockaddr_in* s = (struct sockaddr_in*) addr;
+        const struct sockaddr_in* s = (const struct sockaddr_in*) addr;
         port = ntohs(s->sin_port);
 
-        // Encode address and port into the array
-        unsigned char a[4];
-        a[0] = port >> 24;
-        a[1] = port >> 16;
-        a[2] = port >> 8;
-        a[3] = port;
-        (*env)->SetByteArrayRegion(env, bArray, offset, 4, (jbyte*) &s->sin_addr.s_addr);
-        (*env)->SetByteArrayRegion(env, bArray, offset + 4, 4, (jbyte*) &a);
-    } else {
-        struct sockaddr_in6* s = (struct sockaddr_in6*) addr;
-        port = ntohs(s->sin6_port);
-
-        if (len == 8) {
-            // IPv4-mapped-on-IPv6
-            // Encode port into the array and write it into the jbyteArray
-            unsigned char a[4];
-            a[0] = port >> 24;
-            a[1] = port >> 16;
-            a[2] = port >> 8;
-            a[3] = port;
-
-            // we only need the last 4 bytes for mapped address
-            (*env)->SetByteArrayRegion(env, bArray, offset, 4, (jbyte*) &(s->sin6_addr.s6_addr[12]));
-            (*env)->SetByteArrayRegion(env, bArray, offset + 4, 4, (jbyte*) &a);
-        } else {
-            // Encode scopeid and port into the array
-            unsigned char a[8];
-            a[0] = s->sin6_scope_id >> 24;
-            a[1] = s->sin6_scope_id >> 16;
-            a[2] = s->sin6_scope_id >> 8;
-            a[3] = s->sin6_scope_id;
-            a[4] = port >> 24;
-            a[5] = port >> 16;
-            a[6] = port >> 8;
-            a[7] = port;
-
-            (*env)->SetByteArrayRegion(env, bArray, offset, 16, (jbyte*) &(s->sin6_addr.s6_addr));
-            (*env)->SetByteArrayRegion(env, bArray, offset + 16, 8, (jbyte*) &a);
-        }
+        // Encode address and port
+        memcpy(out, &s->sin_addr.s_addr, 4);
+        out[4] = (jbyte) (port >> 24);
+        out[5] = (jbyte) (port >> 16);
+        out[6] = (jbyte) (port >> 8);
+        out[7] = (jbyte) port;
+        return 8;
     }
+
+    const struct sockaddr_in6* s = (const struct sockaddr_in6*) addr;
+    port = ntohs(s->sin6_port);
+
+    jsize len;
+    if (netty_unix_socket_ipAddressLength(addr) == 4) {
+        // IPv4-mapped-on-IPv6. We only need the last 4 bytes for the mapped address and encode just the port.
+        memcpy(out, &s->sin6_addr.s6_addr[12], 4);
+        len = 4;
+    } else {
+        // Encode the address followed by the scope id and the port.
+        memcpy(out, &s->sin6_addr.s6_addr, 16);
+        out[16] = (jbyte) (s->sin6_scope_id >> 24);
+        out[17] = (jbyte) (s->sin6_scope_id >> 16);
+        out[18] = (jbyte) (s->sin6_scope_id >> 8);
+        out[19] = (jbyte) s->sin6_scope_id;
+        len = 20;
+    }
+    out[len] = (jbyte) (port >> 24);
+    out[len + 1] = (jbyte) (port >> 16);
+    out[len + 2] = (jbyte) (port >> 8);
+    out[len + 3] = (jbyte) port;
+    return len + 4;
 }
 
 jbyteArray netty_unix_socket_createInetSocketAddressArray(JNIEnv* env, const struct sockaddr_storage* addr) {
-    jsize len = addressLength(addr);
+    jbyte buf[INET_SOCKET_ADDRESS_MAX_LENGTH];
+    jsize len = encodeInetSocketAddress(addr, buf);
     jbyteArray bArray = (*env)->NewByteArray(env, len);
     if (bArray == NULL) {
         return NULL;
     }
-    initInetSocketAddressArray(env, addr, bArray, 0, len);
+    (*env)->SetByteArrayRegion(env, bArray, 0, len, buf);
     return bArray;
 }
 
@@ -686,7 +673,6 @@ static jint netty_unix_socket_disconnect(JNIEnv* env, jclass clazz, jint fd, jbo
 static jint netty_unix_socket_accept(JNIEnv* env, jclass clazz, jint fd, jbyteArray acceptedAddress) {
     jint socketFd;
     jsize len;
-    jbyte len_b;
     int err;
     struct sockaddr_storage addr;
     socklen_t address_len = sizeof(addr);
@@ -718,12 +704,12 @@ static jint netty_unix_socket_accept(JNIEnv* env, jclass clazz, jint fd, jbyteAr
         }
     }
 
-    len = addressLength(&addr);
-    len_b = (jbyte) len;
-
-    // Fill in remote address details
-    (*env)->SetByteArrayRegion(env, acceptedAddress, 0, 1, (jbyte*) &len_b);
-    initInetSocketAddressArray(env, &addr, acceptedAddress, 1, len);
+    // Fill in remote address details. The first byte is the length of the encoded address, so we can copy everything
+    // with a single call.
+    jbyte encoded[1 + INET_SOCKET_ADDRESS_MAX_LENGTH];
+    len = encodeInetSocketAddress(&addr, encoded + 1);
+    encoded[0] = (jbyte) len;
+    (*env)->SetByteArrayRegion(env, acceptedAddress, 0, 1 + len, encoded);
 
     if (accept4)  {
         return socketFd;
