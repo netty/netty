@@ -145,7 +145,42 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
 
         boolean release = true;
         try {
-            validExtensions.offer(negotiateExtensions(request));
+            List<WebSocketServerExtension> validExtensionsList = null;
+
+            if (WebSocketExtensionUtil.isWebsocketUpgrade(request.headers())) {
+                String extensionsHeader = request.headers().getAsString(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
+
+                if (extensionsHeader != null) {
+                    List<WebSocketExtensionData> extensions =
+                            WebSocketExtensionUtil.extractExtensions(extensionsHeader);
+                    int rsv = 0;
+
+                    for (WebSocketExtensionData extensionData : extensions) {
+                        Iterator<WebSocketServerExtensionHandshaker> extensionHandshakersIterator =
+                                extensionHandshakers.iterator();
+                        WebSocketServerExtension validExtension = null;
+
+                        while (validExtension == null && extensionHandshakersIterator.hasNext()) {
+                            WebSocketServerExtensionHandshaker extensionHandshaker =
+                                    extensionHandshakersIterator.next();
+                            validExtension = extensionHandshaker.handshakeExtension(extensionData);
+                        }
+
+                        if (validExtension != null && ((validExtension.rsv() & rsv) == 0)) {
+                            if (validExtensionsList == null) {
+                                validExtensionsList = new ArrayList<WebSocketServerExtension>(1);
+                            }
+                            rsv = rsv | validExtension.rsv();
+                            validExtensionsList.add(validExtension);
+                        }
+                    }
+                }
+            }
+
+            if (validExtensionsList == null) {
+                validExtensionsList = Collections.emptyList();
+            }
+            validExtensions.offer(validExtensionsList);
             release = false;
         } finally {
             if (release) {
@@ -155,45 +190,6 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
         }
 
         super.channelRead(ctx, request);
-    }
-
-    private List<WebSocketServerExtension> negotiateExtensions(HttpRequest request) {
-        List<WebSocketServerExtension> validExtensionsList = null;
-
-        if (WebSocketExtensionUtil.isWebsocketUpgrade(request.headers())) {
-            String extensionsHeader = request.headers().getAsString(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
-
-            if (extensionsHeader != null) {
-                List<WebSocketExtensionData> extensions =
-                        WebSocketExtensionUtil.extractExtensions(extensionsHeader);
-                int rsv = 0;
-
-                for (WebSocketExtensionData extensionData : extensions) {
-                    Iterator<WebSocketServerExtensionHandshaker> extensionHandshakersIterator =
-                            extensionHandshakers.iterator();
-                    WebSocketServerExtension validExtension = null;
-
-                    while (validExtension == null && extensionHandshakersIterator.hasNext()) {
-                        WebSocketServerExtensionHandshaker extensionHandshaker =
-                                extensionHandshakersIterator.next();
-                        validExtension = extensionHandshaker.handshakeExtension(extensionData);
-                    }
-
-                    if (validExtension != null && ((validExtension.rsv() & rsv) == 0)) {
-                        if (validExtensionsList == null) {
-                            validExtensionsList = new ArrayList<WebSocketServerExtension>(1);
-                        }
-                        rsv = rsv | validExtension.rsv();
-                        validExtensionsList.add(validExtension);
-                    }
-                }
-            }
-        }
-
-        if (validExtensionsList == null) {
-            validExtensionsList = Collections.emptyList();
-        }
-        return validExtensionsList;
     }
 
     @Override
