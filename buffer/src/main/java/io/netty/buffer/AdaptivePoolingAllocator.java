@@ -2623,7 +2623,9 @@ final class AdaptivePoolingAllocator {
         }
 
         private int setCharSequence0(int index, CharSequence sequence, Charset charset, boolean expand) {
-            if (charset.equals(CharsetUtil.UTF_8)) {
+            // utf8MaxBytes(...) overflows for very long sequences, so these use the slow path below which checks the
+            // bounds of the encoded bytes.
+            if (charset.equals(CharsetUtil.UTF_8) && ByteBufUtil.isUtf8MaxBytesInRange(sequence)) {
                 int length = ByteBufUtil.utf8MaxBytes(sequence);
                 if (expand) {
                     ensureWritable0(length);

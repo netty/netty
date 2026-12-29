@@ -351,7 +351,7 @@ public final class MqttMessageBuilders {
         private Long sessionExpiryInterval;
         private int receiveMaximum;
         private Byte maximumQos;
-        private boolean retain;
+        private Boolean retain;
         private Long maximumPacketSize;
         private int topicAliasMaximum;
         private String reasonString;
@@ -382,7 +382,9 @@ public final class MqttMessageBuilders {
                 props.add(new MqttProperties.IntegerProperty(MqttProperties.MAXIMUM_QOS,
                         maximumQos.intValue()));
             }
-            props.add(new MqttProperties.IntegerProperty(MqttProperties.RETAIN_AVAILABLE, retain ? 1 : 0));
+            if (retain != null) {
+                props.add(new MqttProperties.IntegerProperty(MqttProperties.RETAIN_AVAILABLE, retain ? 1 : 0));
+            }
             if (maximumPacketSize != null) {
                 props.add(new MqttProperties.IntegerProperty(MqttProperties.MAXIMUM_PACKET_SIZE,
                         maximumPacketSize.intValue()));

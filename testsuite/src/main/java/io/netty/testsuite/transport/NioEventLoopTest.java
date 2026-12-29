@@ -35,7 +35,7 @@ public class NioEventLoopTest extends AbstractSingleThreadEventLoopTest {
 
     @Override
     protected EventLoopGroup newEventLoopGroup() {
-        return new NioEventLoopGroup();
+        return new NioEventLoopGroup(1);
     }
 
     @Override

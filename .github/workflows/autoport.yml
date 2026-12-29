@@ -268,6 +268,44 @@ jobs:
               core.warning(`Created #${pr.number} but could not label it or comment on #${number}: ${e.message}`);
             }
 
+            // Set the milestone to the next release of the target branch: the open milestone starting with the target
+            // version (like 4.1.143.Final for 4.1) that has the lowest version. Same as above: failing to do so must
+            // not fail the step.
+            try {
+              const milestones = await github.paginate(github.rest.issues.listMilestones, {
+                owner, repo, state: 'open', per_page: 100
+              });
+              const parts = title => title.split(/[.\-]/).map(p => /^[0-9]+$/.test(p) ? Number(p) : p);
+              const compare = (a, b) => {
+                const x = parts(a.title), y = parts(b.title);
+                for (let i = 0; i < Math.max(x.length, y.length); i++) {
+                  if (x[i] === y[i]) {
+                    continue;
+                  }
+                  if (x[i] === undefined) {
+                    return -1;
+                  }
+                  if (y[i] === undefined) {
+                    return 1;
+                  }
+                  if (typeof x[i] === 'number' && typeof y[i] === 'number') {
+                    return x[i] - y[i];
+                  }
+                  return String(x[i]).localeCompare(String(y[i]));
+                }
+                return 0;
+              };
+              const next = milestones.filter(m => m.title.startsWith(`${target}.`)).sort(compare)[0];
+              if (next) {
+                await github.rest.issues.update({ owner, repo, issue_number: pr.number, milestone: next.number });
+                console.log(`Set milestone of #${pr.number} to ${next.title}`);
+              } else {
+                core.warning(`No open milestone for ${target} found, #${pr.number} has no milestone`);
+              }
+            } catch (e) {
+              core.warning(`Created #${pr.number} but could not set its milestone: ${e.message}`);
+            }
+
             // Merge the port as soon as all required checks pass. Same as above: the pull request exists already, so
             // failing to enable auto-merge must not fail the step. It can then still be merged by hand. This relies
             // on "Allow auto-merge" being enabled for the repository and on required status checks being configured

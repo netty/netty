@@ -96,6 +96,31 @@ public class HAProxyMessageDecoderTest {
     }
 
     @Test
+    public void testV1DecodePortZero() {
+        // Per spec, the ports are in the range of [0..65535].
+        assertTrue(ch.writeInbound(copiedBuffer(
+                "PROXY TCP4 192.168.0.1 192.168.0.11 0 0\r\n", CharsetUtil.US_ASCII)));
+        HAProxyMessage msg = ch.readInbound();
+        assertEquals("192.168.0.1", msg.sourceAddress());
+        assertEquals("192.168.0.11", msg.destinationAddress());
+        assertEquals(0, msg.sourcePort());
+        assertEquals(0, msg.destinationPort());
+        assertTrue(msg.release());
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testV1DecodeNegativePort() {
+        assertThrows(HAProxyProtocolException.class, new Executable() {
+            @Override
+            public void execute() {
+                ch.writeInbound(copiedBuffer(
+                        "PROXY TCP4 192.168.0.1 192.168.0.11 -1 443\r\n", CharsetUtil.US_ASCII));
+            }
+        });
+    }
+
+    @Test
     public void testUnknownProtocolDecode() {
         int startChannels = ch.pipeline().names().size();
         String header = "PROXY UNKNOWN 192.168.0.1 192.168.0.11 56324 443\r\n";
