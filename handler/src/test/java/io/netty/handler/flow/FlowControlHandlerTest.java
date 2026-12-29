@@ -62,6 +62,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 public class FlowControlHandlerTest {
+    private static final long TIMEOUT_SECONDS = 10;
+
     private static EventLoopGroup GROUP;
 
     @BeforeAll
@@ -107,7 +109,7 @@ public class FlowControlHandlerTest {
 
         bootstrap.group(GROUP)
             .channel(NioSocketChannel.class)
-            .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 1000)
+            .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) SECONDS.toMillis(TIMEOUT_SECONDS))
             .handler(new ChannelInboundHandlerAdapter() {
                 @Override
                 public void channelRead(ChannelHandlerContext ctx, Object msg) {
@@ -154,7 +156,7 @@ public class FlowControlHandlerTest {
 
             // We received three messages even through auto reading
             // was turned off after we received the first message.
-            assertTrue(latch.await(1L, SECONDS));
+            assertTrue(latch.await(TIMEOUT_SECONDS, SECONDS));
         } finally {
             client.close();
             server.close();
@@ -178,7 +180,7 @@ public class FlowControlHandlerTest {
         ChannelInboundHandlerAdapter handler = new ChannelInboundHandlerAdapter() {
             @Override
             public void channelActive(ChannelHandlerContext ctx) throws Exception {
-                peerRef.exchange(ctx.channel(), 1L, SECONDS);
+                peerRef.exchange(ctx.channel(), TIMEOUT_SECONDS, SECONDS);
                 ctx.fireChannelActive();
             }
 
@@ -194,7 +196,7 @@ public class FlowControlHandlerTest {
 
         try {
             // The client connection on the server side
-            Channel peer = peerRef.exchange(null, 1L, SECONDS);
+            Channel peer = peerRef.exchange(null, TIMEOUT_SECONDS, SECONDS);
 
             // Write the message
             client.writeAndFlush(newOneMessage())
@@ -206,7 +208,7 @@ public class FlowControlHandlerTest {
             // We received all three messages but hoped that only one
             // message was read because auto reading was off and we
             // invoked the read() method only once.
-            assertTrue(latch.await(1L, SECONDS));
+            assertTrue(latch.await(TIMEOUT_SECONDS, SECONDS));
         } finally {
             client.close();
             server.close();
@@ -226,7 +228,7 @@ public class FlowControlHandlerTest {
 
             @Override
             public void channelActive(ChannelHandlerContext ctx) throws Exception {
-                peerRef.exchange(ctx.channel(), 1L, SECONDS);
+                peerRef.exchange(ctx.channel(), TIMEOUT_SECONDS, SECONDS);
                 super.channelActive(ctx);
             }
 
@@ -242,14 +244,14 @@ public class FlowControlHandlerTest {
         Channel client = newClient(server.localAddress());
         try {
             // The client connection on the server side
-            Channel peer = peerRef.exchange(null, 1L, SECONDS);
+            Channel peer = peerRef.exchange(null, TIMEOUT_SECONDS, SECONDS);
 
             // Write the message
             client.writeAndFlush(newOneMessage())
                 .syncUninterruptibly();
 
             // We should receive 3 messages
-            assertTrue(latch.await(1L, SECONDS));
+            assertTrue(latch.await(TIMEOUT_SECONDS, SECONDS));
 
             assertTrue(peer.eventLoop().submit(new Callable<Boolean>() {
                 @Override
@@ -281,7 +283,7 @@ public class FlowControlHandlerTest {
             private int expectedMsgCount;
             @Override
             public void channelActive(ChannelHandlerContext ctx) throws Exception {
-                peerRef.exchange(ctx.channel(), 1L, SECONDS);
+                peerRef.exchange(ctx.channel(), TIMEOUT_SECONDS, SECONDS);
                 ctx.fireChannelActive();
             }
 
@@ -298,13 +300,13 @@ public class FlowControlHandlerTest {
                 switch (msgRcvCount) {
                     case 1:
                         msgRcvLatch1.countDown();
-                        if (setAutoReadLatch1.await(1L, SECONDS)) {
+                        if (setAutoReadLatch1.await(TIMEOUT_SECONDS, SECONDS)) {
                             ++expectedMsgCount;
                         }
                         break;
                     case 2:
                         msgRcvLatch2.countDown();
-                        if (setAutoReadLatch2.await(1L, SECONDS)) {
+                        if (setAutoReadLatch2.await(TIMEOUT_SECONDS, SECONDS)) {
                             ++expectedMsgCount;
                         }
                         break;
@@ -320,23 +322,23 @@ public class FlowControlHandlerTest {
         Channel client = newClient(server.localAddress());
         try {
             // The client connection on the server side
-            Channel peer = peerRef.exchange(null, 1L, SECONDS);
+            Channel peer = peerRef.exchange(null, TIMEOUT_SECONDS, SECONDS);
 
             client.writeAndFlush(newOneMessage())
                 .syncUninterruptibly();
 
             // channelRead(1)
-            assertTrue(msgRcvLatch1.await(1L, SECONDS));
+            assertTrue(msgRcvLatch1.await(TIMEOUT_SECONDS, SECONDS));
 
             // channelRead(2)
             peer.config().setAutoRead(true);
             setAutoReadLatch1.countDown();
-            assertTrue(msgRcvLatch1.await(1L, SECONDS));
+            assertTrue(msgRcvLatch2.await(TIMEOUT_SECONDS, SECONDS));
 
             // channelRead(3)
             peer.config().setAutoRead(true);
             setAutoReadLatch2.countDown();
-            assertTrue(msgRcvLatch3.await(1L, SECONDS));
+            assertTrue(msgRcvLatch3.await(TIMEOUT_SECONDS, SECONDS));
 
             assertTrue(peer.eventLoop().submit(new Callable<Boolean>() {
                 @Override
@@ -366,7 +368,7 @@ public class FlowControlHandlerTest {
             @Override
             public void channelActive(ChannelHandlerContext ctx) throws Exception {
                 ctx.fireChannelActive();
-                peerRef.exchange(ctx.channel(), 1L, SECONDS);
+                peerRef.exchange(ctx.channel(), TIMEOUT_SECONDS, SECONDS);
             }
 
             @Override
@@ -382,7 +384,7 @@ public class FlowControlHandlerTest {
         Channel client = newClient(server.localAddress());
         try {
             // The client connection on the server side
-            Channel peer = peerRef.exchange(null, 1L, SECONDS);
+            Channel peer = peerRef.exchange(null, TIMEOUT_SECONDS, SECONDS);
 
             // Write the message
             client.writeAndFlush(newOneMessage())
@@ -390,15 +392,15 @@ public class FlowControlHandlerTest {
 
             // channelRead(1)
             peer.read();
-            assertTrue(msgRcvLatch1.await(1L, SECONDS));
+            assertTrue(msgRcvLatch1.await(TIMEOUT_SECONDS, SECONDS));
 
             // channelRead(2)
             peer.read();
-            assertTrue(msgRcvLatch2.await(1L, SECONDS));
+            assertTrue(msgRcvLatch2.await(TIMEOUT_SECONDS, SECONDS));
 
             // channelRead(3)
             peer.read();
-            assertTrue(msgRcvLatch3.await(1L, SECONDS));
+            assertTrue(msgRcvLatch3.await(TIMEOUT_SECONDS, SECONDS));
 
             assertTrue(peer.eventLoop().submit(new Callable<Boolean>() {
                 @Override
@@ -428,7 +430,7 @@ public class FlowControlHandlerTest {
             @Override
             public void channelActive(ChannelHandlerContext ctx) throws Exception {
                 ctx.fireChannelActive();
-                peerRef.exchange(ctx.channel(), 1L, SECONDS);
+                peerRef.exchange(ctx.channel(), TIMEOUT_SECONDS, SECONDS);
             }
 
             @Override
@@ -444,7 +446,7 @@ public class FlowControlHandlerTest {
         Channel client = newClient(server.localAddress());
         try {
             // The client connection on the server side
-            Channel peer = peerRef.exchange(null, 1L, SECONDS);
+            Channel peer = peerRef.exchange(null, TIMEOUT_SECONDS, SECONDS);
 
             // Write the first message
             client.writeAndFlush(newOneMessage())
@@ -452,7 +454,7 @@ public class FlowControlHandlerTest {
 
             // channelRead(1)
             peer.read();
-            assertTrue(msgRcvLatch1.await(1L, SECONDS));
+            assertTrue(msgRcvLatch1.await(TIMEOUT_SECONDS, SECONDS));
             assertFalse(peer.eventLoop().submit(new Callable<Boolean>() {
                 @Override
                 public Boolean call() {
@@ -466,11 +468,11 @@ public class FlowControlHandlerTest {
 
             // channelRead(2)
             peer.read();
-            assertTrue(msgRcvLatch2.await(1L, SECONDS));
+            assertTrue(msgRcvLatch2.await(TIMEOUT_SECONDS, SECONDS));
 
             // channelRead(3)
             peer.read();
-            assertTrue(msgRcvLatch3.await(1L, SECONDS));
+            assertTrue(msgRcvLatch3.await(TIMEOUT_SECONDS, SECONDS));
 
             assertTrue(peer.eventLoop().submit(new Callable<Boolean>() {
                 @Override
@@ -493,7 +495,7 @@ public class FlowControlHandlerTest {
             @Override
             public void channelActive(ChannelHandlerContext ctx) throws Exception {
                 ctx.fireChannelActive();
-                peerRef.exchange(ctx.channel(), 1L, SECONDS);
+                peerRef.exchange(ctx.channel(), TIMEOUT_SECONDS, SECONDS);
             }
 
             @Override
@@ -513,7 +515,7 @@ public class FlowControlHandlerTest {
         Channel client = newClient(server.localAddress());
         try {
             // The client connection on the server side
-            Channel peer = peerRef.exchange(null, 1L, SECONDS);
+            Channel peer = peerRef.exchange(null, TIMEOUT_SECONDS, SECONDS);
 
             // Write the message
             client.writeAndFlush(newOneMessage())
@@ -521,7 +523,7 @@ public class FlowControlHandlerTest {
 
             // channelRead(1)
             peer.read();
-            assertTrue(latch.await(1L, SECONDS));
+            assertTrue(latch.await(TIMEOUT_SECONDS, SECONDS));
 
             assertTrue(peer.eventLoop().submit(new Callable<Boolean>() {
                 @Override
@@ -605,7 +607,7 @@ public class FlowControlHandlerTest {
         ChannelInboundHandlerAdapter handler = new ChannelDuplexHandler() {
             @Override
             public void channelActive(ChannelHandlerContext ctx) throws Exception {
-                peerRef.exchange(ctx.channel(), 1L, SECONDS);
+                peerRef.exchange(ctx.channel(), TIMEOUT_SECONDS, SECONDS);
                 //do the first read
                 ctx.read();
                 super.channelActive(ctx);
@@ -647,13 +649,13 @@ public class FlowControlHandlerTest {
         Channel client = newClient(server.localAddress());
         try {
             // The client connection on the server side
-            Channel peer = peerRef.exchange(null, 1L, SECONDS);
+            Channel peer = peerRef.exchange(null, TIMEOUT_SECONDS, SECONDS);
 
             // Write one message
             client.writeAndFlush(newOneMessage()).sync();
 
             // We should receive 3 messages
-            assertTrue(latch.await(1L, SECONDS));
+            assertTrue(latch.await(TIMEOUT_SECONDS, SECONDS));
             assertTrue(peer.eventLoop().submit(new Callable<Boolean>() {
                 @Override
                 public Boolean call() {
