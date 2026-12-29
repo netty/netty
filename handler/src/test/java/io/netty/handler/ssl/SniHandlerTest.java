@@ -910,11 +910,11 @@ public class SniHandlerTest {
             }
         });
         try {
-            while (completionEventRef.get() == null) {
-                Thread.sleep(100);
-                // We need to run all pending tasks as the handshake timeout is scheduled on the EventLoop.
-                ch.runPendingTasks();
-            }
+            // The handshake timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+            ch.freezeTime();
+            ch.advanceTimeBy(1, TimeUnit.MINUTES);
+            ch.runPendingTasks();
+
             SniCompletionEvent completionEvent = completionEventRef.get();
             assertNotNull(completionEvent);
             assertNotNull(completionEvent.cause());
@@ -944,11 +944,11 @@ public class SniHandlerTest {
             }
         });
         try {
-            while (completionEventRef.get() == null) {
-                Thread.sleep(100);
-                // We need to run all pending tasks as the handshake timeout is scheduled on the EventLoop.
-                ch.runPendingTasks();
-            }
+            // The handshake timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+            ch.freezeTime();
+            ch.advanceTimeBy(1, TimeUnit.MINUTES);
+            ch.runPendingTasks();
+
             SniCompletionEvent completionEvent = completionEventRef.get();
             assertNotNull(completionEvent);
             assertNotNull(completionEvent.cause());
@@ -998,11 +998,11 @@ public class SniHandlerTest {
                 "00170000002b00050403040303002d00020101003300260024001d00200bbc37375e214c1e4e7cb90f" +
                 "869e131dc983a21f8205ba24456177f340904935")));
 
-            while (handshakeCompletionEventRef.get() == null) {
-                Thread.sleep(10);
-                // We need to run all pending tasks as the handshake timeout is scheduled on the EventLoop.
-                ch.runPendingTasks();
-            }
+            // The handshake timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+            ch.freezeTime();
+            ch.advanceTimeBy(1, TimeUnit.MINUTES);
+            ch.runPendingTasks();
+
             SniCompletionEvent sniCompletionEvent = sniCompletionEventRef.get();
             assertNotNull(sniCompletionEvent);
             assertEquals("host1", sniCompletionEvent.hostname());
