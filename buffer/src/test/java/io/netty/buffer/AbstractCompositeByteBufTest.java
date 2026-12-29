@@ -1063,6 +1063,39 @@ public abstract class AbstractCompositeByteBufTest extends AbstractByteBufTest {
         }
     }
 
+    @Test
+    public void testSingleComponentNioAccessRespectsReadableBytesOfComponent() throws IOException {
+        final CompositeByteBuf buf = compositeBuffer();
+        try {
+            // Only the 4 readable bytes of the component are part of the composite buffer.
+            buf.addComponent(true, directBuffer(16).writeZero(8).skipBytes(4));
+            assertEquals(4, buf.capacity());
+            assertEquals(4, buf.internalNioBuffer(0, 4).remaining());
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.internalNioBuffer(0, 12);
+                }
+            });
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.internalNioBuffer(-4, 4);
+                }
+            });
+            final RecordingGatheringByteChannel channel = new RecordingGatheringByteChannel();
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.getBytes(0, channel, 12);
+                }
+            });
+            assertEquals(0, channel.written);
+        } finally {
+            buf.release();
+        }
+    }
+
     private static final class RecordingGatheringByteChannel implements GatheringByteChannel {
         int written;
 
