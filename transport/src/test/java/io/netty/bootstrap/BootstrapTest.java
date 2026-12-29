@@ -574,7 +574,7 @@ public class BootstrapTest {
 
         bootstrap.register().syncUninterruptibly();
 
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
         // Check the order is the same as what we defined before.
         assertSame(ChannelOption.WRITE_BUFFER_LOW_WATER_MARK, options.take());
