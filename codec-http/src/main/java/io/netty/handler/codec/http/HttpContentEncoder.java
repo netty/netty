@@ -18,7 +18,9 @@ package io.netty.handler.codec.http;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufHolder;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.MessageToMessageCodec;
@@ -59,6 +61,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
 
     private enum State {
         PASS_THROUGH,
+        PASS_THROUGH_INTERIM,
         AWAIT_HEADERS,
         AWAIT_CONTENT
     }
@@ -70,6 +73,12 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     private final Queue<CharSequence> acceptEncodingQueue = new ArrayDeque<CharSequence>();
     private EmbeddedChannel encoder;
     private State state = State.AWAIT_HEADERS;
+
+    /**
+     * When set, a request was rejected because of the pipelining limit. As it will never be answered, everything that
+     * follows it is discarded, and the connection is closed after the next final response or protocol switch.
+     */
+    private boolean pipelineDepthExceeded;
 
     public HttpContentEncoder() {
         this(DEFAULT_MAX_PIPELINE_DEPTH);
@@ -86,8 +95,50 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     }
 
     @Override
+    public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(msg);
+            return;
+        }
+        super.channelRead(ctx, msg);
+    }
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+        if (pipelineDepthExceeded && msg instanceof LastHttpContent
+                && state != State.PASS_THROUGH_INTERIM && !isInterimResponse(msg)) {
+            ChannelPromise closePromise = promise.unvoid().addListener(ChannelFutureListener.CLOSE);
+            try {
+                super.write(ctx, msg, closePromise);
+            } catch (Exception cause) {
+                // A synchronous failure reaches the pipeline with the original (possibly void) promise.
+                // Complete a replacement here so its exception and close listeners run exactly once.
+                if (closePromise == promise || !closePromise.tryFailure(cause)) {
+                    throw cause;
+                }
+            } catch (Error cause) {
+                if (closePromise == promise || !closePromise.tryFailure(cause)) {
+                    throw cause;
+                }
+            }
+        } else {
+            super.write(ctx, msg, promise);
+        }
+    }
+
+    private static boolean isInterimResponse(Object msg) {
+        if (!(msg instanceof HttpResponse)) {
+            return false;
+        }
+        HttpResponseStatus status = ((HttpResponse) msg).status();
+        return status.codeClass() == HttpStatusClass.INFORMATIONAL
+                && status.code() != HttpResponseStatus.SWITCHING_PROTOCOLS.code();
+    }
+
+    @Override
     protected void decode(ChannelHandlerContext ctx, HttpRequest msg, List<Object> out) throws Exception {
         if (maxPipelineDepth <= acceptEncodingQueue.size()) {
+            pipelineDepthExceeded = true;
             throw new HttpPipelineDepthExceededException(maxPipelineDepth);
         }
         CharSequence acceptEncoding;
@@ -155,12 +206,10 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                  * See https://github.com/netty/netty/issues/5382
                  */
                 if (isPassthru(res.protocolVersion(), code, acceptEncoding)) {
-                    if (isFull) {
-                        out.add(ReferenceCountUtil.retain(res));
-                    } else {
-                        out.add(ReferenceCountUtil.retain(res));
-                        // Pass through all following contents.
-                        state = State.PASS_THROUGH;
+                    out.add(ReferenceCountUtil.retain(res));
+                    if (!isFull) {
+                        // The separate LastHttpContent has no status. Overflow can occur before it arrives.
+                        state = isInterimResponse(res) ? State.PASS_THROUGH_INTERIM : State.PASS_THROUGH;
                     }
                     break;
                 }
@@ -241,6 +290,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                 }
                 break;
             }
+            case PASS_THROUGH_INTERIM:
             case PASS_THROUGH: {
                 ensureContent(msg);
                 out.add(ReferenceCountUtil.retain(msg));
