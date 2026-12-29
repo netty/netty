@@ -304,7 +304,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             bootstrap.handler(new ChannelInboundHandlerAdapter());
             cc = bootstrap.connect(sc.localAddress()).syncUninterruptibly().channel();
             cc.writeAndFlush(Unpooled.wrappedBuffer(bytes)).syncUninterruptibly();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             eventLoopCheck.sync();
         } finally {
             if (cc != null) {

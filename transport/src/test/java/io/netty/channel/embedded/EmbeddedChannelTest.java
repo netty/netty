@@ -146,7 +146,7 @@ public class EmbeddedChannelTest {
         // otherwise.
         Thread.sleep(TimeUnit.NANOSECONDS.toMillis(next) + 50);
         assertEquals(-1, ch.runScheduledPendingTasks());
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
     }
 
     @Test
@@ -179,7 +179,7 @@ public class EmbeddedChannelTest {
         };
         EmbeddedChannel channel = new EmbeddedChannel(handler);
         assertFalse(channel.finish());
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         Throwable cause = error.get();
         if (cause != null) {
             throw cause;
@@ -262,7 +262,7 @@ public class EmbeddedChannelTest {
             }
         });
         action.doRun(channel).syncUninterruptibly();
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
     }
 
     private interface Action {
