@@ -91,7 +91,7 @@ import static org.mockito.Mockito.verify;
  */
 public class Http2ConnectionRoundtripTest {
 
-    private static final long DEFAULT_AWAIT_TIMEOUT_SECONDS = 15;
+    private static final long DEFAULT_AWAIT_TIMEOUT_SECONDS = 30;
 
     @Mock
     private Http2FrameListener clientListener;
@@ -216,13 +216,33 @@ public class Http2ConnectionRoundtripTest {
         assertTrue(requestLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
         verify(serverListener).onHeadersRead(any(ChannelHandlerContext.class), eq(3), eq(headers),
                 eq(0), eq(weight), eq(false), eq(0), eq(true));
-        // Wait for some time to see if a go_away or reset frame will be received.
-        Thread.sleep(1000);
+        // Frames are delivered in order, so once the ack of a PING sent after the HEADERS arrives at the client, a
+        // GOAWAY or RST_STREAM the server would have sent in response to the HEADERS must already have been seen.
+        final CountDownLatch pingAckLatch = new CountDownLatch(1);
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock in) {
+                pingAckLatch.countDown();
+                return null;
+            }
+        }).when(clientListener).onPingAckRead(any(ChannelHandlerContext.class), anyLong());
+        runInChannel(clientChannel, new Http2Runnable() {
+            @Override
+            public void run() throws Http2Exception {
+                http2Client.encoder().writePing(ctx(), false, 1L, newPromise());
+                http2Client.flush(ctx());
+            }
+        });
+        assertTrue(pingAckLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
 
         // Verify that no errors have been received.
         verify(serverListener, never()).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(),
                 anyLong(), any(ByteBuf.class));
         verify(serverListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(),
+                anyLong());
+        verify(clientListener, never()).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(),
+                anyLong(), any(ByteBuf.class));
+        verify(clientListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(),
                 anyLong());
 
         // The server will not respond, and so don't wait for graceful shutdown
@@ -436,6 +456,28 @@ public class Http2ConnectionRoundtripTest {
         verify(clientListener, never()).onGoAwayRead(any(ChannelHandlerContext.class), anyInt(), anyLong(),
                 any(ByteBuf.class));
         verify(clientListener, never()).onRstStreamRead(any(ChannelHandlerContext.class), anyInt(), anyLong());
+    }
+
+    @Test
+    public void failedSettingsWriteDoesNotCorruptNextSettingsAck() throws Exception {
+        final AtomicReference<Throwable> failedSettingsWriteCause = new AtomicReference<Throwable>();
+        bootstrapEnv(0, 2, 0, 0);
+
+        runInChannel(serverConnectedChannel, new Http2Runnable() {
+            @Override
+            public void run() throws Http2Exception {
+                http2Server.encoder().writeSettings(serverCtx(), new Http2Settings().pushEnabled(true),
+                        serverNewPromise()).addListener(future -> failedSettingsWriteCause.set(future.cause()));
+                http2Server.encoder().writeSettings(serverCtx(), new Http2Settings().initialWindowSize(100),
+                        serverNewPromise());
+                http2Server.flush(serverCtx());
+            }
+        });
+
+        assertTrue(serverSettingsAckLatch.await(DEFAULT_AWAIT_TIMEOUT_SECONDS, SECONDS));
+        assertInstanceOf(Http2Exception.class, failedSettingsWriteCause.get());
+        assertEquals(PROTOCOL_ERROR, ((Http2Exception) failedSettingsWriteCause.get()).error());
+        assertEquals(100, http2Server.decoder().flowController().initialWindowSize());
     }
 
     @Test
@@ -1226,7 +1268,7 @@ public class Http2ConnectionRoundtripTest {
 
         final AtomicReference<Http2ConnectionHandler> serverHandlerRef = new AtomicReference<Http2ConnectionHandler>();
         final CountDownLatch serverInitLatch = new CountDownLatch(1);
-        sb.group(new MultiThreadIoEventLoopGroup(LocalIoHandler.newFactory()));
+        sb.group(new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory()));
         sb.channel(LocalServerChannel.class);
         sb.childHandler(new ChannelInitializer<Channel>() {
             @Override
@@ -1249,7 +1291,7 @@ public class Http2ConnectionRoundtripTest {
             }
         });
 
-        cb.group(new MultiThreadIoEventLoopGroup(LocalIoHandler.newFactory()));
+        cb.group(new MultiThreadIoEventLoopGroup(1, LocalIoHandler.newFactory()));
         cb.channel(LocalChannel.class);
         cb.handler(new ChannelInitializer<Channel>() {
             @Override

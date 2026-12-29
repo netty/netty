@@ -19,7 +19,9 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
+import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.DefaultHttpRequest;
+import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.HttpConstants;
 import io.netty.handler.codec.http.HttpContent;
 import io.netty.handler.codec.http.HttpMethod;
@@ -31,6 +33,8 @@ import io.netty.handler.codec.http.multipart.HttpPostRequestEncoder.ErrorDataEnc
 import io.netty.util.CharsetUtil;
 import io.netty.util.internal.StringUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -49,9 +53,10 @@ import static io.netty.handler.codec.http.HttpVersion.HTTP_1_1;
 import static io.netty.handler.codec.http.multipart.HttpPostBodyUtil.chunkSize;
 import static io.netty.util.CharsetUtil.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /** {@link HttpPostRequestEncoder} test case. */
 public class HttpPostRequestEncoderTest {
@@ -66,12 +71,7 @@ public class HttpPostRequestEncoderTest {
         shouldThrowExceptionIfNotAllowed(HttpMethod.GET);
         shouldThrowExceptionIfNotAllowed(HttpMethod.HEAD);
         shouldThrowExceptionIfNotAllowed(HttpMethod.OPTIONS);
-        try {
-            shouldThrowExceptionIfNotAllowed(HttpMethod.TRACE);
-            fail("Should raised an exception with TRACE method");
-        } catch (ErrorDataEncoderException e) {
-            // Exception is willing
-        }
+        assertThrows(ErrorDataEncoderException.class, () -> shouldThrowExceptionIfNotAllowed(HttpMethod.TRACE));
     }
 
     private void shouldThrowExceptionIfNotAllowed(HttpMethod method) throws Exception {
@@ -249,6 +249,130 @@ public class HttpPostRequestEncoderTest {
         assertEquals(expected, content);
     }
 
+    @ParameterizedTest
+    @EnumSource(EncoderMode.class)
+    public void testAttributeBetweenFileUploadsOfSameField(EncoderMode mode) throws Exception {
+        checkAttributeBetweenFileUploads(mode, "quux", "foo", "quux");
+    }
+
+    @ParameterizedTest
+    @EnumSource(EncoderMode.class)
+    public void testAttributeBetweenFileUploadsAllOfSameField(EncoderMode mode)
+            throws Exception {
+        checkAttributeBetweenFileUploads(mode, "quux", "quux", "quux");
+    }
+
+    @ParameterizedTest
+    @EnumSource(EncoderMode.class)
+    public void testAttributeBetweenFileUploadsOfDifferentFields(EncoderMode mode)
+            throws Exception {
+        checkAttributeBetweenFileUploads(mode, "quux", "foo", "corge");
+    }
+
+    private void checkAttributeBetweenFileUploads(EncoderMode mode, String firstFileField,
+                                                  String attributeField, String secondFileField) throws Exception {
+        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1,
+                HttpMethod.POST, "http://localhost");
+
+        HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(
+                new DefaultHttpDataFactory(DefaultHttpDataFactory.MINSIZE), request, true, CharsetUtil.UTF_8, mode);
+        File file1 = new File(getClass().getResource("/file-01.txt").toURI());
+        File file2 = new File(getClass().getResource("/file-02.txt").toURI());
+        encoder.addBodyFileUpload(firstFileField, file1, "text/plain", false);
+        encoder.addBodyAttribute(attributeField, "bar");
+        encoder.addBodyFileUpload(secondFileField, file2, "text/plain", false);
+
+        String multipartDataBoundary = encoder.multipartDataBoundary;
+        String content = getRequestBody(encoder);
+
+        // The files are not adjacent, so they must not be grouped into a multipart/mixed part.
+        String expected = "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"" + firstFileField + "\"; filename=\"file-01.txt\"\r\n" +
+                CONTENT_LENGTH + ": " + file1.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 01" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"" + attributeField + "\"\r\n" +
+                CONTENT_LENGTH + ": 3" + "\r\n" +
+                CONTENT_TYPE + ": text/plain; charset=UTF-8" + "\r\n" +
+                "\r\n" +
+                "bar" + "\r\n" +
+                "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"" + secondFileField + "\"; filename=\"file-02.txt\"\r\n" +
+                CONTENT_LENGTH + ": " + file2.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 02" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartDataBoundary + "--" + "\r\n";
+
+        assertEquals(expected, content);
+    }
+
+    @Test
+    public void testMixedModeOnlyGroupsFileUploadsAfterAttribute() throws Exception {
+        DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1,
+                HttpMethod.POST, "http://localhost");
+
+        HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(request, true);
+        File file1 = new File(getClass().getResource("/file-01.txt").toURI());
+        File file2 = new File(getClass().getResource("/file-02.txt").toURI());
+        File file3 = new File(getClass().getResource("/file-03.txt").toURI());
+        encoder.addBodyFileUpload("quux", file1, "text/plain", false);
+        encoder.addBodyAttribute("foo", "bar");
+        encoder.addBodyFileUpload("quux", file2, "text/plain", false);
+        encoder.addBodyFileUpload("quux", file3, "text/plain", false);
+
+        // We have to query the value of these two fields before finalizing
+        // the request, which unsets one of them.
+        String multipartDataBoundary = encoder.multipartDataBoundary;
+        String multipartMixedBoundary = encoder.multipartMixedBoundary;
+        String content = getRequestBody(encoder);
+
+        String expected = "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"quux\"; filename=\"file-01.txt\"" + "\r\n" +
+                CONTENT_LENGTH + ": " + file1.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 01" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"foo\"" + "\r\n" +
+                CONTENT_LENGTH + ": 3" + "\r\n" +
+                CONTENT_TYPE + ": text/plain; charset=UTF-8" + "\r\n" +
+                "\r\n" +
+                "bar" + "\r\n" +
+                "--" + multipartDataBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": form-data; name=\"quux\"" + "\r\n" +
+                CONTENT_TYPE + ": multipart/mixed; boundary=" + multipartMixedBoundary + "\r\n" +
+                "\r\n" +
+                "--" + multipartMixedBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": attachment; filename=\"file-02.txt\"" + "\r\n" +
+                CONTENT_LENGTH + ": " + file2.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 02" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartMixedBoundary + "\r\n" +
+                CONTENT_DISPOSITION + ": attachment; filename=\"file-03.txt\"" + "\r\n" +
+                CONTENT_LENGTH + ": " + file3.length() + "\r\n" +
+                CONTENT_TYPE + ": text/plain" + "\r\n" +
+                CONTENT_TRANSFER_ENCODING + ": binary" + "\r\n" +
+                "\r\n" +
+                "File 03" + StringUtil.NEWLINE +
+                "\r\n" +
+                "--" + multipartMixedBoundary + "--" + "\r\n" +
+                "--" + multipartDataBoundary + "--" + "\r\n";
+
+        assertEquals(expected, content);
+    }
+
     @Test
     public void testSingleFileUploadInHtml5Mode() throws Exception {
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1,
@@ -393,22 +517,22 @@ public class HttpPostRequestEncoderTest {
         MemoryFileUpload first = new MemoryFileUpload("resources", "", "application/json", null,
                 CharsetUtil.UTF_8, -1);
         first.setMaxSize(-1);
-        first.setContent(new ByteArrayInputStream(new byte[7955]));
+        first.setContent(new ByteArrayInputStream(new byte[7923]));
         encoder.addBodyHttpData(first);
 
         MemoryFileUpload second = new MemoryFileUpload("resources2", "", "application/json", null,
                 CharsetUtil.UTF_8, -1);
         second.setMaxSize(-1);
-        second.setContent(new ByteArrayInputStream(new byte[7928]));
+        second.setContent(new ByteArrayInputStream(new byte[7912]));
         encoder.addBodyHttpData(second);
 
         assertNotNull(encoder.finalizeRequest());
 
-        checkNextChunkSize(encoder, 8080);
-        checkNextChunkSize(encoder, 8080);
+        checkNextChunkSize(encoder, 8096);
+        checkNextChunkSize(encoder, 8096);
 
         HttpContent httpContent = encoder.readChunk((ByteBufAllocator) null);
-        assertTrue(httpContent instanceof LastHttpContent, "Expected LastHttpContent is not received");
+        assertInstanceOf(LastHttpContent.class, httpContent, "Expected LastHttpContent is not received");
         httpContent.release();
 
            assertTrue(encoder.isEndOfInput(), "Expected end of input is not receive");
@@ -419,7 +543,7 @@ public class HttpPostRequestEncoderTest {
         DefaultFullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1,
                 HttpMethod.POST, "http://localhost");
         HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(request, true);
-        int length = 7943;
+        int length = 7911;
         char[] array = new char[length];
         Arrays.fill(array, 'a');
         String longText = new String(array);
@@ -427,29 +551,19 @@ public class HttpPostRequestEncoderTest {
 
         assertNotNull(encoder.finalizeRequest());
 
-        checkNextChunkSize(encoder, 8080);
+        checkNextChunkSize(encoder, 8096);
 
         HttpContent httpContent = encoder.readChunk((ByteBufAllocator) null);
-        assertTrue(httpContent instanceof LastHttpContent, "Expected LastHttpContent is not received");
+        assertInstanceOf(LastHttpContent.class, httpContent, "Expected LastHttpContent is not received");
         httpContent.release();
 
         assertTrue(encoder.isEndOfInput(), "Expected end of input is not receive");
     }
 
-    private static void checkNextChunkSize(HttpPostRequestEncoder encoder, int sizeWithoutDelimiter) throws Exception {
-        // 16 bytes as HttpPostRequestEncoder uses Long.toHexString(...) to generate a hex-string which will be between
-        // 2 and 16 bytes.
-        // See https://github.com/netty/netty/blob/4.1/codec-http/src/main/java/io/netty/handler/
-        // codec/http/multipart/HttpPostRequestEncoder.java#L291
-        int expectedSizeMin = sizeWithoutDelimiter + 2;
-        int expectedSizeMax = sizeWithoutDelimiter + 16;
-
+    private static void checkNextChunkSize(HttpPostRequestEncoder encoder, int expectedSize) throws Exception {
+        // The multipart boundary is always 32 hex characters, so the chunk size is fixed.
         HttpContent httpContent = encoder.readChunk((ByteBufAllocator) null);
-
-        int readable = httpContent.content().readableBytes();
-        boolean expectedSize = readable >= expectedSizeMin && readable <= expectedSizeMax;
-        assertTrue(expectedSize, "Chunk size is not in expected range (" + expectedSizeMin + " - "
-                + expectedSizeMax + "), was: " + readable);
+        assertEquals(expectedSize, httpContent.content().readableBytes());
         httpContent.release();
     }
 
@@ -474,6 +588,30 @@ public class HttpPostRequestEncoderTest {
 
         assertTrue(encoder.isEndOfInput());
         encoder.cleanFiles();
+    }
+
+    @Test
+    public void testCopyAndRetainedDuplicateReleaseContentWhenWrappedRequestLineIsInvalid() throws Exception {
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST,
+                "/bad path", new DefaultHttpHeaders(), false);
+        HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(request, false);
+        encoder.addBodyAttribute("x", "hello");
+        FullHttpRequest wrapped = assertInstanceOf(FullHttpRequest.class, encoder.finalizeRequest());
+        try {
+            assertThrows(IllegalArgumentException.class, wrapped::copy);
+            assertThrows(IllegalArgumentException.class, wrapped::retainedDuplicate);
+            assertEquals(1, wrapped.refCnt());
+
+            wrapped.setUri("/valid");
+            wrapped.copy().release();
+            FullHttpRequest duplicate = wrapped.retainedDuplicate();
+            assertEquals(2, wrapped.refCnt());
+            duplicate.release();
+            assertEquals(1, wrapped.refCnt());
+        } finally {
+            wrapped.release();
+            encoder.cleanFiles();
+        }
     }
 
     @Test
@@ -507,6 +645,34 @@ public class HttpPostRequestEncoderTest {
 
         assertTrue(encoder.isEndOfInput());
         assertEquals(expectQueryStr.toString(), chunks.toString());
+        encoder.cleanFiles();
+    }
+
+    @Test
+    public void testMultipartNameCannotBreakOutOfContentDisposition() throws Exception {
+        final HttpRequest req = new DefaultHttpRequest(HTTP_1_1, POST, "/");
+        final HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(req, true);
+        File file1 = new File(getClass().getResource("/file-01.txt").toURI());
+        assertThrows(ErrorDataEncoderException.class,
+                () -> encoder.addBodyAttribute("x\"; filename=\"evil.sh", "data"));
+        assertThrows(ErrorDataEncoderException.class,
+                () -> encoder.addBodyAttribute("x\\", "data"));
+        assertThrows(ErrorDataEncoderException.class,
+                () -> encoder.addBodyFileUpload("x\"; a=\"b", file1, "text/plain", false));
+        assertThrows(ErrorDataEncoderException.class,
+                () -> encoder.addBodyAttribute("x\u0000y", "data"));
+        assertTrue(encoder.getBodyListAttributes().isEmpty());
+        encoder.cleanFiles();
+    }
+
+    @Test
+    public void testUrlEncodedNameMayContainQuote() throws Exception {
+        final HttpRequest req = new DefaultHttpRequest(HTTP_1_1, POST, "/");
+        final HttpPostRequestEncoder encoder = new HttpPostRequestEncoder(req, false);
+        encoder.addBodyAttribute("a\"b", "c");
+        final FullHttpRequest finalized = assertInstanceOf(FullHttpRequest.class, encoder.finalizeRequest());
+        assertEquals("a%22b=c", finalized.content().toString(UTF_8));
+        finalized.release();
         encoder.cleanFiles();
     }
 

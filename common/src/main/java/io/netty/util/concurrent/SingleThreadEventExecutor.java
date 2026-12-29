@@ -102,6 +102,18 @@ public abstract class SingleThreadEventExecutor extends AbstractScheduledEventEx
     private final RejectedExecutionHandler rejectedExecutionHandler;
     private final boolean supportSuspension;
 
+    /**
+     * Set by a submitting thread right before it moves the state from {@code ST_SUSPENDING} back to
+     * {@code ST_STARTED} (see {@code startThread()}). This tells the event loop thread that, if {@link #run()}
+     * returned because it was allowed to suspend but the state is now {@code ST_STARTED}, it must keep running
+     * instead of treating this as a {@link #run()} implementation that terminated without confirming shutdown.
+     * <p>
+     * Only the event loop thread is allowed to clear this flag. A submitting thread must never clear it, even if its
+     * own CAS failed, as another submitter might have just won the CAS and the event loop thread may not have
+     * observed the flag yet.
+     */
+    private volatile boolean attemptRestart;
+
     // A running total of nanoseconds this executor has spent in an "active" state.
     private volatile long accumulatedActiveTimeNanos;
     // Timestamp of the last recorded activity (tasks + I/O).
@@ -1010,10 +1022,13 @@ public abstract class SingleThreadEventExecutor extends AbstractScheduledEventEx
     void scheduleRemoveScheduled(final ScheduledFutureTask<?> task) {
         ObjectUtil.checkNotNull(task, "task");
         int currentState = state;
-        if (supportSuspension && currentState == ST_SUSPENDED) {
+        if (supportSuspension && (currentState == ST_SUSPENDED || currentState == ST_SUSPENDING)) {
             // In the case of scheduling for removal we need to also ensure we will recover the "suspend" state
             // after it if it was set before. Otherwise we will always end up "unsuspending" things on cancellation
-            // which is not optimal.
+            // which is not optimal. This also covers the case where the executor is still ST_SUSPENDING (suspend
+            // was requested but not confirmed yet): if the removal task races with doStartThread() re-engaging
+            // the thread as ST_STARTED (see the ST_SUSPENDED/ST_STARTED CAS dance below), nobody would otherwise
+            // ever re-request suspension and the thread would keep running forever waiting for new tasks.
             execute(new Runnable() {
                 @Override
                 public void run() {
@@ -1148,21 +1163,46 @@ public abstract class SingleThreadEventExecutor extends AbstractScheduledEventEx
     private static final long SCHEDULE_PURGE_INTERVAL = TimeUnit.SECONDS.toNanos(1);
 
     private void startThread() {
-        int currentState = state;
-        if (currentState == ST_NOT_STARTED || currentState == ST_SUSPENDED) {
-            if (STATE_UPDATER.compareAndSet(this, currentState, ST_STARTED)) {
-                resetIdleCycles();
-                resetBusyCycles();
-                boolean success = false;
-                try {
-                    doStartThread();
-                    success = true;
-                } finally {
-                    if (!success) {
-                        STATE_UPDATER.compareAndSet(this, ST_STARTED, ST_NOT_STARTED);
+        for (;;) {
+            int currentState = state;
+            if (currentState == ST_NOT_STARTED || currentState == ST_SUSPENDED) {
+                if (STATE_UPDATER.compareAndSet(this, currentState, ST_STARTED)) {
+                    resetIdleCycles();
+                    resetBusyCycles();
+                    boolean success = false;
+                    try {
+                        doStartThread();
+                        success = true;
+                    } finally {
+                        if (!success) {
+                            STATE_UPDATER.compareAndSet(this, ST_STARTED, ST_NOT_STARTED);
+                        }
                     }
+                    return;
                 }
+                // The state changed after we read it. If trySuspend() moved it from ST_NOT_STARTED to ST_SUSPENDED
+                // no thread was started, so we need to try again. Otherwise the task that was just added might never
+                // run. This may deliberately un-suspend an executor that trySuspend() has just suspended, which is the
+                // same thing execute() does for an executor that is already suspended.
+            } else if (currentState == ST_SUSPENDING) {
+                // Suspension was requested but the event loop thread has not confirmed it yet. Cancel the suspension
+                // so the executor keeps running, the same way submitting work to a suspended executor starts it again.
+                // attemptRestart must be set before the CAS as the event loop thread may already have returned from
+                // run() and observe ST_STARTED right after it. It must not be cleared if the CAS fails, see the
+                // javadoc of attemptRestart.
+                attemptRestart = true;
+                if (STATE_UPDATER.compareAndSet(this, ST_SUSPENDING, ST_STARTED)) {
+                    resetIdleCycles();
+                    resetBusyCycles();
+                    return;
+                }
+                // The state changed after we read it, the event loop thread might have completed the suspension in
+                // the meantime and so we need to start a new thread.
+            } else {
+                // Already started or shutting down.
+                return;
             }
+            // We only loop again if another thread changed the state in between, so this can't spin.
         }
     }
 
@@ -1206,8 +1246,12 @@ public abstract class SingleThreadEventExecutor extends AbstractScheduledEventEx
 
                         int currentState = state;
                         if (canSuspend(currentState)) {
+                            // currentState might already be ST_SUSPENDED here (we can loop back around with the
+                            // state still ST_SUSPENDED via the ST_SUSPENDING/ST_SUSPENDED branch below), so we must
+                            // CAS from currentState and not hardcode ST_SUSPENDING as the expected value, or the CAS
+                            // would spuriously "fail" forever and livelock this thread instead of finishing suspend.
                             if (!STATE_UPDATER.compareAndSet(SingleThreadEventExecutor.this,
-                                    ST_SUSPENDING, ST_SUSPENDED)) {
+                                    currentState, ST_SUSPENDED)) {
                                 // Try again as the CAS failed.
                                 continue;
                             }
@@ -1219,6 +1263,18 @@ public abstract class SingleThreadEventExecutor extends AbstractScheduledEventEx
                                 continue;
                             }
                             suspend = true;
+                        } else if (currentState == ST_STARTED && attemptRestart) {
+                            // run() returned because it was allowed to suspend, but startThread() cancelled the
+                            // suspension (ST_SUSPENDING -> ST_STARTED) as new work was submitted. Keep running.
+                            attemptRestart = false;
+                            continue;
+                        } else if (currentState == ST_SUSPENDING || currentState == ST_SUSPENDED) {
+                            // We were trying to suspend (or just did) but something raced in - e.g. a scheduled
+                            // task being cancelled and re-submitted itself for removal via scheduleRemoveScheduled()
+                            // - so we can no longer suspend right now. No shutdown was requested, so this must not
+                            // be treated as if run() returned without confirming shutdown; just go around the loop
+                            // again so run() can pick up whatever raced in.
+                            continue;
                         }
                         break;
                     }
@@ -1226,6 +1282,7 @@ public abstract class SingleThreadEventExecutor extends AbstractScheduledEventEx
                     unexpectedException = t;
                     logger.warn("Unexpected exception from an event executor: ", t);
                 } finally {
+                    attemptRestart = false;
                     boolean shutdown = !suspend;
                     if (shutdown) {
                         for (;;) {

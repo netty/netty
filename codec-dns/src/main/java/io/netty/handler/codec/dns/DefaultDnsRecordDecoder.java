@@ -16,7 +16,6 @@
 package io.netty.handler.codec.dns;
 
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.CorruptedFrameException;
 
 /**
@@ -97,9 +96,17 @@ public class DefaultDnsRecordDecoder implements DnsRecordDecoder {
                     name, dnsClass, timeToLive, decodeName0(in.duplicate().setIndex(offset, offset + length)));
         }
         if (type == DnsRecordType.CNAME || type == DnsRecordType.NS) {
-            return new DefaultDnsRawRecord(name, type, dnsClass, timeToLive,
-                                           DnsCodecUtil.decompressDomainName(
-                                                   in.duplicate().setIndex(offset, offset + length)));
+            ByteBuf decompressed = DnsCodecUtil.decompressDomainName(
+                    in.duplicate().setIndex(offset, offset + length));
+            try {
+                DnsRecord record = new DefaultDnsRawRecord(name, type, dnsClass, timeToLive, decompressed);
+                decompressed = null;
+                return record;
+            } finally {
+                if (decompressed != null) {
+                    decompressed.release();
+                }
+            }
         }
         if (type ==  DnsRecordType.MX) {
             // MX RDATA: 16-bit preference + exchange (domain name, possibly compressed)
@@ -108,25 +115,86 @@ public class DefaultDnsRecordDecoder implements DnsRecordDecoder {
             }
             final int pref = in.getUnsignedShort(offset);
             ByteBuf exchange = null;
+            ByteBuf out = null;
             try {
                 exchange = DnsCodecUtil.decompressDomainName(
                         in.duplicate().setIndex(offset + 2, offset + length));
 
                 // Build decompressed RDATA = [preference][expanded exchange name]
-                final ByteBuf out = in.alloc().buffer(2 + exchange.readableBytes());
+                out = in.alloc().buffer(2 + exchange.readableBytes());
                 out.writeShort(pref);
                 out.writeBytes(exchange);
 
-                return new DefaultDnsRawRecord(name, type, dnsClass, timeToLive, out);
+                DnsRecord record = new DefaultDnsRawRecord(name, type, dnsClass, timeToLive, out);
+                out = null;
+                return record;
             } finally {
                 if (exchange != null) {
                     exchange.release();
                 }
+                if (out != null) {
+                    out.release();
+                }
             }
         }
 
-        return new DefaultDnsRawRecord(
-                name, type, dnsClass, timeToLive, in.retainedDuplicate().setIndex(offset, offset + length));
+        // Empty RDATA is used by DNS UPDATE prerequisites (RFC 2136, section 2.4.1).
+        if (type == DnsRecordType.SOA && length != 0) {
+            // SOA RDATA: MNAME, RNAME, followed by five 32-bit integers (RFC 1035, section 3.3.13).
+            if (length < 22) {
+                throw new CorruptedFrameException("SOA record RDATA is too short: " + length);
+            }
+            ByteBuf data = in.duplicate().setIndex(offset, offset + length);
+            String mname = decodeName(data);
+            int rnameOffset = data.readerIndex();
+            String rname = decodeName(data);
+            if (data.readableBytes() != 20) {
+                throw new CorruptedFrameException("SOA record RDATA must end with five 32-bit integers");
+            }
+            ByteBuf out = in.alloc().buffer(mname.length() + rname.length() + 22);
+            try {
+                writeDecompressedName(data, offset, out);
+                writeDecompressedName(data, rnameOffset, out);
+                out.writeBytes(data, 20);
+                DnsRecord record = new DefaultDnsRawRecord(name, type, dnsClass, timeToLive, out);
+                out = null;
+                return record;
+            } finally {
+                if (out != null) {
+                    out.release();
+                }
+            }
+        }
+
+        ByteBuf content = in.retainedDuplicate();
+        try {
+            content.setIndex(offset, offset + length);
+            DnsRecord record = new DefaultDnsRawRecord(name, type, dnsClass, timeToLive, content);
+            content = null;
+            return record;
+        } finally {
+            if (content != null) {
+                content.release();
+            }
+        }
+    }
+
+    // The names have already been validated. Copy wire labels to preserve dots inside SOA mailbox labels.
+    private static void writeDecompressedName(ByteBuf in, int offset, ByteBuf out) {
+        while (offset < in.writerIndex()) {
+            int length = in.getUnsignedByte(offset++);
+            if ((length & 0xc0) == 0xc0) {
+                offset = (length & 0x3f) << 8 | in.getUnsignedByte(offset);
+            } else {
+                out.writeByte(length);
+                if (length == 0) {
+                    return;
+                }
+                out.writeBytes(in, offset, length);
+                offset += length;
+            }
+        }
+        out.writeByte(0);
     }
 
     /**

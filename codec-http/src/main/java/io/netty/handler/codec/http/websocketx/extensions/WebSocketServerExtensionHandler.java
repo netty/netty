@@ -30,6 +30,9 @@ import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http.HttpPipelineDepthExceededException;
+import io.netty.util.ReferenceCountUtil;
+import io.netty.util.internal.ObjectUtil;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -50,7 +53,13 @@ import java.util.Queue;
  * <tt>io.netty.handler.codec.http.websocketx.extensions.compression.WebSocketServerCompressionHandler</tt>.
  */
 public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
+    private static final int DEFAULT_MAX_PIPELINE_DEPTH = 128;
+    private final int maxPipelineDepth;
 
+    /**
+     * When set, a request was rejected because of the pipelining limit, and everything that follows it is discarded.
+     */
+    private boolean pipelineDepthExceeded;
     private final List<WebSocketServerExtensionHandshaker> extensionHandshakers;
 
     private final Queue<List<WebSocketServerExtension>> validExtensions = new ArrayDeque<>(4);
@@ -63,11 +72,30 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
      *      with fallback configuration.
      */
     public WebSocketServerExtensionHandler(WebSocketServerExtensionHandshaker... extensionHandshakers) {
+        this(DEFAULT_MAX_PIPELINE_DEPTH, extensionHandshakers);
+    }
+
+    /**
+     * Constructor
+     *
+     * @param maxPipelineDepth
+     *      The maximum number of pipelined upgrade requests.
+     * @param extensionHandshakers
+     *      The extension handshaker in priority order. A handshaker could be repeated many times
+     *      with fallback configuration.
+     */
+    public WebSocketServerExtensionHandler(
+        int maxPipelineDepth, WebSocketServerExtensionHandshaker... extensionHandshakers) {
+        this.maxPipelineDepth = ObjectUtil.checkPositive(maxPipelineDepth, "maxPipelineDepth");
         this.extensionHandshakers = Arrays.asList(checkNonEmpty(extensionHandshakers, "extensionHandshakers"));
     }
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(msg);
+            return;
+        }
         // JDK type checks vs non-implemented interfaces costs O(N), where
         // N is the number of interfaces already implemented by the concrete type that's being tested.
         // The only requirement for this call is to make HttpRequest(s) implementors to call onHttpRequestChannelRead
@@ -89,33 +117,32 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
     }
 
     /**
-     * This is a method exposed to perform fail-fast checks of user-defined http types.<p>
-     * eg:<br>
-     * If the user has defined a specific {@link HttpRequest} type i.e.{@code CustomHttpRequest} and
-     * {@link #channelRead} can receive {@link LastHttpContent#EMPTY_LAST_CONTENT} {@code msg}
-     * types too, can override it like this:
+     * Handles and forwards a request. Subclasses can call this method directly for a known request type.
+     * Delegate all other messages, including non-request content, to {@link #channelRead} so that
+     * content following a rejected request is discarded.
      * <pre>
      *     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-     *         if (msg != LastHttpContent.EMPTY_LAST_CONTENT) {
-     *             if (msg instanceof CustomHttpRequest) {
-     *                 onHttpRequestChannelRead(ctx, (CustomHttpRequest) msg);
-     *             } else {
-     *                 // if it's handling other HttpRequest types it MUST use onHttpRequestChannelRead again
-     *                 // or have to delegate it to super.channelRead (that can perform redundant checks).
-     *                 // If msg is not implementing HttpRequest, it can call ctx.fireChannelRead(msg) on it
-     *                 // ...
-     *                 super.channelRead(ctx, msg);
-     *             }
+     *         if (msg instanceof CustomHttpRequest) {
+     *             onHttpRequestChannelRead(ctx, (CustomHttpRequest) msg);
      *         } else {
-     *             // given that msg isn't a HttpRequest type we can just skip calling super.channelRead
-     *             ctx.fireChannelRead(msg);
+     *             super.channelRead(ctx, msg);
      *         }
      *     }
      * </pre>
-     * <strong>IMPORTANT:</strong>
-     * It already call {@code super.channelRead(ctx, request)} before returning.
      */
     protected void onHttpRequestChannelRead(ChannelHandlerContext ctx, HttpRequest request) throws Exception {
+        // A subclass may have bypassed the discard check in channelRead.
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(request);
+            return;
+        }
+        if (maxPipelineDepth <= validExtensions.size()) {
+            pipelineDepthExceeded = true;
+            ReferenceCountUtil.release(request);
+            ctx.close();
+            throw new HttpPipelineDepthExceededException(maxPipelineDepth);
+        }
+
         List<WebSocketServerExtension> validExtensionsList = null;
 
         if (WebSocketExtensionUtil.isWebsocketUpgrade(request.headers())) {
@@ -152,6 +179,7 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
             validExtensionsList = Collections.emptyList();
         }
         validExtensions.offer(validExtensionsList);
+
         super.channelRead(ctx, request);
     }
 
@@ -206,13 +234,25 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
         super.write(ctx, response, promise);
     }
 
+    /**
+     * Returns {@code true} if WebSocket extensions negotiated from the request should be acknowledged for this
+     * response.
+     * <p>
+     * This method can be overridden to make the final extension negotiation decision when the handshake response is
+     * written.
+     */
+    protected boolean isExtensionNegotiationEnabled(ChannelHandlerContext ctx, HttpResponse response) {
+        return true;
+    }
+
     private void handlePotentialUpgrade(final ChannelHandlerContext ctx,
                                         ChannelPromise promise, HttpResponse httpResponse,
                                         final List<WebSocketServerExtension> validExtensionsList) {
         HttpHeaders headers = httpResponse.headers();
 
         if (WebSocketExtensionUtil.isWebsocketUpgrade(headers)) {
-            if (validExtensionsList != null && !validExtensionsList.isEmpty()) {
+            if (isExtensionNegotiationEnabled(ctx, httpResponse)
+                    && validExtensionsList != null && !validExtensionsList.isEmpty()) {
                 String headerValue = headers.getAsString(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
                 List<WebSocketExtensionData> extraExtensions =
                   new ArrayList<>(extensionHandshakers.size());

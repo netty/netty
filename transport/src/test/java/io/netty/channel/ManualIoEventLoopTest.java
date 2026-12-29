@@ -18,6 +18,7 @@ package io.netty.channel;
 import io.netty.channel.local.LocalIoHandler;
 import io.netty.channel.nio.NioIoHandler;
 import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.MockTicker;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.concurrent.Ticker;
@@ -109,6 +110,66 @@ public class ManualIoEventLoopTest {
         assertTrue(eventLoop.isShuttingDown());
         // we expect wakeup to be called!
         assertEquals(1, semaphore.availablePermits());
+    }
+
+    @ParameterizedTest
+    @EnumSource(RealHandler.class)
+    public void testRegisterIsRejectedOnceShuttingDown(RealHandler realHandler) throws Exception {
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(), realHandler.factory);
+        NoopIoHandle duringShutdown = new NoopIoHandle();
+        NoopIoHandle afterTermination = new NoopIoHandle();
+        try {
+            eventLoop.shutdown();
+
+            Future<IoRegistration> future = eventLoop.register(duringShutdown);
+            assertTrue(future.isDone());
+            assertThat(future.cause()).isInstanceOf(RejectedExecutionException.class);
+            assertFalse(duringShutdown.registered);
+
+            while (!eventLoop.isTerminated()) {
+                eventLoop.runNow();
+            }
+
+            future = eventLoop.register(afterTermination);
+            assertTrue(future.isDone());
+            assertThat(future.cause()).isInstanceOf(RejectedExecutionException.class);
+            assertFalse(afterTermination.registered);
+        } finally {
+            eventLoop.shutdown();
+            while (!eventLoop.isTerminated()) {
+                eventLoop.runNow();
+            }
+        }
+    }
+
+    private enum RealHandler {
+        NIO(NioIoHandler.newFactory()),
+        LOCAL(LocalIoHandler.newFactory());
+
+        final IoHandlerFactory factory;
+
+        RealHandler(IoHandlerFactory factory) {
+            this.factory = factory;
+        }
+    }
+
+    private static final class NoopIoHandle implements IoHandle {
+        boolean registered;
+
+        @Override
+        public void handle(IoRegistration registration, IoEvent ioEvent) {
+            // NOOP
+        }
+
+        @Override
+        public void registered() {
+            registered = true;
+        }
+
+        @Override
+        public void close() {
+            // NOOP
+        }
     }
 
     @Test

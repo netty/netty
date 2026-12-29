@@ -17,11 +17,12 @@ package io.netty.handler.codec.http.websocketx.extensions.compression;
 
 import static io.netty.handler.codec.http.websocketx.extensions.compression.
         DeflateFrameServerExtensionHandshaker.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.handler.codec.http.websocketx.extensions.WebSocketServerExtension;
 import io.netty.handler.codec.http.websocketx.extensions.WebSocketExtensionData;
@@ -32,6 +33,8 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 public class DeflateFrameServerExtensionHandshakerTest {
 
@@ -49,8 +52,8 @@ public class DeflateFrameServerExtensionHandshakerTest {
         // test
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionDecoder() instanceof PerFrameDeflateDecoder);
-        assertTrue(extension.newExtensionEncoder() instanceof PerFrameDeflateEncoder);
+        assertInstanceOf(PerFrameDeflateDecoder.class, extension.newExtensionDecoder());
+        assertInstanceOf(PerFrameDeflateEncoder.class, extension.newExtensionEncoder());
     }
 
     @Test
@@ -67,8 +70,8 @@ public class DeflateFrameServerExtensionHandshakerTest {
         // test
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionDecoder() instanceof PerFrameDeflateDecoder);
-        assertTrue(extension.newExtensionEncoder() instanceof PerFrameDeflateEncoder);
+        assertInstanceOf(PerFrameDeflateDecoder.class, extension.newExtensionDecoder());
+        assertInstanceOf(PerFrameDeflateEncoder.class, extension.newExtensionEncoder());
     }
 
     @Test
@@ -101,7 +104,7 @@ public class DeflateFrameServerExtensionHandshakerTest {
 
         assertNotNull(extension);
         assertEquals(WebSocketServerExtension.RSV1, extension.rsv());
-        assertTrue(extension.newExtensionEncoder() instanceof PerFrameDeflateEncoder);
+        assertInstanceOf(PerFrameDeflateEncoder.class, extension.newExtensionEncoder());
     }
 
     @Test
@@ -140,4 +143,15 @@ public class DeflateFrameServerExtensionHandshakerTest {
         });
     }
 
+    @ParameterizedTest
+    @CsvSource({ "deflate-frame, 8", "deflate-frame, 9", "deflate-frame, 15",
+                 "x-webkit-deflate-frame, 8", "x-webkit-deflate-frame, 9", "x-webkit-deflate-frame, 15" })
+    public void testConfiguredWindowCanCompress(String extensionName, int windowSize) throws Exception {
+        DeflateFrameServerExtensionHandshaker handshaker = new DeflateFrameServerExtensionHandshaker(
+                DEFAULT_COMPRESSION_LEVEL, windowSize, DEFAULT_MEM_LEVEL, 0);
+        WebSocketServerExtension extension = handshaker.handshakeExtension(
+                new WebSocketExtensionData(extensionName, Collections.<String, String>emptyMap()));
+        assertThat(extension).isNotNull();
+        DeflateWindowTestUtil.assertCanCompress(extension, windowSize);
+    }
 }

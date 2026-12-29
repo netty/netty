@@ -47,7 +47,7 @@ public class EpollEventLoopTest extends AbstractSingleThreadEventLoopTest {
 
     @Override
     protected EventLoopGroup newEventLoopGroup() {
-        return new EpollEventLoopGroup();
+        return new EpollEventLoopGroup(1);
     }
 
     @Override

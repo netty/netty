@@ -44,8 +44,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class SingleThreadEventLoopTest {
 
@@ -137,12 +137,7 @@ public class SingleThreadEventLoopTest {
     }
 
     private static void assertRejection(EventExecutor loop) {
-        try {
-            loop.execute(NOOP);
-            fail("A task must be rejected after shutdown() is called.");
-        } catch (RejectedExecutionException e) {
-            // Expected
-        }
+        assertThrows(RejectedExecutionException.class, () -> loop.execute(NOOP));
     }
 
     @Test
@@ -184,41 +179,81 @@ public class SingleThreadEventLoopTest {
         testScheduleTaskAtFixedRate(loopB);
     }
 
-    private static void testScheduleTaskAtFixedRate(EventLoop loopA) throws InterruptedException {
+    private static void testScheduleTaskAtFixedRate(final EventLoop loopA) throws InterruptedException {
         final Queue<Long> timestamps = new LinkedBlockingQueue<Long>();
+        final AtomicInteger markersRun = new AtomicInteger();
+        final Queue<Integer> markersRunAtRunStart = new LinkedBlockingQueue<Integer>();
         final int expectedTimeStamps = 5;
         final CountDownLatch allTimeStampsLatch = new CountDownLatch(expectedTimeStamps);
+        final CountDownLatch cancelledLatch = new CountDownLatch(1);
+        long startTime = System.nanoTime();
         ScheduledFuture<?> f = loopA.scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
                 timestamps.add(System.nanoTime());
+                markersRunAtRunStart.add(markersRun.get());
                 try {
                     Thread.sleep(50);
                 } catch (InterruptedException e) {
                     // Ignore
                 }
+                scheduleMarker(loopA, markersRun);
                 allTimeStampsLatch.countDown();
+                awaitCancelAfterLastRun(allTimeStampsLatch, cancelledLatch);
             }
         }, 100, 100, TimeUnit.MILLISECONDS);
-        allTimeStampsLatch.await();
-        assertTrue(f.cancel(true));
+        try {
+            allTimeStampsLatch.await();
+            assertTrue(f.cancel(true));
+        } finally {
+            cancelledLatch.countDown();
+        }
         Thread.sleep(300);
         assertEquals(expectedTimeStamps, timestamps.size());
 
-        // Check if the task was run without a lag.
-        Long firstTimestamp = null;
+        // Check that no run started before its deadline.
         int cnt = 0;
         for (Long t: timestamps) {
-            if (firstTimestamp == null) {
-                firstTimestamp = t;
-                continue;
-            }
-
-            long timepoint = t - firstTimestamp;
-            assertThat(timepoint).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(100 * cnt + 80));
-            assertThat(timepoint).isLessThan(TimeUnit.MILLISECONDS.toNanos(100 * (cnt + 1) + 20));
-
+            assertThat(t - startTime).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(100 * (cnt + 1)));
             cnt ++;
+        }
+        // Check if the task was run at a fixed rate.
+        assertRunsStartedBeforePreviousMarker(markersRunAtRunStart);
+    }
+
+    // After the last expected run, keep the event loop busy until the test has cancelled the task,
+    // so that no further run can start before the cancel. The tests count down cancelledLatch in a finally block,
+    // because a failing test would otherwise hang stopEventLoop().
+    private static void awaitCancelAfterLastRun(CountDownLatch allTimeStampsLatch, CountDownLatch cancelledLatch) {
+        while (allTimeStampsLatch.getCount() == 0 && cancelledLatch.getCount() > 0) {
+            try {
+                cancelledLatch.await();
+            } catch (InterruptedException e) {
+                // Ignore
+            }
+        }
+    }
+
+    // Schedules a marker 75ms after the end of a run. At a fixed rate of 100ms, the next run in these tests is due
+    // before it, because the run took 50ms or the next run is already overdue. With a fixed delay of 100ms, the next
+    // run is due after it. The event loop runs due tasks in deadline order, so the order does not depend on how late
+    // the event loop thread wakes up.
+    private static void scheduleMarker(EventLoop loop, final AtomicInteger markersRun) {
+        loop.schedule(new Runnable() {
+            @Override
+            public void run() {
+                markersRun.incrementAndGet();
+            }
+        }, 75, TimeUnit.MILLISECONDS);
+    }
+
+    private static void assertRunsStartedBeforePreviousMarker(Queue<Integer> markersRunAtRunStart) {
+        int run = 0;
+        for (Integer markersRun : markersRunAtRunStart) {
+            if (run > 0) {
+                assertThat(markersRun).as("markers run before run %d", run).isLessThan(run);
+            }
+            run ++;
         }
     }
 
@@ -234,15 +269,19 @@ public class SingleThreadEventLoopTest {
         testScheduleLaggyTaskAtFixedRate(loopB);
     }
 
-    private static void testScheduleLaggyTaskAtFixedRate(EventLoop loopA) throws InterruptedException {
+    private static void testScheduleLaggyTaskAtFixedRate(final EventLoop loopA) throws InterruptedException {
         final Queue<Long> timestamps = new LinkedBlockingQueue<Long>();
+        final AtomicInteger markersRun = new AtomicInteger();
+        final Queue<Integer> markersRunAtRunStart = new LinkedBlockingQueue<Integer>();
         final int expectedTimeStamps = 5;
         final CountDownLatch allTimeStampsLatch = new CountDownLatch(expectedTimeStamps);
+        final CountDownLatch cancelledLatch = new CountDownLatch(1);
         ScheduledFuture<?> f = loopA.scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
                 boolean empty = timestamps.isEmpty();
                 timestamps.add(System.nanoTime());
+                markersRunAtRunStart.add(markersRun.get());
                 if (empty) {
                     try {
                         Thread.sleep(401);
@@ -250,32 +289,26 @@ public class SingleThreadEventLoopTest {
                         // Ignore
                     }
                 }
+                scheduleMarker(loopA, markersRun);
                 allTimeStampsLatch.countDown();
+                awaitCancelAfterLastRun(allTimeStampsLatch, cancelledLatch);
             }
         }, 100, 100, TimeUnit.MILLISECONDS);
-        allTimeStampsLatch.await();
-        assertTrue(f.cancel(true));
+        try {
+            allTimeStampsLatch.await();
+            assertTrue(f.cancel(true));
+        } finally {
+            cancelledLatch.countDown();
+        }
         Thread.sleep(300);
         assertEquals(expectedTimeStamps, timestamps.size());
 
         // Check if the task was run with lag.
-        int i = 0;
-        Long previousTimestamp = null;
-        for (Long t: timestamps) {
-            if (previousTimestamp == null) {
-                previousTimestamp = t;
-                continue;
-            }
-
-            long diff = t.longValue() - previousTimestamp.longValue();
-            if (i == 0) {
-                assertThat(diff).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(400));
-            } else {
-                assertThat(diff).isLessThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(10));
-            }
-            previousTimestamp = t;
-            i ++;
-        }
+        Iterator<Long> it = timestamps.iterator();
+        long firstTimestamp = it.next();
+        assertThat(it.next() - firstTimestamp).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(400));
+        // Check if the missed runs caught up at a fixed rate.
+        assertRunsStartedBeforePreviousMarker(markersRunAtRunStart);
     }
 
     @Test
@@ -294,6 +327,7 @@ public class SingleThreadEventLoopTest {
         final Queue<Long> timestamps = new LinkedBlockingQueue<Long>();
         final int expectedTimeStamps = 3;
         final CountDownLatch allTimeStampsLatch = new CountDownLatch(expectedTimeStamps);
+        final CountDownLatch cancelledLatch = new CountDownLatch(1);
         ScheduledFuture<?> f = loopA.scheduleWithFixedDelay(new Runnable() {
             @Override
             public void run() {
@@ -304,10 +338,15 @@ public class SingleThreadEventLoopTest {
                     // Ignore
                 }
                 allTimeStampsLatch.countDown();
+                awaitCancelAfterLastRun(allTimeStampsLatch, cancelledLatch);
             }
         }, 100, 100, TimeUnit.MILLISECONDS);
-        allTimeStampsLatch.await();
-        assertTrue(f.cancel(true));
+        try {
+            allTimeStampsLatch.await();
+            assertTrue(f.cancel(true));
+        } finally {
+            cancelledLatch.countDown();
+        }
         Thread.sleep(300);
         assertEquals(expectedTimeStamps, timestamps.size());
 
@@ -467,15 +506,12 @@ public class SingleThreadEventLoopTest {
             loopA.execute(NOOP);
         }
 
-        try {
+        assertThrows(RejectedExecutionException.class, () -> {
             for (int i = 0; i < 20; i ++) {
                 Thread.sleep(100);
                 loopA.execute(NOOP);
             }
-            fail("shutdownGracefully() must reject a task after timeout.");
-        } catch (RejectedExecutionException e) {
-            // Expected
-        }
+        });
 
         assertTrue(loopA.isShuttingDown());
         assertTrue(loopA.isShutdown());

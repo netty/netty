@@ -21,7 +21,7 @@
   <parent>
     <groupId>io.netty</groupId>
     <artifactId>netty-parent</artifactId>
-    <version>4.2.16.Final-SNAPSHOT</version>
+    <version>4.2.23.Final-SNAPSHOT</version>
   </parent>
 
   <artifactId>netty-common</artifactId>
@@ -54,6 +54,12 @@
     <dependency>
       <groupId>org.jctools</groupId>
       <artifactId>jctools-core</artifactId>
+      <!-- Need compile scope to be taken into account by shade plugin -->
+      <scope>compile</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.jctools</groupId>
+      <artifactId>jctools-core-jdk11</artifactId>
       <!-- Need compile scope to be taken into account by shade plugin -->
       <scope>compile</scope>
     </dependency>
@@ -94,10 +100,6 @@
       <optional>true</optional>
     </dependency>
     <dependency>
-      <groupId>org.mockito</groupId>
-      <artifactId>mockito-core</artifactId>
-    </dependency>
-    <dependency>
       <groupId>io.netty</groupId>
       <artifactId>netty-jfr-stub</artifactId>
       <version>${project.version}</version>
@@ -106,6 +108,12 @@
     <dependency>
       <groupId>io.netty</groupId>
       <artifactId>netty-varhandle-stub</artifactId>
+      <version>${project.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-ffm-stub</artifactId>
       <version>${project.version}</version>
       <scope>provided</scope>
     </dependency>
@@ -146,6 +154,18 @@
 
   <build>
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <!-- The ProcessHandle compile-time stub lives in java.lang and must
+               not be visible to Surefire's forked JVM on Java 8. -->
+          <classpathDependencyExcludes>
+            <classpathDependencyExclude>io.netty:netty-varhandle-stub</classpathDependencyExclude>
+            <classpathDependencyExclude>io.netty:netty-ffm-stub</classpathDependencyExclude>
+          </classpathDependencyExcludes>
+        </configuration>
+      </plugin>
       <plugin>
         <artifactId>maven-shade-plugin</artifactId>
         <executions>
@@ -263,4 +283,39 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!--
+      Maven 4 builds the published (consumer) POM itself and ignores the dependency-reduced POM written by the
+      shade plugin, so jctools would be exposed to consumers even though it is shaded into our jar. Marking it
+      optional keeps it out of the consumer POM.
+
+      This is only done on Maven 4 (.mvn/maven-user.properties sets maven.consumer.pom.flatten there, Maven 3
+      ignores that file). jctools is only shaded and relocated in the package phase, so until then the classes of
+      this module still use org.jctools directly and other modules of the reactor need it on their classpath.
+      A Maven 4 build that stops before package (e.g. ./mvnw test -am -pl buffer) must therefore disable this
+      profile with -P '!maven4-consumer-pom'.
+    -->
+    <profile>
+      <id>maven4-consumer-pom</id>
+      <activation>
+        <property>
+          <name>maven.consumer.pom.flatten</name>
+          <value>true</value>
+        </property>
+      </activation>
+      <dependencies>
+        <dependency>
+          <groupId>org.jctools</groupId>
+          <artifactId>jctools-core</artifactId>
+          <optional>true</optional>
+        </dependency>
+        <dependency>
+          <groupId>org.jctools</groupId>
+          <artifactId>jctools-core-jdk11</artifactId>
+          <optional>true</optional>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
 </project>

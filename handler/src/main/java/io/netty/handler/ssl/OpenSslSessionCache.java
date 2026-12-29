@@ -49,7 +49,7 @@ class OpenSslSessionCache implements SSLSessionCache {
             DEFAULT_CACHE_SIZE = 20480;
         }
     }
-    private final Map<Long, ReferenceCountedOpenSslEngine> engines;
+    private final OpenSslEngineMap engines;
 
     private final Map<OpenSslSessionId, NativeSslSession> sessions =
             new LinkedHashMap<OpenSslSessionId, NativeSslSession>() {
@@ -74,7 +74,7 @@ class OpenSslSessionCache implements SSLSessionCache {
     private final AtomicInteger sessionTimeout = new AtomicInteger(300);
     private int sessionCounter;
 
-    OpenSslSessionCache(Map<Long, ReferenceCountedOpenSslEngine> engines) {
+    OpenSslSessionCache(OpenSslEngineMap engines) {
         this.engines = engines;
     }
 
@@ -191,7 +191,7 @@ class OpenSslSessionCache implements SSLSessionCache {
             // that we couldn't find a session that is re-usable.
             if (!session.isValid() ||
                     // This needs to happen in the synchronized block so we ensure we never destroy it before we
-                    // incremented the reference count. If we cant increment the reference count there is something
+                    // incremented the reference count. If we can't increment the reference count there is something
                     // wrong. In this case just remove the session from the cache and signal back that we couldn't
                     // find a session for re-use.
                     !session.upRef()) {

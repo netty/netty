@@ -19,6 +19,8 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelConfig;
 import io.netty.channel.ChannelFutureListener;
@@ -43,11 +45,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
 
+import java.net.Socket;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -787,6 +793,329 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             if (serverChannel != null) {
                 serverChannel.close().sync();
             }
+        }
+    }
+
+    @Test
+    public void testShutdownInputAllowsOutboundWrites(TestInfo testInfo) throws Throwable {
+        run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
+            @Override
+            public void run(ServerBootstrap serverBootstrap, Bootstrap bootstrap) throws Throwable {
+                testShutdownInputAllowsOutboundWrites(true, serverBootstrap, bootstrap);
+                testShutdownInputAllowsOutboundWrites(false, serverBootstrap, bootstrap);
+            }
+        });
+    }
+
+    private static void testShutdownInputAllowsOutboundWrites(final boolean clientInitiates, final ServerBootstrap sb,
+                                                              final Bootstrap cb)
+            throws InterruptedException {
+        final byte[] expectedBytes = new byte[100];
+        ThreadLocalRandom.current().nextBytes(expectedBytes);
+        final CountDownLatch readDoneLatch = new CountDownLatch(1);
+
+        Channel serverChannel = null;
+        Channel clientChannel = null;
+        try {
+            final ShutdownInputWriter shutdownInputWriter = new ShutdownInputWriter(expectedBytes);
+            final ShutdownInputReader shutdownInputReader =
+                    new ShutdownInputReader(expectedBytes.length, readDoneLatch);
+            sb.childOption(ChannelOption.ALLOW_HALF_CLOSURE, true);
+            cb.option(ChannelOption.ALLOW_HALF_CLOSURE, true);
+            sb.childHandler(new ChannelInitializer<Channel>() {
+                @Override
+                protected void initChannel(Channel ch) throws Exception {
+                    ch.pipeline().addLast(clientInitiates? shutdownInputReader : shutdownInputWriter);
+                }
+            });
+            cb.handler(new ChannelInitializer<Channel>() {
+                @Override
+                protected void initChannel(Channel ch) throws Exception {
+                    ch.pipeline().addLast(clientInitiates? shutdownInputWriter : shutdownInputReader);
+                }
+            });
+            serverChannel = sb.bind().sync().channel();
+            clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
+            assertTrue(readDoneLatch.await(5, TimeUnit.SECONDS),
+                       "Timed out waiting for inbound data after input shutdown");
+            assertArrayEquals(expectedBytes, shutdownInputReader.receivedBytes());
+        } finally {
+            if (serverChannel != null) {
+                serverChannel.close().sync();
+            }
+            if (clientChannel != null) {
+                clientChannel.close().sync();
+            }
+        }
+    }
+
+    private static final class ShutdownInputReader extends SimpleChannelInboundHandler<ByteBuf> {
+        private final CountDownLatch readDoneLatch;
+        private final int expectedBytesCount;
+        private final ByteBuf receivedMsgs;
+        private byte[] actualBytes;
+
+        ShutdownInputReader(final int expectedBytesCount,
+                            final CountDownLatch readDoneLatch) {
+            this.readDoneLatch = readDoneLatch;
+            this.expectedBytesCount = expectedBytesCount;
+            this.receivedMsgs = Unpooled.buffer(expectedBytesCount);
+        }
+
+        @Override
+        protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) throws Exception {
+            receivedMsgs.writeBytes(msg);
+            if (receivedMsgs.readableBytes() == expectedBytesCount) {
+                actualBytes = ByteBufUtil.getBytes(receivedMsgs);
+                readDoneLatch.countDown();
+            }
+        }
+
+        @Override
+        public void handlerRemoved(ChannelHandlerContext ctx) {
+            receivedMsgs.release();
+        }
+
+        byte[] receivedBytes() {
+            return actualBytes;
+        }
+    }
+
+    private static final class ShutdownInputWriter extends ChannelInboundHandlerAdapter {
+        private final byte[] expectedBytes;
+
+        ShutdownInputWriter(final byte[] expectedBytes) {
+            this.expectedBytes = expectedBytes;
+        }
+
+        @Override
+        public void channelActive(ChannelHandlerContext ctx) throws Exception {
+            ((DuplexChannel) ctx.channel()).shutdownInput()
+                                           .addListener(f -> {
+                                               ctx.writeAndFlush(Unpooled.wrappedBuffer(expectedBytes));
+                                           });
+        }
+    }
+
+    @Test
+    public void testShutdownOutputAllowsInboundReads(TestInfo testInfo) throws Throwable {
+        run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
+            @Override
+            public void run(ServerBootstrap serverBootstrap, Bootstrap bootstrap) throws Throwable {
+                testShutdownOutputAllowsInboundReads(true, serverBootstrap, bootstrap);
+                testShutdownOutputAllowsInboundReads(false, serverBootstrap, bootstrap);
+            }
+        });
+    }
+
+    private static void testShutdownOutputAllowsInboundReads(final boolean clientInitiates, final ServerBootstrap sb,
+                                                             final Bootstrap cb) throws InterruptedException {
+        final byte[] expectedBytes = new byte[100];
+        ThreadLocalRandom.current().nextBytes(expectedBytes);
+        final CountDownLatch readDoneLatch = new CountDownLatch(1);
+
+        Channel serverChannel = null;
+        Channel clientChannel = null;
+        try {
+            final ShutdownOutputWriter shutdownOutputWriter = new ShutdownOutputWriter(expectedBytes);
+            final ShutdownOutputReader
+                    shutdownOutputReader =
+                    new ShutdownOutputReader(expectedBytes.length, readDoneLatch);
+            sb.childOption(ChannelOption.ALLOW_HALF_CLOSURE, true);
+            cb.option(ChannelOption.ALLOW_HALF_CLOSURE, true);
+            sb.childHandler(new ChannelInitializer<Channel>() {
+                @Override
+                protected void initChannel(Channel ch) throws Exception {
+                    ch.pipeline().addLast(clientInitiates? shutdownOutputWriter : shutdownOutputReader);
+                }
+            });
+            cb.handler(new ChannelInitializer<Channel>() {
+
+                @Override
+                protected void initChannel(Channel ch) throws Exception {
+                    ch.pipeline().addLast(clientInitiates? shutdownOutputReader : shutdownOutputWriter);
+                }
+            });
+
+            serverChannel = sb.bind().sync().channel();
+            clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
+            assertTrue(readDoneLatch.await(5, TimeUnit.SECONDS),
+                       "Timed out waiting for inbound data after output shutdown");
+            assertArrayEquals(expectedBytes, shutdownOutputReader.receivedBytes());
+        } finally {
+            if (serverChannel != null) {
+                serverChannel.close().sync();
+            }
+            if (clientChannel != null) {
+                clientChannel.close().sync();
+            }
+        }
+    }
+
+    @Test
+    public void testResetAfterHalfClosureClosesChannel(TestInfo testInfo) throws Throwable {
+        run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
+            @Override
+            public void run(ServerBootstrap serverBootstrap, Bootstrap bootstrap) throws Throwable {
+                // It is the server side that needs to detect the reset, the client only sends the FIN and the RST.
+                if (serverBootstrap.config().childGroup() instanceof OioEventLoopGroup) {
+                    logger.debug("Ignoring test for incompatible OIO event system");
+                    return;
+                } else if (serverBootstrap.config().childGroup() instanceof IoEventLoopGroup) {
+                    IoEventLoopGroup group = (IoEventLoopGroup) serverBootstrap.config().childGroup();
+                    if (group.isIoType(NioIoHandler.class)) {
+                        // The JDK reports EOF (and never an error) when reading after shutdownInput(), so a reset
+                        // can not be detected once the input is shut down.
+                        logger.debug("Ignoring test for incompatible NioHandler");
+                        return;
+                    }
+                }
+                // FIN, then the RST once the server side is half-closed.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, true, false);
+                // FIN and RST both arrive before the accepted Channel is polled for the first time.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, true, true);
+                // Only a RST, the failed read must not leave the Channel half-closed.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, false, false);
+            }
+        });
+    }
+
+    /**
+     * A peer that sends a FIN followed by a RST, or just a RST, must not be able to leave the server side
+     * {@link Channel} open forever when the application does nothing on input shutdown.
+     *
+     * @param sendFin              {@code true} if the remote peer should send a FIN before the RST.
+     * @param resetBeforeFirstPoll {@code true} if the FIN and the RST should both arrive before the event loop
+     *                             polls the accepted {@link Channel} for the first time.
+     */
+    private void testResetAfterHalfClosureClosesChannel(ServerBootstrap sb, boolean sendFin,
+                                                        final boolean resetBeforeFirstPoll) throws Throwable {
+        final CountDownLatch serverActive = new CountDownLatch(1);
+        final CountDownLatch resetSent = new CountDownLatch(1);
+        final CountDownLatch inputShutdownReadComplete = new CountDownLatch(1);
+        final CountDownLatch serverInactive = new CountDownLatch(1);
+        Channel serverChannel = null;
+        try {
+            sb.childOption(ChannelOption.ALLOW_HALF_CLOSURE, true)
+              .childOption(ChannelOption.AUTO_READ, true);
+
+            sb.childHandler(new ChannelInitializer<Channel>() {
+                @Override
+                protected void initChannel(Channel ch) {
+                    // Intentionally do nothing on input shutdown, the Channel must still be closed by the
+                    // transport once the connection is reset.
+                    ch.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelActive(ChannelHandlerContext ctx) throws Exception {
+                            serverActive.countDown();
+                            if (resetBeforeFirstPoll) {
+                                // Block the event loop until the remote peer sent the FIN and the RST.
+                                resetSent.await(5, TimeUnit.SECONDS);
+                            }
+                        }
+
+                        @Override
+                        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                            if (evt == ChannelInputShutdownReadComplete.INSTANCE) {
+                                inputShutdownReadComplete.countDown();
+                            }
+                        }
+
+                        @Override
+                        public void channelInactive(ChannelHandlerContext ctx) {
+                            serverInactive.countDown();
+                        }
+
+                        @Override
+                        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                            // Ignore, we only care about the Channel being closed.
+                        }
+                    });
+                }
+            });
+
+            serverChannel = sb.bind().sync().channel();
+            // Use a JDK Socket as a client Channel may share the event loop that is blocked.
+            try (Socket socket = new Socket()) {
+                socket.connect(serverChannel.localAddress());
+                assertTrue(serverActive.await(5, TimeUnit.SECONDS));
+
+                if (sendFin) {
+                    socket.shutdownOutput();
+                    if (!resetBeforeFirstPoll) {
+                        // Wait until the server side is half closed.
+                        assertTrue(inputShutdownReadComplete.await(5, TimeUnit.SECONDS),
+                                "Timed out waiting for the server to see the half closure (server=" +
+                                        serverChannel.getClass() + ')');
+                    }
+                }
+
+                // Close with SO_LINGER=0 so that the close sends a RST instead of a FIN.
+                socket.setSoLinger(true, 0);
+            } finally {
+                resetSent.countDown();
+            }
+            assertTrue(serverInactive.await(5, TimeUnit.SECONDS),
+                    "The server side Channel was not closed after the connection was reset (server=" +
+                            serverChannel.getClass() + ", sendFin=" + sendFin +
+                            ", resetBeforeFirstPoll=" + resetBeforeFirstPoll + ')');
+        } finally {
+            if (serverChannel != null) {
+                serverChannel.close().sync();
+            }
+        }
+    }
+
+    private static final class ShutdownOutputWriter extends ChannelInboundHandlerAdapter {
+        private final byte[] expectedBytes;
+
+        ShutdownOutputWriter(final byte[] expectedBytes) {
+            this.expectedBytes = expectedBytes;
+        }
+
+        @Override
+        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
+            if (evt == ChannelInputShutdownEvent.INSTANCE) {
+                ctx.writeAndFlush(Unpooled.wrappedBuffer(expectedBytes));
+            }
+            ctx.fireUserEventTriggered(evt);
+        }
+    }
+
+    private static final class ShutdownOutputReader extends SimpleChannelInboundHandler<ByteBuf> {
+        private final CountDownLatch readDoneLatch;
+        private final int expectedBytesCount;
+        private final ByteBuf receivedMsgs;
+        private byte[] actualbytes;
+
+        ShutdownOutputReader(final int expectedBytesCount,
+                             final CountDownLatch readDoneLatch) {
+            this.readDoneLatch = readDoneLatch;
+            this.expectedBytesCount = expectedBytesCount;
+            this.receivedMsgs = Unpooled.buffer(expectedBytesCount);
+        }
+
+        @Override
+        public void channelActive(ChannelHandlerContext ctx) {
+            ((DuplexChannel) ctx.channel()).shutdownOutput();
+        }
+
+        @Override
+        protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) throws Exception {
+            receivedMsgs.writeBytes(msg);
+            if (receivedMsgs.readableBytes() == expectedBytesCount) {
+                this.actualbytes = ByteBufUtil.getBytes(receivedMsgs);
+                readDoneLatch.countDown();
+            }
+        }
+
+        @Override
+        public void handlerRemoved(ChannelHandlerContext ctx) {
+            receivedMsgs.release();
+        }
+
+        byte[] receivedBytes() {
+            return actualbytes;
         }
     }
 

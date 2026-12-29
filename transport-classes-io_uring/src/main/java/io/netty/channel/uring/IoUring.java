@@ -31,6 +31,7 @@ public final class IoUring {
 
     private static final Throwable UNAVAILABILITY_CAUSE;
     private static final boolean IORING_CQE_F_SOCK_NONEMPTY_SUPPORTED;
+    private static final boolean UNIX_DOMAIN_SOCKET_INQ_SUPPORTED;
     private static final boolean IORING_SPLICE_SUPPORTED;
     private static final boolean IORING_SEND_ZC_SUPPORTED;
     private static final boolean IORING_SENDMSG_ZC_SUPPORTED;
@@ -49,6 +50,7 @@ public final class IoUring {
     private static final boolean IORING_REGISTER_BUFFER_RING_SUPPORTED;
     private static final boolean IORING_REGISTER_BUFFER_RING_INC_SUPPORTED;
     private static final boolean IORING_ENTER_NO_IOWAIT_SUPPORTED;
+    private static final boolean IORING_FEAT_MIN_TIMEOUT_SUPPORTED;
     private static final boolean IORING_ACCEPT_MULTISHOT_ENABLED;
     private static final boolean IORING_RECV_MULTISHOT_ENABLED;
     private static final boolean IORING_RECVSEND_BUNDLE_ENABLED;
@@ -66,6 +68,7 @@ public final class IoUring {
         logger = InternalLoggerFactory.getInstance(IoUring.class);
         Throwable cause = null;
         boolean socketNonEmptySupported = false;
+        boolean unixDomainSocketInqSupported = false;
         boolean spliceSupported = false;
         boolean sendZcSupported = false;
         boolean sendmsgZcSupported = false;
@@ -84,6 +87,7 @@ public final class IoUring {
         boolean registerBufferRingSupported = false;
         boolean registerBufferRingIncSupported = false;
         boolean enterNoIoWaitSupported = false;
+        boolean minTimeoutSupported = false;
         int numElementsIoVec = 10;
         int pendingOpsInitialCapacity;
 
@@ -103,6 +107,11 @@ public final class IoUring {
                             // This should only happen on kernels < 5.4 which we don't support anyway.
                             throw new UnsupportedOperationException("IORING_FEAT_SUBMIT_STABLE not supported!");
                         }
+                        if ((ringBuffer.features() & Native.IORING_FEAT_EXT_ARG) == 0) {
+                            // Added in Linux 5.11, the same release as IORING_OP_SHUTDOWN which we also require.
+                            // We use it to pass the timeout to io_uring_enter(...).
+                            throw new UnsupportedOperationException("IORING_FEAT_EXT_ARG not supported!");
+                        }
                         // IOV_MAX should be 1024 and an IOV is 16 bytes which means that by default we reserve around
                         // 160kb.
                         numElementsIoVec = SystemPropertyUtil.getInt(
@@ -110,9 +119,11 @@ public final class IoUring {
                         Native.IoUringProbe ioUringProbe = Native.ioUringProbe(ringBuffer.fd());
                         Native.checkAllIOSupported(ioUringProbe);
                         socketNonEmptySupported = Native.isCqeFSockNonEmptySupported(ioUringProbe);
+                        unixDomainSocketInqSupported = Native.isUnixDomainSocketInqSupported();
                         spliceSupported = Native.isSpliceSupported(ioUringProbe);
                         recvsendBundleSupported = (ringBuffer.features() & Native.IORING_FEAT_RECVSEND_BUNDLE) != 0;
                         enterNoIoWaitSupported = (ringBuffer.features() & Native.IORING_FEAT_NO_IOWAIT) != 0;
+                        minTimeoutSupported = (ringBuffer.features() & Native.IORING_FEAT_MIN_TIMEOUT) != 0;
                         sendZcSupported = Native.isSendZcSupported(ioUringProbe);
                         sendmsgZcSupported =  Native.isSendmsgZcSupported(ioUringProbe);
                         // IORING_FEAT_RECVSEND_BUNDLE was added in the same release.
@@ -153,6 +164,7 @@ public final class IoUring {
         // Assign static finals first so printFeatures() (no-arg) can read them.
         UNAVAILABILITY_CAUSE = cause;
         IORING_CQE_F_SOCK_NONEMPTY_SUPPORTED = socketNonEmptySupported;
+        UNIX_DOMAIN_SOCKET_INQ_SUPPORTED = unixDomainSocketInqSupported;
         IORING_SPLICE_SUPPORTED = spliceSupported;
         IORING_SEND_ZC_SUPPORTED = sendZcSupported;
         IORING_SENDMSG_ZC_SUPPORTED = sendmsgZcSupported;
@@ -171,6 +183,7 @@ public final class IoUring {
         IORING_REGISTER_BUFFER_RING_SUPPORTED = registerBufferRingSupported;
         IORING_REGISTER_BUFFER_RING_INC_SUPPORTED = registerBufferRingIncSupported;
         IORING_ENTER_NO_IOWAIT_SUPPORTED = enterNoIoWaitSupported;
+        IORING_FEAT_MIN_TIMEOUT_SUPPORTED = minTimeoutSupported;
 
         IORING_ACCEPT_MULTISHOT_ENABLED = IORING_ACCEPT_MULTISHOT_SUPPORTED && SystemPropertyUtil.getBoolean(
                 "io.netty.iouring.acceptMultiShotEnabled", true);
@@ -248,6 +261,10 @@ public final class IoUring {
 
     static boolean isCqeFSockNonEmptySupported() {
         return IORING_CQE_F_SOCK_NONEMPTY_SUPPORTED;
+    }
+
+    static boolean isUnixDomainSocketInqSupported() {
+        return UNIX_DOMAIN_SOCKET_INQ_SUPPORTED;
     }
 
     /**
@@ -342,6 +359,18 @@ public final class IoUring {
         return IORING_REGISTER_BUFFER_RING_INC_SUPPORTED;
     }
 
+    /**
+     * Returns if it is supported to wait for a batch of completions for a minimum time before the event loop wakes
+     * up, see {@link IoUringIoHandlerConfig#setMinWaitTimeout(long, java.util.concurrent.TimeUnit, int)}.
+     * This needs Linux 6.12 or later. It also needs {@link IoUringIoHandlerConfig#setSingleIssuer(boolean)
+     * setSingleIssuer(true)}, which is the default.
+     *
+     * @return {@code true} if supported, {@code false} otherwise.
+     */
+    public static boolean isMinWaitTimeoutSupported() {
+        return IORING_FEAT_MIN_TIMEOUT_SUPPORTED;
+    }
+
     static boolean isIoringEnterNoIoWaitSupported() {
         return IORING_ENTER_NO_IOWAIT_SUPPORTED;
     }
@@ -420,6 +449,7 @@ public final class IoUring {
             return "";
         }
         return "CQE_F_SOCK_NONEMPTY_SUPPORTED=" + IORING_CQE_F_SOCK_NONEMPTY_SUPPORTED
+                + ", UNIX_DOMAIN_SOCKET_INQ_SUPPORTED=" + UNIX_DOMAIN_SOCKET_INQ_SUPPORTED
                 + ", SPLICE_SUPPORTED=" + IORING_SPLICE_SUPPORTED
                 + ", ACCEPT_NO_WAIT_SUPPORTED=" + IORING_ACCEPT_NO_WAIT_SUPPORTED
                 + ", ACCEPT_MULTISHOT_SUPPORTED=" + IORING_ACCEPT_MULTISHOT_SUPPORTED
@@ -437,7 +467,8 @@ public final class IoUring {
                 + ", REGISTER_BUFFER_RING_INC_SUPPORTED=" + IORING_REGISTER_BUFFER_RING_INC_SUPPORTED
                 + ", SEND_ZC_SUPPORTED=" + IORING_SEND_ZC_SUPPORTED
                 + ", SENDMSG_ZC_SUPPORTED=" + IORING_SENDMSG_ZC_SUPPORTED
-                + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED;
+                + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED
+                + ", MIN_TIMEOUT_SUPPORTED=" + IORING_FEAT_MIN_TIMEOUT_SUPPORTED;
     }
 
     /**

@@ -23,11 +23,14 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import io.netty.handler.codec.compression.Brotli;
 import io.netty.handler.codec.compression.BrotliDecoder;
+import io.netty.handler.codec.compression.DecompressionException;
 import io.netty.handler.codec.compression.Zstd;
 import io.netty.handler.codec.compression.ZstdDecoder;
 import io.netty.handler.codec.compression.ZlibCodecFactory;
 import io.netty.handler.codec.compression.ZlibWrapper;
 import io.netty.handler.codec.compression.SnappyFrameDecoder;
+
+import java.nio.channels.ClosedChannelException;
 
 import static io.netty.handler.codec.http.HttpHeaderNames.CONTENT_ENCODING;
 import static io.netty.handler.codec.http.HttpHeaderNames.CONTENT_LENGTH;
@@ -194,7 +197,7 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
                     .channelId(channel.id())
                     .hasDisconnect(channel.metadata().hasDisconnect())
                     .config(channel.config())
-                    .handlers(new BrotliDecoder(maxAllocation))
+                    .handlers(BrotliDecoder.newDecoderWithMaxAllocation(maxAllocation))
                     .build();
         }
         if (SNAPPY.contentEqualsIgnoreCase(contentEncoding)) {
@@ -368,6 +371,7 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
      */
     private static final class Http2Decompressor {
         private final EmbeddedChannel decompressor;
+        private final Http2FrameListener listener;
 
         private int compressed;
         private int decompressed;
@@ -375,9 +379,14 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
         private int padding;
         private boolean dataDecompressed;
         private ChannelHandlerContext targetCtx;
+        // Set once the decompressor channel was closed. The end of the stream must only be reported to the listener
+        // after finish() returned successfully: if the compressed input was truncated, finish() throws after the
+        // channel became inactive, and the stream must not be reported as complete.
+        private boolean endOfStreamPending;
 
         Http2Decompressor(EmbeddedChannel decompressor,  Http2Connection connection, Http2FrameListener listener) {
             this.decompressor = decompressor;
+            this.listener = listener;
             this.decompressor.pipeline().addLast(new ChannelInboundHandlerAdapter() {
                 @Override
                 public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
@@ -407,7 +416,7 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
 
                 @Override
                 public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-                    listener.onDataRead(targetCtx, stream.id(), Unpooled.EMPTY_BUFFER, padding, true);
+                    endOfStreamPending = true;
                 }
             });
         }
@@ -416,7 +425,13 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
          * Release remaining content from the {@link EmbeddedChannel}.
          */
         void cleanup() {
-            decompressor.finishAndReleaseAll();
+            try {
+                decompressor.finishAndReleaseAll();
+            } catch (DecompressionException ignore) {
+                // The stream was removed before the compressed data was complete, for example because it was reset.
+                // That is not an error here, there is nobody left to report it to. Don't let it propagate, the
+                // connection would log it for every such stream.
+            }
         }
 
         int decompress(ChannelHandlerContext ctx, Http2Stream stream, ByteBuf data, int padding, boolean endOfStream)
@@ -429,20 +444,33 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
                 this.dataDecompressed = false;
                 this.targetCtx = ctx;
 
+                if (!decompressor.isOpen()) {
+                    // Fail fast without retaining the data. EmbeddedChannel would also release a message written
+                    // after it was closed, so the retain() below would still be balanced; this just avoids the
+                    // retain/release round trip. This mimics what EmbeddedChannel will throw.
+                    throw new ClosedChannelException();
+                }
                 // call retain here as it will call release after its written to the channel
                 decompressor.writeInbound(data.retain());
                 if (endOfStream) {
                     decompressor.finish();
-
-                    if (!dataDecompressed) {
-                        // No new decompressed data was extracted from the compressed data. This means the application
-                        // could not be provided with data and thus could not return how many bytes were processed.
-                        // We will assume there is more data coming which will complete the decompression block.
-                        // To allow for more data we return all bytes to the flow control window (so the peer can
-                        // send more data).
-                        incrementDecompressedBytes(compressedBytes);
-                        return compressedBytes;
+                    // Only reached if the compressed stream ended cleanly, otherwise finish() threw.
+                    if (endOfStreamPending) {
+                        endOfStreamPending = false;
+                        listener.onDataRead(targetCtx, stream.id(), Unpooled.EMPTY_BUFFER, this.padding, true);
                     }
+                }
+                if (!dataDecompressed && (endOfStream || decompressed == 0)) {
+                    // No new decompressed data was extracted from the compressed data. This means the application
+                    // could not be provided with data and thus could not return how many bytes were processed.
+                    // We will assume there is more data coming which will complete the decompression block.
+                    // To allow for more data we return all bytes to the flow control window (so the peer can
+                    // send more data).
+                    // Mid-stream this is only done while the application holds no output. The returned bytes are
+                    // scaled by the stream's ratio, which would release credit for output that is still held.
+                    // Held output returns these bytes once the application consumes it.
+                    incrementDecompressedBytes(compressedBytes);
+                    return compressedBytes;
                 }
                 // We consume bytes each time we call the listener to ensure if multiple frames are decompressed
                 // that the bytes are accounted for immediately. Otherwise the user may see an inconsistent state of

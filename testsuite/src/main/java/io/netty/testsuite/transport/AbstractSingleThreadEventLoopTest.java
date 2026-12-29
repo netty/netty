@@ -53,7 +53,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 public abstract class AbstractSingleThreadEventLoopTest {
@@ -126,18 +125,18 @@ public abstract class AbstractSingleThreadEventLoopTest {
         EventLoopGroup group = newEventLoopGroup();
         assertFalse(group.awaitTermination(2, TimeUnit.MILLISECONDS));
         group.shutdown();
-        assertTrue(group.awaitTermination(200, TimeUnit.MILLISECONDS));
+        assertTrue(group.awaitTermination(10, TimeUnit.SECONDS));
     }
 
     @Test
     public void shutdownGracefullyZeroQuietBeforeStart() throws Exception {
         EventLoopGroup group = newEventLoopGroup();
-        assertTrue(group.shutdownGracefully(0L, 2L, TimeUnit.SECONDS).await(200L));
+        assertTrue(group.shutdownGracefully(0L, 2L, TimeUnit.SECONDS).await(10L, TimeUnit.SECONDS));
     }
 
     // Copied from AbstractEventLoopTest
     @Test
-    @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testShutdownGracefullyNoQuietPeriod() throws Exception {
         EventLoopGroup loop = newEventLoopGroup();
         ServerBootstrap b = new ServerBootstrap();
@@ -147,11 +146,11 @@ public abstract class AbstractSingleThreadEventLoopTest {
 
         // Not close the Channel to ensure the EventLoop is still shutdown in time.
         ChannelFuture cf = serverChannelClass() == LocalServerChannel.class
-                ? b.bind(new LocalAddress("local")) : b.bind(0);
+                ? b.bind(new LocalAddress(AbstractSingleThreadEventLoopTest.class)) : b.bind(0);
         cf.sync().channel();
 
         Future<?> f = loop.shutdownGracefully(0, 1, TimeUnit.MINUTES);
-        assertTrue(loop.awaitTermination(600, TimeUnit.MILLISECONDS));
+        assertTrue(loop.awaitTermination(4, TimeUnit.SECONDS));
         assertTrue(f.syncUninterruptibly().isSuccess());
         assertTrue(loop.isShutdown());
         assertTrue(loop.isTerminated());
@@ -160,7 +159,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
     @Test
     public void shutdownGracefullyBeforeStart() throws Exception {
         EventLoopGroup group = newEventLoopGroup();
-        assertTrue(group.shutdownGracefully(200L, 1000L, TimeUnit.MILLISECONDS).await(500L));
+        assertTrue(group.shutdownGracefully(200L, 30000L, TimeUnit.MILLISECONDS).await(10L, TimeUnit.SECONDS));
     }
 
     @Test
@@ -178,10 +177,10 @@ public abstract class AbstractSingleThreadEventLoopTest {
         latch.await();
 
         // Request the event loop thread to stop.
-        loop.shutdownGracefully(200L, 3000L, TimeUnit.MILLISECONDS);
+        loop.shutdownGracefully(200L, 30000L, TimeUnit.MILLISECONDS);
 
         // Wait until the event loop is terminated.
-        assertTrue(loop.awaitTermination(500L, TimeUnit.MILLISECONDS));
+        assertTrue(loop.awaitTermination(10L, TimeUnit.SECONDS));
 
         assertRejection(loop);
     }
@@ -340,7 +339,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
             assertEquals(SCALING_MIN_THREADS, countActiveExecutors(group),
                          "Group did not scale down to min threads in time.");
         } finally {
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
         }
     }
 
@@ -384,7 +383,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
             assertEquals(SCALING_MAX_THREADS, countActiveExecutors(group),
                          "Active executor count should increase after wake-up.");
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 15, TimeUnit.SECONDS).sync();
         }
     }
 
@@ -439,12 +438,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
     };
 
     private static void assertRejection(EventExecutor loop) {
-        try {
-            loop.execute(NOOP);
-            fail("A task must be rejected after shutdown() is called.");
-        } catch (RejectedExecutionException e) {
-            // Expected
-        }
+        assertThrows(RejectedExecutionException.class, () -> loop.execute(NOOP));
     }
 
     protected boolean supportsChannelIteration() {

@@ -121,7 +121,7 @@ public class IoUringCustomIoHandleTest {
     }
 
     private static void shutdown(IoEventLoopGroup group) {
-        group.shutdownGracefully().syncUninterruptibly();
+        group.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
     }
 
     private static IoUringIoOps nop(long userData) {

@@ -18,7 +18,6 @@ package io.netty.util.concurrent;
 import io.netty.util.internal.ObjectUtil;
 import io.netty.util.internal.SystemPropertyUtil;
 import io.netty.util.internal.ThreadExecutorMap;
-import io.netty.util.internal.ThrowableUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
@@ -84,13 +83,17 @@ public final class GlobalEventExecutor extends AbstractScheduledEventExecutor im
     private final Future<?> terminationFuture;
 
     private GlobalEventExecutor() {
-        scheduleFromEventLoop(quietPeriodTask);
-        threadFactory = ThreadExecutorMap.apply(new DefaultThreadFactory(
-                DefaultThreadFactory.toPoolName(getClass()), false, Thread.NORM_PRIORITY, null), this);
+        this(new DefaultThreadFactory(
+                DefaultThreadFactory.toPoolName(GlobalEventExecutor.class), false, Thread.NORM_PRIORITY, null));
+    }
 
-        UnsupportedOperationException terminationFailure = new UnsupportedOperationException();
-        ThrowableUtil.unknownStackTrace(terminationFailure, GlobalEventExecutor.class, "terminationFuture");
-        terminationFuture = new FailedFuture<Object>(this, terminationFailure);
+    // visible for testing
+    GlobalEventExecutor(ThreadFactory threadFactory) {
+        scheduleFromEventLoop(quietPeriodTask);
+        this.threadFactory = ThreadExecutorMap.apply(threadFactory, this);
+
+        terminationFuture = new FailedFuture<Object>(this,
+                StacklessUnsupportedOperationException.newInstance(GlobalEventExecutor.class, "terminationFuture"));
     }
 
     /**
@@ -236,7 +239,12 @@ public final class GlobalEventExecutor extends AbstractScheduledEventExecutor im
     }
 
     private void startThread() {
-        if (started.compareAndSet(false, true)) {
+        if (!started.compareAndSet(false, true)) {
+            return;
+        }
+        final Thread oldThread = thread;
+        boolean success = false;
+        try {
             final Thread callingThread = Thread.currentThread();
             ClassLoader parentCCL = AccessController.doPrivileged(new PrivilegedAction<ClassLoader>() {
                 @Override
@@ -260,8 +268,16 @@ public final class GlobalEventExecutor extends AbstractScheduledEventExecutor im
                 // See https://github.com/netty/netty/issues/4357
                 thread = t;
                 t.start();
+                success = true;
             } finally {
                 setContextClassLoader(callingThread, parentCCL);
+            }
+        } finally {
+            if (!success) {
+                // Don't use null here. The old thread may not have terminated yet and can still pick up the new task,
+                // in which case inEventLoop() must return true for it.
+                thread = oldThread;
+                started.set(false);
             }
         }
     }

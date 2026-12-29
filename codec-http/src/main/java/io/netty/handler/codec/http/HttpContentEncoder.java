@@ -18,7 +18,9 @@ package io.netty.handler.codec.http;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufHolder;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.MessageToMessageCodec;
@@ -55,9 +57,11 @@ import static io.netty.handler.codec.http.HttpHeaderNames.*;
  * converts them into {@link ByteBuf}s.
  */
 public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpRequest, HttpObject> {
+    public static final int DEFAULT_MAX_PIPELINE_DEPTH = 128;
 
     private enum State {
         PASS_THROUGH,
+        PASS_THROUGH_INTERIM,
         AWAIT_HEADERS,
         AWAIT_CONTENT
     }
@@ -65,12 +69,24 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     private static final CharSequence ZERO_LENGTH_HEAD = "HEAD";
     private static final CharSequence ZERO_LENGTH_CONNECT = "CONNECT";
 
+    private final int maxPipelineDepth;
     private final Queue<CharSequence> acceptEncodingQueue = new ArrayDeque<CharSequence>();
     private EmbeddedChannel encoder;
     private State state = State.AWAIT_HEADERS;
 
+    /**
+     * When set, a request was rejected because of the pipelining limit. As it will never be answered, everything that
+     * follows it is discarded, and the connection is closed after the next final response or protocol switch.
+     */
+    private boolean pipelineDepthExceeded;
+
     public HttpContentEncoder() {
+        this(DEFAULT_MAX_PIPELINE_DEPTH);
+    }
+
+    public HttpContentEncoder(int maxPipelineDepth) {
         super(HttpRequest.class, HttpObject.class);
+        this.maxPipelineDepth = ObjectUtil.checkPositive(maxPipelineDepth, "maxPipelineDepth");
     }
 
     @Override
@@ -79,7 +95,48 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
     }
 
     @Override
+    public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (pipelineDepthExceeded) {
+            ReferenceCountUtil.release(msg);
+            return;
+        }
+        super.channelRead(ctx, msg);
+    }
+
+    @Override
+    public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+        if (pipelineDepthExceeded && msg instanceof LastHttpContent
+                && state != State.PASS_THROUGH_INTERIM && !isInterimResponse(msg)) {
+            ChannelPromise closePromise = promise.unvoid().addListener(ChannelFutureListener.CLOSE);
+            try {
+                super.write(ctx, msg, closePromise);
+            } catch (Throwable cause) {
+                // A synchronous failure reaches the pipeline with the original (possibly void) promise.
+                // Complete a replacement here so its exception and close listeners run exactly once.
+                if (closePromise == promise || !closePromise.tryFailure(cause)) {
+                    throw cause;
+                }
+            }
+        } else {
+            super.write(ctx, msg, promise);
+        }
+    }
+
+    private static boolean isInterimResponse(Object msg) {
+        if (!(msg instanceof HttpResponse)) {
+            return false;
+        }
+        HttpResponseStatus status = ((HttpResponse) msg).status();
+        return status.codeClass() == HttpStatusClass.INFORMATIONAL
+                && status.code() != HttpResponseStatus.SWITCHING_PROTOCOLS.code();
+    }
+
+    @Override
     protected void decode(ChannelHandlerContext ctx, HttpRequest msg, List<Object> out) throws Exception {
+        if (maxPipelineDepth <= acceptEncodingQueue.size()) {
+            pipelineDepthExceeded = true;
+            throw new HttpPipelineDepthExceededException(maxPipelineDepth);
+        }
         CharSequence acceptEncoding;
         List<String> acceptEncodingHeaders = msg.headers().getAll(ACCEPT_ENCODING);
         switch (acceptEncodingHeaders.size()) {
@@ -147,8 +204,8 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                 if (isPassthru(res.protocolVersion(), code, acceptEncoding)) {
                     out.add(ReferenceCountUtil.retain(res));
                     if (!isFull) {
-                        // Pass through all following contents.
-                        state = State.PASS_THROUGH;
+                        // The separate LastHttpContent has no status. Overflow can occur before it arrives.
+                        state = isInterimResponse(res) ? State.PASS_THROUGH_INTERIM : State.PASS_THROUGH;
                     }
                     break;
                 }
@@ -174,35 +231,47 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                     break;
                 }
 
-                encoder = result.contentEncoder();
+                EmbeddedChannel contentEncoder = result.contentEncoder();
+                try {
+                    // Encode the content and remove or replace the existing headers
+                    // so that the message looks like a decoded message.
+                    res.headers().set(HttpHeaderNames.CONTENT_ENCODING, result.targetContentEncoding());
 
-                // Encode the content and remove or replace the existing headers
-                // so that the message looks like a decoded message.
-                res.headers().set(HttpHeaderNames.CONTENT_ENCODING, result.targetContentEncoding());
+                    // Output the rewritten response.
+                    if (isFull) {
+                        // Convert full message into unfull one.
+                        HttpResponse newRes = new DefaultHttpResponse(res.protocolVersion(), res.status());
+                        newRes.headers().set(res.headers());
+                        out.add(newRes);
 
-                // Output the rewritten response.
-                if (isFull) {
-                    // Convert full message into unfull one.
-                    HttpResponse newRes = new DefaultHttpResponse(res.protocolVersion(), res.status());
-                    newRes.headers().set(res.headers());
-                    out.add(newRes);
-
-                    ensureContent(res);
-                    encodeFullResponse(newRes, (HttpContent) res, out);
-                    break;
-                } else {
-                    // Make the response chunked to simplify content transformation.
-                    res.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
-                    res.headers().set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
-
-                    out.add(ReferenceCountUtil.retain(res));
-                    state = State.AWAIT_CONTENT;
-                    if (!(msg instanceof HttpContent)) {
-                        // only break out the switch statement if we have not content to process
-                        // See https://github.com/netty/netty/issues/2006
+                        ensureContent(res);
+                        encoder = contentEncoder;
+                        encodeFullResponse(newRes, (HttpContent) res, out);
+                        contentEncoder = null;
                         break;
+                    } else {
+                        // Make the response chunked to simplify content transformation.
+                        res.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
+                        res.headers().set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
+
+                        out.add(ReferenceCountUtil.retain(res));
+                        state = State.AWAIT_CONTENT;
+                        encoder = contentEncoder;
+                        contentEncoder = null;
+                        if (!(msg instanceof HttpContent)) {
+                            // only break out the switch statement if we have not content to process
+                            // See https://github.com/netty/netty/issues/2006
+                            break;
+                        }
+                        // Fall through to encode the content
                     }
-                    // Fall through to encode the content
+                } finally {
+                    if (contentEncoder != null) {
+                        if (encoder == contentEncoder) {
+                            encoder = null;
+                        }
+                        contentEncoder.finishAndReleaseAll();
+                    }
                 }
             }
             case AWAIT_CONTENT: {
@@ -215,6 +284,7 @@ public abstract class HttpContentEncoder extends MessageToMessageCodec<HttpReque
                 }
                 break;
             }
+            case PASS_THROUGH_INTERIM:
             case PASS_THROUGH: {
                 ensureContent(msg);
                 out.add(ReferenceCountUtil.retain(msg));

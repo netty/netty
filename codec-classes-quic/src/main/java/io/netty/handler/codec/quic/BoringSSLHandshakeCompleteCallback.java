@@ -15,6 +15,8 @@
  */
 package io.netty.handler.codec.quic;
 
+import org.jetbrains.annotations.Nullable;
+
 final class BoringSSLHandshakeCompleteCallback {
 
     private final QuicheQuicSslEngineMap map;
@@ -26,11 +28,11 @@ final class BoringSSLHandshakeCompleteCallback {
     @SuppressWarnings("unused")
     void handshakeComplete(long ssl, byte[] id, String cipher, String protocol, byte[] peerCertificate,
                            byte[][] peerCertificateChain, long creationTime, long timeout, byte[] applicationProtocol,
-                           boolean sessionReused) {
+                           boolean sessionReused, @Nullable String namedGroup) {
         QuicheQuicSslEngine engine = map.get(ssl);
         if (engine != null) {
             engine.handshakeFinished(id, cipher, protocol, peerCertificate, peerCertificateChain, creationTime,
-                    timeout, applicationProtocol, sessionReused);
+                    timeout, applicationProtocol, sessionReused, namedGroup);
         }
     }
 }

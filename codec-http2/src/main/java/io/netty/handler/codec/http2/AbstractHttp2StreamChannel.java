@@ -584,6 +584,14 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
         return parent().toString() + '/' + channelId.getSequenceId() + " (H2 - " + stream + ')';
     }
 
+    void fireChildExceptionCaught(Throwable cause) {
+        pipeline().fireExceptionCaught(cause);
+    }
+
+    void fireChildUserEventTriggered(Object evt) {
+        pipeline().fireUserEventTriggered(evt);
+    }
+
     /**
      * Receive a read message. This does not notify handlers unless a read is in progress on the
      * channel.
@@ -592,10 +600,11 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
         assert eventLoop().inEventLoop();
         if (!isActive()) {
             ReferenceCountUtil.release(frame);
-        } else if (readStatus != ReadStatus.IDLE) {
-            // If a read is in progress or has been requested, there cannot be anything in the queue,
-            // otherwise we would have drained it from the queue and processed it during the read cycle.
-            assert inboundBuffer == null || inboundBuffer.isEmpty();
+        } else if (readStatus != ReadStatus.IDLE && isInboundBufferEmpty()) {
+            // A read is in progress or has been requested and nothing is queued, so dispatch directly. If frames are
+            // still queued (e.g. this frame was delivered re-entrantly while doBeginRead() is running pipeline
+            // callbacks after it stopped early) we must queue behind them below to preserve ordering; the read loop
+            // that is still on the stack will drain them.
             final RecvByteBufAllocator.Handle allocHandle = unsafe.recvBufAllocHandle();
 
             unsafe.doRead0(frame, allocHandle);
@@ -614,6 +623,10 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
             }
             inboundBuffer.add(frame);
         }
+    }
+
+    private boolean isInboundBufferEmpty() {
+        return inboundBuffer == null || inboundBuffer.isEmpty();
     }
 
     void fireChildReadComplete() {
@@ -842,18 +855,31 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
             if (!isActive()) {
                 return;
             }
-            updateLocalWindowIfNeeded();
+            final boolean windowUpdated = updateLocalWindowIfNeeded();
 
             switch (readStatus) {
                 case IDLE:
                     readStatus = ReadStatus.IN_PROGRESS;
+                    // doBeginRead() always flushes (or defers to the parent's read-complete flush).
                     doBeginRead();
-                    break;
+                    return;
                 case IN_PROGRESS:
                     readStatus = ReadStatus.REQUESTED;
                     break;
                 default:
                     break;
+            }
+            if (windowUpdated) {
+                // A WINDOW_UPDATE was just written above, but no read loop runs in this branch to flush it, so an
+                // unflushed frame here can stall the remote peer forever (netty/netty#17600).
+                //
+                // While the parent is reading, flush() is a no-op and the frame goes out with the flush the parent
+                // always does when its read completes (Http2ConnectionHandler.channelReadComplete(), or
+                // Http2MultiplexCodec's processPendingReadCompleteQueue()). Don't register into the read-complete
+                // pending queue here: this is often called from channelRead() of this very channel, and if that queue
+                // is full it is drained right away, which fires channelReadComplete() and resets the read state
+                // underneath the enclosing read, so this read() request is lost.
+                flush();
             }
         }
 
@@ -864,10 +890,10 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
         void doBeginRead() {
             if (readStatus == ReadStatus.IDLE) {
                 // Don't wait for the user to request a read to notify of channel closure.
-                if (readEOS && (inboundBuffer == null || inboundBuffer.isEmpty())) {
+                if (readEOS && isInboundBufferEmpty()) {
                     // Double check there is nothing left to flush such as a window update frame.
                     flush();
-                    unsafe.closeForcibly();
+                    closeIfReadEOSAndDrained();
                 }
             } else {
                 do { // Process messages until there are none left (or the user stopped requesting) and also handle EOS.
@@ -875,9 +901,12 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
                     if (message == null) {
                         // Double check there is nothing left to flush such as a window update frame.
                         flush();
-                        if (readEOS) {
-                            unsafe.closeForcibly();
+                        if (!isInboundBufferEmpty()) {
+                            // The flush re-entrantly delivered more frames which got queued; keep reading if we
+                            // still should.
+                            continue;
                         }
+                        closeIfReadEOSAndDrained();
                         break;
                     }
                     final RecvByteBufAllocator.Handle allocHandle = recvBufAllocHandle();
@@ -949,8 +978,15 @@ abstract class AbstractHttp2StreamChannel extends DefaultAttributeMap implements
             // channel is not currently reading we need to force a flush at the child channel, because we cannot
             // rely upon flush occurring in channelReadComplete on the parent channel.
             flush();
-            if (readEOS) {
-                unsafe.closeForcibly();
+            closeIfReadEOSAndDrained();
+        }
+
+        private void closeIfReadEOSAndDrained() {
+            // Pipeline callbacks and flush() can re-entrantly deliver more frames, including the one that ends the
+            // stream, and queue them if the user stopped reading. Only close once all of them have been read,
+            // otherwise the queued frames would be released and the stream silently truncated.
+            if (readEOS && isInboundBufferEmpty()) {
+                closeForcibly();
             }
         }
 

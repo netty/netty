@@ -49,7 +49,7 @@ import io.netty.util.concurrent.EventExecutor;
  *
  *     <b>private {@link ChannelHandlerContext} ctx;</b>
  *
- *     public void beforeAdd({@link ChannelHandlerContext} ctx) {
+ *     public void handlerAdded({@link ChannelHandlerContext} ctx) {
  *         <b>this.ctx = ctx;</b>
  *     }
  *
