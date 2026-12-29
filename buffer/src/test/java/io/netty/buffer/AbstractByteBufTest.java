@@ -5135,6 +5135,91 @@ public abstract class AbstractByteBufTest {
     }
 
     @Test
+    public void testGetBytesToReadOnlyBufferMustNotWrite() {
+        final ByteBuf buf = newBuffer(8);
+        final ByteBuf direct = directBuffer(8).writeZero(8);
+        final ByteBuffer nioDirect = ByteBuffer.allocateDirect(8);
+        try {
+            buf.setLong(0, 0x0102030405060708L);
+            final ByteBuf[] readOnlyBuffers = {
+                    direct.asReadOnly(),
+                    direct.duplicate().asReadOnly(),
+                    wrappedBuffer(nioDirect.asReadOnlyBuffer()),
+            };
+            for (final ByteBuf readOnly : readOnlyBuffers) {
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        buf.getBytes(0, readOnly, 0, 8);
+                    }
+                });
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        buf.getBytes(0, readOnly.clear(), 8);
+                    }
+                });
+            }
+            assertEquals(0, direct.getLong(0));
+            assertEquals(0, nioDirect.getLong(0));
+        } finally {
+            buf.release();
+            direct.release();
+        }
+    }
+
+    @Test
+    public void testWriteCharSequenceToReadOnlyBufferMustNotWrite() {
+        final ByteBuf buf = newBuffer(16);
+        try {
+            buf.clear().setZero(0, buf.capacity());
+            final ByteBuf readOnly = buf.asReadOnly();
+            final CharSequence[] sequences = { "abc", "\u00e9\u20ac", new AsciiString("abc") };
+            final Charset[] charsets = { CharsetUtil.UTF_8, CharsetUtil.US_ASCII, CharsetUtil.ISO_8859_1 };
+            for (final CharSequence seq : sequences) {
+                for (final Charset charset : charsets) {
+                    assertThrows(ReadOnlyBufferException.class, new Executable() {
+                        @Override
+                        public void execute() {
+                            readOnly.setCharSequence(0, seq, charset);
+                        }
+                    });
+                    assertThrows(ReadOnlyBufferException.class, new Executable() {
+                        @Override
+                        public void execute() {
+                            readOnly.writeCharSequence(seq, charset);
+                        }
+                    });
+                }
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        ByteBufUtil.writeUtf8(readOnly, seq);
+                    }
+                });
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        ByteBufUtil.reserveAndWriteUtf8(readOnly, seq, 16);
+                    }
+                });
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        ByteBufUtil.writeAscii(readOnly, seq);
+                    }
+                });
+            }
+            assertEquals(0, readOnly.writerIndex());
+            for (int i = 0; i < buf.capacity(); i++) {
+                assertEquals(0, buf.getByte(i));
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
     public void testSetUsAsciiCharSequenceNoExpand() {
         assertThrows(IndexOutOfBoundsException.class, new Executable() {
             @Override
