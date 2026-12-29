@@ -362,9 +362,8 @@ public class DefaultPromiseTest {
 
             for (final Map.Entry<Thread, DefaultPromise<Void>> promise : promises.entrySet()) {
                 promise.getKey().start();
-                final long start = System.nanoTime();
-                promise.getValue().awaitUninterruptibly(wait, TimeUnit.NANOSECONDS);
-                assertThat(System.nanoTime() - start).isLessThan(wait);
+                assertTrue(promise.getValue().awaitUninterruptibly(wait, TimeUnit.NANOSECONDS),
+                        "The promise was not completed in time");
             }
         } finally {
             if (executor != null) {
