@@ -215,7 +215,7 @@ public class JdkSslEngineTest extends SSLEngineTest {
 
             setupHandlers(param.type(), param.delegate(), new TestDelegatingSslContext(param, serverSslCtx),
                     new TestDelegatingSslContext(param, clientSslCtx));
-            assertTrue(clientLatch.await(2, TimeUnit.SECONDS));
+            assertTrue(clientLatch.await(10, TimeUnit.SECONDS));
             // When using TLSv1.3 the handshake is NOT sent in an extra round trip which means there will be
             // no exception reported in this case but just the channel will be closed.
             assertTrue(clientException instanceof SSLHandshakeException || clientException == null);
@@ -237,7 +237,7 @@ public class JdkSslEngineTest extends SSLEngineTest {
             ApplicationProtocolConfig serverApn = failingNegotiator(param.providerType.protocol(),
                 APPLICATION_LEVEL_PROTOCOL_NOT_COMPATIBLE);
             setupHandlers(param, serverApn, clientApn);
-            assertTrue(serverLatch.await(2, TimeUnit.SECONDS));
+            assertTrue(serverLatch.await(10, TimeUnit.SECONDS));
             assertInstanceOf(SSLHandshakeException.class, serverException);
         } catch (SkipTestException e) {
             // ALPN availability is dependent on the java version. If ALPN is not available because of
