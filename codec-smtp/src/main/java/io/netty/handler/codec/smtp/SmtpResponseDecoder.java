@@ -81,7 +81,7 @@ public final class SmtpResponseDecoder extends LineBasedFrameDecoder {
         try {
             final int readable = frame.readableBytes();
             final int readerIndex = frame.readerIndex();
-            if (readable < 4) {
+            if (readable < 3) {
                 reset();
                 throw newDecoderException(buffer, readerIndex, readable);
             }
@@ -90,7 +90,9 @@ public final class SmtpResponseDecoder extends LineBasedFrameDecoder {
                 reset();
                 throw newDecoderException(buffer, readerIndex, readable);
             }
-            final int separator = frame.readByte();
+            // Clients must be prepared for the space to be omitted if no text follows the code.
+            // See https://www.rfc-editor.org/rfc/rfc5321#section-4.2.1
+            final int separator = frame.isReadable() ? frame.readByte() : ' ';
             final CharSequence detail = frame.isReadable() ? frame.toString(CharsetUtil.US_ASCII) : null;
 
             List<CharSequence> details = this.details;
