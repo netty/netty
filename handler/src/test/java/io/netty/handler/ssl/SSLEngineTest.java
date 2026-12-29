@@ -1636,7 +1636,7 @@ public abstract class SSLEngineTest {
         assertTrue(ccf.syncUninterruptibly().isSuccess());
         clientChannel = ccf.channel();
 
-        serverLatch.await();
+        assertTrue(serverLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverLatch");
     }
 
     protected void testEnablingAnAlreadyDisabledSslProtocol(SSLEngineTestParam param,

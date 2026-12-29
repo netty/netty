@@ -62,6 +62,7 @@ import io.netty.util.NetUtil;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.FutureListener;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -253,13 +254,14 @@ public class Http2MultiplexTransportTest {
             }
         });
         clientChannel = bs.connect(serverChannel.localAddress()).awaitUninterruptibly().channel();
-        serverConnectedChannelLatch.await();
+        assertTrue(serverConnectedChannelLatch.await(60, TimeUnit.SECONDS),
+                "Timed out waiting for serverConnectedChannelLatch");
         serverConnectedChannel = serverConnectedChannelRef.get();
 
         serverConnectedChannel.writeAndFlush(new DefaultHttp2SettingsFrame(new Http2Settings()
                 .maxConcurrentStreams(10))).sync();
 
-        clientSettingsLatch.await();
+        assertTrue(clientSettingsLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for clientSettingsLatch");
 
         // We expect a timeout here because we want to asynchronously generate the SETTINGS ACK below.
         assertFalse(serverAckOneLatch.await(300, MILLISECONDS));
@@ -269,7 +271,7 @@ public class Http2MultiplexTransportTest {
         clientChannel.writeAndFlush(Http2SettingsAckFrame.INSTANCE).sync();
         clientChannel.writeAndFlush(Http2SettingsAckFrame.INSTANCE).sync();
 
-        serverAckAllLatch.await();
+        assertTrue(serverAckAllLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverAckAllLatch");
     }
 
     @Test
@@ -345,7 +347,7 @@ public class Http2MultiplexTransportTest {
             streamChannel.writeAndFlush(new DefaultHttp2HeadersFrame(new DefaultHttp2Headers(), true))
                     .syncUninterruptibly();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             executorService.shutdown();
         }
@@ -517,7 +519,7 @@ public class Http2MultiplexTransportTest {
                 }
             });
             clientChannel = bs.connect(serverChannel.localAddress()).syncUninterruptibly().channel();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             AssertionError error = errorRef.get();
             if (error != null) {
                 throw error;
@@ -659,7 +661,7 @@ public class Http2MultiplexTransportTest {
             });
             clientChannel = bs.connect(serverChannel.localAddress()).sync().channel();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             ReferenceCountUtil.release(clientCtx);
             ReferenceCountUtil.release(serverCtx);

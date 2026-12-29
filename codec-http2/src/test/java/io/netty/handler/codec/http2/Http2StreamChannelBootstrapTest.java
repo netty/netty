@@ -31,6 +31,7 @@ import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -95,7 +96,7 @@ public class Http2StreamChannelBootstrapTest {
                 @Override
                 public void run() {
                     try {
-                        closeLatch.await();
+                        assertTrue(closeLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for closeLatch");
                         clientChannelToClose.close().syncUninterruptibly();
                     } catch (InterruptedException e) {
                         logger.error(e);
