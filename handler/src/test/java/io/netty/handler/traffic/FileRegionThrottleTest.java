@@ -34,6 +34,7 @@ import io.netty.handler.codec.LineBasedFrameDecoder;
 import io.netty.util.CharsetUtil;
 import io.netty.util.concurrent.Future;
 import io.netty.util.internal.PlatformDependent;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -103,7 +104,7 @@ public class FileRegionThrottleTest {
 
         long start = TrafficCounter.milliSecondFromNano();
         cc.writeAndFlush(Unpooled.copiedBuffer("send-file\n", CharsetUtil.US_ASCII)).sync();
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         long timeTaken = TrafficCounter.milliSecondFromNano() - start;
         assertTrue(timeTaken > 3000, "Data streamed faster than expected");
         sc.close().sync();
