@@ -138,16 +138,39 @@ public class SmtpResponseDecoderTest {
 
     @Test
     public void testDecodeLineWithOnlyCodeAndNoSeparator() throws Exception {
-        final EmbeddedChannel channel = newChannel();
-        // A line consisting of just the 3-digit code (no separator, no detail) must be rejected as an invalid
-        // line rather than crash the decoder: ByteToMessageDecoder wraps any *unexpected* exception thrown out
-        // of decode() (e.g. an IndexOutOfBoundsException from reading past the line) into a DecoderException
-        // with that exception as its cause, whereas the intentional "invalid line" rejection path throws a
-        // DecoderException with no cause. Asserting there is no cause distinguishes the two.
+        // RFC 5321, section 4.2.1: clients must be prepared for the space to be omitted if no text follows.
+        EmbeddedChannel channel = newChannel();
+        assertTrue(channel.writeInbound(newBuffer("250\r\n")));
+        assertTrue(channel.finish());
+
+        SmtpResponse response = channel.readInbound();
+        assertEquals(250, response.code());
+        assertEquals(0, response.details().size());
+        assertNull(channel.readInbound());
+    }
+
+    @Test
+    public void testDecodeMultiLineResponseEndingWithOnlyCode() throws Exception {
+        EmbeddedChannel channel = newChannel();
+        assertTrue(channel.writeInbound(newBuffer("250-Hello\r\n250\r\n")));
+        assertTrue(channel.finish());
+
+        SmtpResponse response = channel.readInbound();
+        assertEquals(250, response.code());
+        assertEquals(1, response.details().size());
+        assertEquals("Hello", response.details().get(0).toString());
+        assertNull(channel.readInbound());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "\r\n", "2\r\n", "25\r\n" })
+    public void testDecodeLineShorterThanCode(String line) throws Exception {
+        EmbeddedChannel channel = newChannel();
         DecoderException exception = assertThrows(DecoderException.class,
-            () -> channel.writeInbound(newBuffer("250\r\n")));
+            () -> channel.writeInbound(newBuffer(line)));
+        // Rejected as an invalid line, and not because of an unexpected exception.
         assertNull(exception.getCause());
-        channel.finishAndReleaseAll();
+        assertFalse(channel.finishAndReleaseAll());
     }
 
     @Test
