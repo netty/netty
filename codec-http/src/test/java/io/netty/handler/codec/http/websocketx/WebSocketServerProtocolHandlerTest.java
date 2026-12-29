@@ -706,6 +706,8 @@ public class WebSocketServerProtocolHandlerTest {
                 new HttpObjectAggregator(8192),
                 new WebSocketServerProtocolHandler(serverConfig));
         ch.register();
+        // The force close deadline must only elapse via advanceTimeBy(), never because of wall clock time.
+        ch.freezeTime();
         return ch;
     }
 
