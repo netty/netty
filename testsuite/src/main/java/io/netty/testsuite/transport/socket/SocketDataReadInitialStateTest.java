@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.netty.channel.ChannelOption.AUTO_READ;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class SocketDataReadInitialStateTest extends AbstractSocketTest {
     @Test
@@ -109,7 +110,7 @@ public class SocketDataReadInitialStateTest extends AbstractSocketTest {
             Thread.sleep(sleepMs);
             assertEquals(1, acceptorReadLatch.getCount());
             serverChannel.read();
-            serverReadyLatch.await();
+            assertTrue(serverReadyLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverReadyLatch");
 
             Channel serverConnectedChannel = serverConnectedChannelRef.get();
             assertNotNull(serverConnectedChannel);
@@ -119,13 +120,13 @@ public class SocketDataReadInitialStateTest extends AbstractSocketTest {
             Thread.sleep(sleepMs);
             assertEquals(1, serverReadLatch.getCount());
             serverConnectedChannel.read();
-            serverReadLatch.await();
+            assertTrue(serverReadLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverReadLatch");
 
             // Allow some amount of time for the client to read the echo.
             Thread.sleep(sleepMs);
             assertEquals(1, clientReadLatch.getCount());
             clientChannel.read();
-            clientReadLatch.await();
+            assertTrue(clientReadLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for clientReadLatch");
         } finally {
             if (serverChannel != null) {
                 serverChannel.close().sync();
@@ -185,8 +186,8 @@ public class SocketDataReadInitialStateTest extends AbstractSocketTest {
             serverChannel = sb.bind().get();
             clientChannel = cb.connect(serverChannel.localAddress()).get();
             clientChannel.writeAndFlush(clientChannel.alloc().buffer().writeZero(1)).syncUninterruptibly();
-            serverReadLatch.await();
-            clientReadLatch.await();
+            assertTrue(serverReadLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverReadLatch");
+            assertTrue(clientReadLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for clientReadLatch");
         } finally {
             if (serverChannel != null) {
                 serverChannel.close().sync();

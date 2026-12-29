@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CompositeBufferGatheringWriteTest extends AbstractSocketTest {
     private static final int EXPECTED_BYTES = 20;
@@ -148,7 +149,7 @@ public class CompositeBufferGatheringWriteTest extends AbstractSocketTest {
             clientChannel = cb.connect(serverChannel.localAddress()).get();
 
             ByteBuf expected = newCompositeBuffer(clientChannel.alloc());
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             Object received = clientReceived.get();
             if (received instanceof ByteBuf) {
                 ByteBuf actual = (ByteBuf) received;
@@ -323,7 +324,7 @@ public class CompositeBufferGatheringWriteTest extends AbstractSocketTest {
             serverChannel = sb.bind().get();
             clientChannel = cb.connect(serverChannel.localAddress()).get();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             Object received = clientReceived.get();
             if (received instanceof ByteBuf) {
                 ByteBuf actual = (ByteBuf) received;
