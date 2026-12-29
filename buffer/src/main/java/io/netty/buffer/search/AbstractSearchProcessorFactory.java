@@ -85,8 +85,9 @@ public abstract class AbstractSearchProcessorFactory implements SearchProcessorF
      * {@link io.netty.buffer.ByteBuf} on which the search is performed ({@code O(|haystack|)}).
      * Every byte of {@link io.netty.buffer.ByteBuf} is processed only once, sequentially.
      *
-     * @param needle an array of bytes to search for
+     * @param needle a non-empty array of bytes to search for
      * @return a new instance of {@link KmpSearchProcessorFactory} precomputed for the given {@code needle}
+     * @throws IllegalArgumentException if {@code needle} is empty
      */
     public static KmpSearchProcessorFactory newKmpSearchProcessorFactory(byte[] needle) {
         return new KmpSearchProcessorFactory(needle);

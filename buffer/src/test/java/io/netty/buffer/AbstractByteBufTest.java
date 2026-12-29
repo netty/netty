@@ -5074,6 +5074,67 @@ public abstract class AbstractByteBufTest {
     }
 
     @Test
+    public void testSetUtf8CharSequenceMaxBytesOverflow() {
+        // 3 * 1431655766 overflows to 2.
+        final CharSequence seq = new HugeCharSequence(1431655766);
+        final ByteBuf buf = newBuffer(8);
+        try {
+            int writerIndex = buf.writerIndex();
+            assertThrows(HugeCharSequenceException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.setCharSequence(0, seq, CharsetUtil.UTF_8);
+                }
+            });
+            assertThrows(HugeCharSequenceException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.writeCharSequence(seq, CharsetUtil.UTF_8);
+                }
+            });
+            assertEquals(writerIndex, buf.writerIndex());
+        } finally {
+            buf.release();
+        }
+    }
+
+    /**
+     * A {@link CharSequence} which is too long to be encoded by the fast path, as the max bytes overflow.
+     * The slow path calls {@link #toString()} first, which throws {@link HugeCharSequenceException}.
+     */
+    private static final class HugeCharSequence implements CharSequence {
+        private final int length;
+
+        HugeCharSequence(int length) {
+            this.length = length;
+        }
+
+        @Override
+        public int length() {
+            return length;
+        }
+
+        @Override
+        public char charAt(int index) {
+            throw new IllegalStateException("The chars must not be encoded by the fast path");
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String toString() {
+            throw new HugeCharSequenceException();
+        }
+    }
+
+    private static final class HugeCharSequenceException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    @Test
     public void testSetUsAsciiCharSequenceNoExpand() {
         assertThrows(IndexOutOfBoundsException.class, new Executable() {
             @Override

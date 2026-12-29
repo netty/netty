@@ -34,7 +34,15 @@ public class PendingOpMapTest {
         assertEquals(42, map.registrationId(slot));
         assertEquals((byte) 7, map.op(slot));
         assertEquals(Long.MAX_VALUE, map.userData(slot));
-        assertEquals(3, PendingOpMap.tokenSequence(token));
+        assertEquals(PendingOpMap.FIRST_SEQUENCE, PendingOpMap.tokenSequence(token));
+    }
+
+    @Test
+    public void testNextTokenDoesNotCollideWithInternalTokens() {
+        // IoUringIoHandler uses the tokens up to this sequence itself, a completion for one of them would be dropped.
+        assertTrue(PendingOpMap.FIRST_SEQUENCE > IoUringIoHandler.MAX_INTERNAL_TOKEN_SEQUENCE);
+        PendingOpMap map = new PendingOpMap(4);
+        assertTrue(PendingOpMap.tokenSequence(map.nextToken()) > IoUringIoHandler.MAX_INTERNAL_TOKEN_SEQUENCE);
     }
 
     @Test

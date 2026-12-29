@@ -14,14 +14,16 @@
 # under the License.
 # ----------------------------------------------------------------------------
 
-$file=$args[0]
+# Stop when a command fails, like set -e in release_rollback.sh.
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
+
 $repository=$args[1]
 $branch=$args[2]
-$line = Select-String -Path $file -Pattern "scm.tag="
-$tag = ($line -split "=")[1]
 $url = "git@github.com:" + $repository + ".git"
-git remote set-url origin $url
+# The workspace is uploaded without .git/config, so there is no remote yet.
+git remote add origin $url
 git fetch
 git checkout $branch
+# This also removes the tag.
 mvn -B --file pom.xml release:rollback
-git push origin :$tag
