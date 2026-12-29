@@ -16,6 +16,7 @@
 package io.netty.buffer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.concurrent.TimeUnit;
 
@@ -71,7 +72,8 @@ public class AlignedPooledByteBufAllocatorTest extends PooledByteBufAllocatorTes
     }
 
     @Test
-    public void testDirectSubpageReleaseLock() {
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    public void testDirectSubpageReleaseLock() throws InterruptedException {
         assumeTrue(PooledByteBufAllocator.isDirectMemoryCacheAlignmentSupported());
         int initialCapacity = 0;
         int directMemoryCacheAlignment = 32;
@@ -111,11 +113,11 @@ public class AlignedPooledByteBufAllocatorTest extends PooledByteBufAllocatorTes
         head.lock();
         try {
             t1.start();
-            long start = System.nanoTime();
+            // Wait until t1 is queued on the lock. Under heavy CPU load (tests run concurrently) this can take
+            // a while, so rely on the @Timeout instead of giving up after a fixed period. sleep(1) is interruptible
+            // so the timeout can abort this loop.
             while (!head.lock.hasQueuedThread(t1)) {
-                if ((System.nanoTime() - start) > TimeUnit.SECONDS.toNanos(3)) {
-                    break;
-                }
+                Thread.sleep(1);
             }
             assertTrue(head.lock.hasQueuedThread(t1),
                     "The t1 thread should still be waiting for the head lock.");
