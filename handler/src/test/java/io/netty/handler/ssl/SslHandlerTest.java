@@ -90,6 +90,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.netty.buffer.Unpooled.wrappedBuffer;
@@ -1382,6 +1383,8 @@ public class SslHandlerTest {
         PlatformDependent.threadLocalRandom().nextBytes(bytes);
         try {
             final AtomicReference<AssertionError> assertErrorRef = new AtomicReference<AssertionError>();
+            // Shared across all accepted channels so the second connection is seen as a resumption.
+            final AtomicInteger handshakeCount = new AtomicInteger();
             sc = new ServerBootstrap()
                     .group(group)
                     .channel(NioServerSocketChannel.class)
@@ -1389,15 +1392,13 @@ public class SslHandlerTest {
                         @Override
                         protected void initChannel(Channel ch) {
                             final SslHandler sslHandler = sslServerCtx.newHandler(ch.alloc());
-                            ch.pipeline().addLast(sslServerCtx.newHandler(UnpooledByteBufAllocator.DEFAULT));
+                            ch.pipeline().addLast(sslHandler);
                             ch.pipeline().addLast(new ChannelInboundHandlerAdapter() {
-
-                                private int handshakeCount;
 
                                 @Override
                                 public void userEventTriggered(ChannelHandlerContext ctx, Object evt)  {
                                     if (evt instanceof SslHandshakeCompletionEvent) {
-                                        handshakeCount++;
+                                        int count = handshakeCount.incrementAndGet();
                                         ReferenceCountedOpenSslEngine engine =
                                                 (ReferenceCountedOpenSslEngine) sslHandler.engine();
                                         // This test only works for non TLSv1.3 as TLSv1.3 will establish sessions after
@@ -1406,7 +1407,7 @@ public class SslHandlerTest {
                                         if (!SslProtocols.TLS_v1_3.equals(engine.getSession().getProtocol())) {
                                             // First should not re-use the session
                                             try {
-                                                assertEquals(handshakeCount > 1, engine.isSessionReused());
+                                                assertEquals(count > 1, engine.isSessionReused());
                                             } catch (AssertionError error) {
                                                 assertErrorRef.set(error);
                                                 return;
