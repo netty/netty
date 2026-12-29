@@ -244,7 +244,8 @@ public class LocalChannelTest {
                                 // Only slow down the anonymous class in LocalChannel#doRegister()
                                 if (task.getClass().getEnclosingClass() == LocalChannel.class) {
                                     try {
-                                        closeLatch.await();
+                                        assertTrue(closeLatch.await(60, TimeUnit.SECONDS),
+                                                "Timed out waiting for closeLatch");
                                     } catch (InterruptedException e) {
                                         throw new Error(e);
                                     }
@@ -1023,7 +1024,7 @@ public class LocalChannelTest {
             sc = sb.bind(TEST_ADDRESS).get();
             cc = cb.connect(TEST_ADDRESS).get();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             closeChannel(cc);
             closeChannel(sc);
@@ -1084,7 +1085,7 @@ public class LocalChannelTest {
             sc = sb.bind(TEST_ADDRESS).get();
             cc = cb.connect(TEST_ADDRESS).get();
 
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
         } finally {
             closeChannel(cc);
             closeChannel(sc);
@@ -1155,7 +1156,7 @@ public class LocalChannelTest {
                 }
             }
 
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
         } finally {
             closeChannel(sc);
         }
@@ -1746,8 +1747,8 @@ public class LocalChannelTest {
                 closeChannel(cc);
             }
 
-            serverLatch.await();
-            childLatch.await();
+            assertTrue(serverLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverLatch");
+            assertTrue(childLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for childLatch");
         } finally {
             closeChannel(sc);
         }

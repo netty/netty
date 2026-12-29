@@ -104,7 +104,7 @@ public class NioEventLoopTest extends AbstractEventLoopTest {
                 }
             }, 2, TimeUnit.SECONDS).syncUninterruptibly();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             group.shutdownGracefully();
         }
@@ -137,7 +137,7 @@ public class NioEventLoopTest extends AbstractEventLoopTest {
 
             registration.submit(NioIoOps.valueOf(SelectionKey.OP_CONNECT));
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
             selectableChannel.close();
             channel.close().syncUninterruptibly();
