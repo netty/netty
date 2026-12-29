@@ -141,7 +141,6 @@ public class HashedWheelTimerTest {
                 }
             }, 5, TimeUnit.SECONDS);
         }
-        Thread.sleep(1000L); // sleep for a second
         assertFalse(timerUnprocessed.stop().isEmpty(), "Number of unprocessed timeouts should be greater than 0");
     }
 

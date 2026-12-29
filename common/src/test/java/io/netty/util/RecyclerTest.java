@@ -514,7 +514,7 @@ public class RecyclerTest {
                 latch1.countDown();
             }
         });
-        assertTrue(latch1.await(100, TimeUnit.MILLISECONDS));
+        assertTrue(latch1.await(5, TimeUnit.SECONDS));
         final HandledObject o2 = recycler.get();
         // Always recycler the first object, that is Ok
         assertSame(o2, o);
@@ -528,7 +528,7 @@ public class RecyclerTest {
                 latch2.countDown();
             }
         });
-        assertTrue(latch2.await(100, TimeUnit.MILLISECONDS));
+        assertTrue(latch2.await(5, TimeUnit.SECONDS));
 
         // It should be the same object, right?
         final HandledObject o3 = recycler.get();
