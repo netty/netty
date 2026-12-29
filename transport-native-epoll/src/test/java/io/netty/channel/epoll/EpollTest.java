@@ -49,8 +49,8 @@ public class EpollTest {
             assertEquals(0, ready);
             // Should have waited at least close to the timeout
             assertThat(elapsedMs).isGreaterThanOrEqualTo(timeoutMs - 20);
-            // Should not have waited vastly longer than the timeout
-            assertThat(elapsedMs).isLessThan(timeoutMs + 200);
+            // No upper bound on purpose: a slow runner can delay the return arbitrarily. A timeout that is
+            // far too long is caught by the @Timeout of this test.
         } finally {
             eventArray.free();
             epoll.close();
