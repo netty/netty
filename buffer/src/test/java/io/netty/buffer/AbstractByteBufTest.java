@@ -5165,17 +5165,38 @@ public abstract class AbstractByteBufTest {
         }
     }
 
+    @Test
+    public void testSetBytesInputStreamOutOfBoundsMustNotRead() {
+        final ByteBuf buf = newBuffer(16);
+        try {
+            final TooManyBytesInputStream in = new TooManyBytesInputStream();
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.setBytes(buf.capacity() - 4, in, 8);
+                }
+            });
+            assertEquals(0, in.reads);
+        } finally {
+            buf.release();
+        }
+    }
+
     /**
      * A broken {@link InputStream} which fills the requested bytes, but returns more than were requested.
      */
     private static final class TooManyBytesInputStream extends InputStream {
+        int reads;
+
         @Override
         public int read() {
+            reads++;
             return 1;
         }
 
         @Override
         public int read(byte[] b, int off, int len) {
+            reads++;
             Arrays.fill(b, off, off + len, (byte) 1);
             return len + 8;
         }
