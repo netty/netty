@@ -307,6 +307,8 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
         private int lineLength;
         private char interim;
         private boolean nextRead;
+        private int supplementary;
+        private int supplementaryBytesLeft;
 
         Utf8LineParser(AppendableCharSequence charSeq, int maxLineLength) {
             this.charSeq = checkNotNull(charSeq, "charSeq");
@@ -340,15 +342,24 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
             }
 
             if (nextByte == StompConstants.CR) {
-                interim = 0;
-                nextRead = false;
+                clearSequence();
                 return true;
+            }
+
+            if ((nextByte & 0xC0) != 0x80) {
+                replaceIncompleteSequence();
             }
 
             // 1 byte   -   0xxxxxxx                    -  7 bits
             // 2 byte   -   110xxxxx 10xxxxxx           -  11 bits
             // 3 byte   -   1110xxxx 10xxxxxx 10xxxxxx  -  16 bits
-            if (nextRead) {
+            // 4 byte   -   11110xxx 10xxxxxx 10xxxxxx 10xxxxxx  -  21 bits
+            if (supplementaryBytesLeft > 0) {
+                supplementary = supplementary << 6 | nextByte & 0x3F;
+                if (--supplementaryBytesLeft == 0) {
+                    appendSupplementary();
+                }
+            } else if (nextRead) {
                 interim |= (nextByte & 0x3F) << 6;
                 nextRead = false;
             } else if (interim != 0) { // flush 2 or 3 byte
@@ -361,6 +372,10 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
                 // The next 1920 characters need two bytes and we can define
                 // a first byte by mask 110xxxxx.
                 interim = (char) ((nextByte & 0x1F) << 6);
+            } else if ((nextByte & 0xF8) == 0xF0) {
+                // Supplementary characters need four bytes and a surrogate pair.
+                supplementary = nextByte & 0x07;
+                supplementaryBytesLeft = 3;
             } else {
                 // The rest of characters need three bytes.
                 interim = (char) ((nextByte & 0x0F) << 12);
@@ -370,6 +385,29 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
             return true;
         }
 
+        protected final void replaceIncompleteSequence() {
+            if (supplementaryBytesLeft > 0 || nextRead || interim != 0) {
+                clearSequence();
+                appendTo(charSeq, '\uFFFD');
+            }
+        }
+
+        private void clearSequence() {
+            interim = 0;
+            nextRead = false;
+            supplementaryBytesLeft = 0;
+        }
+
+        private void appendSupplementary() {
+            if (Character.isSupplementaryCodePoint(supplementary)) {
+                appendTo(charSeq, Character.highSurrogate(supplementary));
+                appendTo(charSeq, Character.lowSurrogate(supplementary));
+            } else {
+                // Overlong encoding or above U+10FFFF.
+                appendTo(charSeq, '\uFFFD');
+            }
+        }
+
         protected void appendTo(AppendableCharSequence charSeq, char chr) {
             charSeq.append(chr);
         }
@@ -377,8 +415,7 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
         protected void reset() {
             charSeq.reset();
             lineLength = 0;
-            interim = 0;
-            nextRead = false;
+            clearSequence();
         }
     }
 
@@ -431,6 +468,7 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
         public boolean process(byte nextByte) throws Exception {
             if (nextByte == StompConstants.COLON) {
                 if (name == null) {
+                    replaceIncompleteSequence();
                     AppendableCharSequence charSeq = charSequence();
                     if (!charSeq.isEmpty()) {
                         name = charSeq.substring(0, charSeq.length());
