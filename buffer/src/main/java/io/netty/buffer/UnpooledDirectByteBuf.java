@@ -556,12 +556,12 @@ public class UnpooledDirectByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public int setBytes(int index, InputStream in, int length) throws IOException {
-        ensureAccessible();
+        checkIndex(index, length);
         if (buffer.hasArray()) {
-            return in.read(buffer.array(), buffer.arrayOffset() + index, length);
+            return ByteBufUtil.readBytes(in, buffer.array(), buffer.arrayOffset() + index, length);
         } else {
             byte[] tmp = ByteBufUtil.threadLocalTempArray(length);
-            int readBytes = in.read(tmp, 0, length);
+            int readBytes = ByteBufUtil.readBytes(in, tmp, 0, length);
             if (readBytes <= 0) {
                 return readBytes;
             }

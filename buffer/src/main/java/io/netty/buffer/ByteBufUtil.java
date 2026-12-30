@@ -35,6 +35,7 @@ import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -105,6 +106,19 @@ public final class ByteBufUtil {
     }
 
     static final int MAX_TL_ARRAY_LEN = 1024;
+
+    /**
+     * Calls {@link InputStream#read(byte[], int, int)} and checks that it does not return more bytes than were
+     * requested, as the returned bytes are copied or added to the indices of the buffer.
+     */
+    static int readBytes(InputStream in, byte[] b, int off, int len) throws IOException {
+        int readBytes = in.read(b, off, len);
+        if (readBytes > len) {
+            throw new IOException(in.getClass().getName() + ".read(...) returned " + readBytes +
+                    " bytes, but only " + len + " were requested");
+        }
+        return readBytes;
+    }
 
     /**
      * Allocates a new array if minLength > {@link ByteBufUtil#MAX_TL_ARRAY_LEN}
