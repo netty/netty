@@ -251,4 +251,9 @@ class PooledHeapByteBuf extends PooledByteBuf<byte[]> {
     protected final ByteBuffer newInternalNioBuffer(byte[] memory) {
         return ByteBuffer.wrap(memory);
     }
+
+    @Override
+    final ByteBuffer newNioBuffer(byte[] memory, int index, int length) {
+        return ByteBuffer.wrap(memory, index, length).slice();
+    }
 }
