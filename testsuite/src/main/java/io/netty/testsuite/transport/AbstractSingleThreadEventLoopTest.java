@@ -173,7 +173,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
         });
 
         // Wait for the event loop thread to start.
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
         // Request the event loop thread to stop.
         loop.shutdownGracefully(200L, 30000L, TimeUnit.MILLISECONDS);
@@ -401,7 +401,7 @@ public abstract class AbstractSingleThreadEventLoopTest {
         for (EventExecutor executor : group) {
             executor.execute(startLatch::countDown);
         }
-        startLatch.await();
+        assertTrue(startLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startLatch");
     }
 
     private static void runBlockingOn(EventLoop eventLoop, final Runnable action) {

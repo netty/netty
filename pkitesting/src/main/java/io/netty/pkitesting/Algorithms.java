@@ -63,21 +63,21 @@ final class Algorithms {
             case "slh-dsa-sha2-128f":
                 return "2.16.840.1.101.3.4.3.21";
             case "slh-dsa-shake-128s":
-                return "2.16.840.1.101.3.4.3.22";
-            case "slh-dsa-shake-128f":
-                return "2.16.840.1.101.3.4.3.23";
-            case "slh-dsa-sha2-192s":
-                return "2.16.840.1.101.3.4.3.24";
-            case "slh-dsa-sha2-192f":
-                return "2.16.840.1.101.3.4.3.25";
-            case "slh-dsa-shake-192s":
                 return "2.16.840.1.101.3.4.3.26";
-            case "slh-dsa-shake-192f":
+            case "slh-dsa-shake-128f":
                 return "2.16.840.1.101.3.4.3.27";
-            case "slh-dsa-sha2-256s":
+            case "slh-dsa-sha2-192s":
+                return "2.16.840.1.101.3.4.3.22";
+            case "slh-dsa-sha2-192f":
+                return "2.16.840.1.101.3.4.3.23";
+            case "slh-dsa-shake-192s":
                 return "2.16.840.1.101.3.4.3.28";
-            case "slh-dsa-sha2-256f":
+            case "slh-dsa-shake-192f":
                 return "2.16.840.1.101.3.4.3.29";
+            case "slh-dsa-sha2-256s":
+                return "2.16.840.1.101.3.4.3.24";
+            case "slh-dsa-sha2-256f":
+                return "2.16.840.1.101.3.4.3.25";
             case "slh-dsa-shake-256s":
                 return "2.16.840.1.101.3.4.3.30";
             case "slh-dsa-shake-256f":

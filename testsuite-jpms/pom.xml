@@ -181,6 +181,12 @@
     </dependency>
     <dependency>
       <groupId>${project.groupId}</groupId>
+      <artifactId>netty5-resolver-dns-classes-windows</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
       <artifactId>netty5-handler-ssl-ocsp</artifactId>
       <version>${project.version}</version>
       <scope>test</scope>
@@ -321,6 +327,13 @@
       <dependencies>
         <dependency>
           <groupId>${project.groupId}</groupId>
+          <artifactId>netty5-resolver-dns-native-windows</artifactId>
+          <version>${project.version}</version>
+          <classifier>${jni.classifier}</classifier>
+          <scope>compile</scope>
+        </dependency>
+        <dependency>
+          <groupId>${project.groupId}</groupId>
           <artifactId>netty5-codec-native-quic</artifactId>
           <version>${project.version}</version>
           <classifier>${jni.classifier}</classifier>
@@ -440,6 +453,28 @@
         <plugins>
           <plugin>
             <artifactId>maven-jlink-plugin</artifactId>
+          </plugin>
+          <plugin>
+            <artifactId>maven-resources-plugin</artifactId>
+            <executions>
+              <!--
+                The parent pom also copies the root files of target/classes into target/test-classes. Here that is
+                the module-info.class of this module. When the build runs in several passes, as
+                .github/scripts/mvn_affected.sh does, target/classes is already populated by the first pass (it is
+                compiled in prepare-package). Surefire then sees two modules with the same name, the tests are not
+                patched into the main module and they cannot read the test-scoped dependencies.
+              -->
+              <execution>
+                <id>default-testResources</id>
+                <configuration>
+                  <resources combine.self="override">
+                    <resource>
+                      <directory>${project.basedir}/src/test/resources</directory>
+                    </resource>
+                  </resources>
+                </configuration>
+              </execution>
+            </executions>
           </plugin>
         </plugins>
       </build>

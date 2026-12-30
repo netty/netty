@@ -40,6 +40,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 public abstract class RenegotiateTest {
 
     @Test
@@ -133,7 +135,7 @@ public abstract class RenegotiateTest {
                     });
 
             Channel clientChannel = bootstrap.connect(channel.localAddress()).get();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             clientChannel.close().syncUninterruptibly();
             channel.close().syncUninterruptibly();
             verifyResult(error);

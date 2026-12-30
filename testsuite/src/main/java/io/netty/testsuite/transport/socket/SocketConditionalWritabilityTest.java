@@ -33,6 +33,8 @@ import org.junit.jupiter.api.Timeout;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 public class SocketConditionalWritabilityTest extends AbstractSocketTest {
     @Test
     @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
@@ -86,7 +88,7 @@ public class SocketConditionalWritabilityTest extends AbstractSocketTest {
                 }
             });
             clientChannel = cb.connect(serverChannel.localAddress()).get();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             if (serverChannel != null) {
                 serverChannel.close();

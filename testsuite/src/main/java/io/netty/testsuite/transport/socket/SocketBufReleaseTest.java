@@ -107,7 +107,7 @@ public class SocketBufReleaseTest extends AbstractSocketTest {
         }
 
         public void check() throws InterruptedException {
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             assertEquals(1, buf.refCnt());
         }
 
