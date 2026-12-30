@@ -695,7 +695,7 @@ public class ChannelOutboundBufferTest {
         });
 
         // Lets wait until we are sure the handler was added.
-        handlerAddedLatch.await();
+        assertTrue(handlerAddedLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for handlerAddedLatch");
 
         final CountDownLatch executeLatch = new CountDownLatch(1);
         final CountDownLatch runLatch = new CountDownLatch(1);
@@ -704,14 +704,14 @@ public class ChannelOutboundBufferTest {
             public void run() {
                 try {
                     runLatch.countDown();
-                    executeLatch.await();
+                    assertTrue(executeLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for executeLatch");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
             }
         });
 
-        runLatch.await();
+        assertTrue(runLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for runLatch");
 
         executor.execute(new Runnable() {
             @Override
@@ -743,7 +743,7 @@ public class ChannelOutboundBufferTest {
 
         // Ensure we do not try to shutdown the executor before we handled everything for the Channel. Otherwise
         // the Executor may reject when the Channel tries to add a task to it.
-        handlerRemovedLatch.await();
+        assertTrue(handlerRemovedLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for handlerRemovedLatch");
 
         safeClose(ch);
 

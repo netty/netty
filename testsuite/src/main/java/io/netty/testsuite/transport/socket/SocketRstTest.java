@@ -89,13 +89,13 @@ public class SocketRstTest extends AbstractSocketTest {
         Channel cc = cb.connect(sc.localAddress()).sync().channel();
 
         // Wait for the server to get setup.
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
         // The server has SO_LINGER=0 and so it must send a RST when close is called.
         serverChannelRef.get().close();
 
         // Wait for the client to get channelInactive.
-        latch2.await();
+        assertTrue(latch2.await(60, TimeUnit.SECONDS), "Timed out waiting for latch2");
 
         // Verify the client received a RST.
         Throwable cause = throwableRef.get();
@@ -148,13 +148,13 @@ public class SocketRstTest extends AbstractSocketTest {
         cb.connect(sc.localAddress()).syncUninterruptibly();
 
         // Wait for the server to get setup.
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
         // The server has SO_LINGER=0 and so it must send a RST when close is called.
         serverChannelRef.get().close();
 
         // Wait for the client to get channelInactive.
-        latch2.await();
+        assertTrue(latch2.await(60, TimeUnit.SECONDS), "Timed out waiting for latch2");
 
         // Verify the client did not received a RST.
         assertNull(throwableRef.get());
