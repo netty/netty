@@ -18,6 +18,8 @@ package io.netty.buffer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.nio.ByteBuffer;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -175,6 +177,56 @@ public abstract class AbstractPooledByteBufTest extends AbstractByteBufTest {
         } finally {
             retainedSlice.release();
             buf.release();
+        }
+    }
+
+    @Test
+    public void testNioBufferOnlySharesItsRegion() {
+        // Small buffers of the same size are usually allocated next to each other in the same memory.
+        ByteBuf buf = newBuffer(16, 16);
+        ByteBuf neighbour = newBuffer(16, 16);
+        try {
+            for (int i = 0; i < 16; i++) {
+                buf.writeByte(i);
+                neighbour.writeByte(100 + i);
+            }
+            ByteBuffer internal = buf.internalNioBuffer(0, 16);
+            int internalPosition = internal.position();
+            int internalLimit = internal.limit();
+
+            ByteBuffer nioBuffer = buf.nioBuffer(4, 8);
+            assertEquals(0, nioBuffer.position());
+            assertEquals(8, nioBuffer.limit());
+            assertEquals(8, nioBuffer.capacity());
+            assertEquals(buf.order(), nioBuffer.order());
+            assertEquals(buf.isDirect(), nioBuffer.isDirect());
+            for (int i = 0; i < 8; i++) {
+                assertEquals(4 + i, nioBuffer.get(i));
+            }
+
+            // Changes are visible in both directions.
+            nioBuffer.put(0, (byte) 42);
+            assertEquals(42, buf.getByte(4));
+            buf.setByte(11, 43);
+            assertEquals(43, nioBuffer.get(7));
+
+            // The position and limit are independent of other NIO buffers of the same buffer.
+            ByteBuffer other = buf.nioBuffer(4, 8);
+            nioBuffer.position(5).limit(6);
+            assertEquals(0, other.position());
+            assertEquals(8, other.limit());
+            assertEquals(internalPosition, internal.position());
+            assertEquals(internalLimit, internal.limit());
+
+            // Nothing outside the requested region can be reached.
+            nioBuffer.clear();
+            assertThrows(IndexOutOfBoundsException.class, () -> nioBuffer.get(8));
+            for (int i = 0; i < 16; i++) {
+                assertEquals(100 + i, neighbour.getByte(i));
+            }
+        } finally {
+            buf.release();
+            neighbour.release();
         }
     }
 
