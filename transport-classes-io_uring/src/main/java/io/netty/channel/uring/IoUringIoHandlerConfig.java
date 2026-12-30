@@ -138,6 +138,7 @@ public final class IoUringIoHandlerConfig {
     private int customHandleDrainTimeoutMillis = DEFAULT_DRAIN_TIMEOUT_MILLIS;
     private Set<IoUringBufferRingConfig> bufferRingConfigs;
     private boolean singleIssuer = true;
+    private boolean eventFdPollMultishot = IoUring.isPollAddMultishotEnabled();
     private int minWaitTimeoutMicros;
     private int minWaitBatchSize = 1;
 
@@ -152,6 +153,7 @@ public final class IoUringIoHandlerConfig {
         this.customHandleDrainTimeoutMillis = config.customHandleDrainTimeoutMillis;
         this.bufferRingConfigs = config.bufferRingConfigs == null ? null : new HashSet<>(config.bufferRingConfigs);
         this.singleIssuer = config.singleIssuer;
+        this.eventFdPollMultishot = config.eventFdPollMultishot;
         this.minWaitTimeoutMicros = config.minWaitTimeoutMicros;
         this.minWaitBatchSize = config.minWaitBatchSize;
     }
@@ -426,6 +428,16 @@ public final class IoUringIoHandlerConfig {
         return minWaitTimeoutMicros;
     }
 
+    // Visible for testing, so we can test the eventfd based wakeup with single and multishot polls.
+    IoUringIoHandlerConfig setEventFdPollMultishot(boolean eventFdPollMultishot) {
+        this.eventFdPollMultishot = eventFdPollMultishot;
+        return this;
+    }
+
+    boolean eventFdPollMultishot() {
+        return eventFdPollMultishot;
+    }
+
     IoUringIoHandlerConfig verifyAndClone() {
         // Ensure that we load all native bits as otherwise it may fail when try to use native methods in IovArray
         IoUring.ensureAvailability();
@@ -457,6 +469,10 @@ public final class IoUringIoHandlerConfig {
                 throw new IllegalArgumentException(
                         "ringSize: " + getRingSize() + " (expected: >= 2 if setMinWaitTimeout(...) is used)");
             }
+        }
+
+        if (eventFdPollMultishot && !IoUring.isPollAddMultishotSupported()) {
+            throw new UnsupportedOperationException("IORING_POLL_ADD_MULTI is not supported");
         }
 
         Set<IoUringBufferRingConfig> bufferRingConfigs = getInternBufferRingConfigs();

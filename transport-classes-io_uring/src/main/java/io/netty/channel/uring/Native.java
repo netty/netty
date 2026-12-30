@@ -666,6 +666,12 @@ final class Native {
     static native void eventFdWrite(int fd, long value);
 
     /**
+     * Reads (and so resets) the counter of the eventfd. Returns {@code 0} on success and {@code -errno} on failure,
+     * which is {@code -EAGAIN} for a non-blocking eventfd if the counter is {@code 0}.
+     */
+    static native int eventFdRead(int fd);
+
+    /**
      * Close the given fd, returning {@code 0} on success or the negated {@code errno} on failure. {@code EINTR}
      * is treated as success, matching {@code FileDescriptor.close()} semantics.
      */
@@ -683,12 +689,18 @@ final class Native {
         return new FileDescriptor(blockingEventFd());
     }
 
+    static FileDescriptor newNonBlockingEventFd() {
+        return new FileDescriptor(nonBlockingEventFd());
+    }
+
     static native void ioUringExit(long submissionQueueArrayAddress, int submissionQueueRingEntries,
                                           long submissionQueueRingAddress, int submissionQueueRingSize,
                                           long completionQueueRingAddress, int completionQueueRingSize,
                                           int ringFd, int enterRingFd);
 
     private static native int blockingEventFd();
+
+    private static native int nonBlockingEventFd();
 
     // for testing only!
     static native int createFile(String name);
