@@ -15,8 +15,6 @@
  */
 package io.netty.buffer;
 
-import org.junit.jupiter.api.Test;
-
 /**
  * Tests big-endian composite channel buffers
  */
@@ -24,11 +22,4 @@ public class BigEndianCompositeByteBufTest extends AbstractCompositeByteBufTest 
     public BigEndianCompositeByteBufTest() {
         super(Unpooled.BIG_ENDIAN);
     }
-
-    @Override
-    @Test
-    public void testInternalNioBufferAfterRelease() {
-        testInternalNioBufferAfterRelease0(UnsupportedOperationException.class);
-    }
-
 }
