@@ -1078,7 +1078,7 @@ public abstract class AbstractCompositeByteBufTest extends AbstractByteBufTest {
                             }
                         });
                     }
-                    assertFalse(composite.hasMemoryAddress());
+                    assertEquals(readOnly.hasMemoryAddress(), composite.hasMemoryAddress());
                     assertFalse(composite.hasArray());
                 } finally {
                     composite.release();

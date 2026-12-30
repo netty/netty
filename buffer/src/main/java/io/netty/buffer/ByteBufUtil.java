@@ -112,8 +112,14 @@ public final class ByteBufUtil {
      * the memory address or array of a buffer, as these are also returned by some read-only buffers.
      */
     static void checkNotReadOnly(ByteBuf buf) {
-        if (buf.isReadOnly()) {
-            throw new ReadOnlyBufferException();
+        for (ByteBuf b = buf; b != null; b = b.unwrap()) {
+            if (b.isReadOnly()) {
+                throw new ReadOnlyBufferException();
+            }
+            // CompositeByteBuf.isReadOnly() is false, but it exposes the memory address / array of a single component.
+            if (b instanceof CompositeByteBuf && ((CompositeByteBuf) b).numComponents() == 1) {
+                checkNotReadOnly(((CompositeByteBuf) b).component(0));
+            }
         }
     }
 

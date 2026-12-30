@@ -778,9 +778,7 @@ public class CompositeByteBuf extends AbstractReferenceCountedByteBuf implements
         case 0:
             return true;
         case 1:
-            // A read-only component must not be written through the array of this buffer.
-            ByteBuf buf = components[0].buf;
-            return buf.hasArray() && !buf.isReadOnly();
+            return components[0].buf.hasArray();
         default:
             return false;
         }
@@ -817,9 +815,7 @@ public class CompositeByteBuf extends AbstractReferenceCountedByteBuf implements
         case 0:
             return Unpooled.EMPTY_BUFFER.hasMemoryAddress();
         case 1:
-            // A read-only component must not be written through the memory address of this buffer.
-            ByteBuf buf = components[0].buf;
-            return buf.hasMemoryAddress() && !buf.isReadOnly();
+            return components[0].buf.hasMemoryAddress();
         default:
             return false;
         }
