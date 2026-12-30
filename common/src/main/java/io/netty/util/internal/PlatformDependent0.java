@@ -53,6 +53,7 @@ final class PlatformDependent0 {
     private static final MethodHandle OFFSET_SLICE;
     private static final MethodHandle ABSOLUTE_PUT_BUFFER;
     private static final MethodHandle ABSOLUTE_PUT_ARRAY;
+    private static final MethodHandle ABSOLUTE_GET_ARRAY;
     private static final MethodHandle MEMORY_SEGMENT_ADDRESS_OF_BUFFER;
     private static final MethodHandle SPLITTABLE_RANDOM_NEXT_BYTES;
     private static final boolean IS_ANDROID = isAndroid0();
@@ -546,6 +547,23 @@ final class PlatformDependent0 {
         } else {
             ABSOLUTE_PUT_ARRAY = null;
         }
+
+        if (javaVersion() >= 13) {
+            ABSOLUTE_GET_ARRAY = (MethodHandle) AccessController.doPrivileged(new PrivilegedAction<Object>() {
+                @Override
+                public Object run() {
+                    try {
+                        MethodType type =
+                                methodType(ByteBuffer.class, int.class, byte[].class, int.class, int.class);
+                        return MethodHandles.publicLookup().findVirtual(ByteBuffer.class, "get", type);
+                    } catch (Throwable e) {
+                        return null;
+                    }
+                }
+            });
+        } else {
+            ABSOLUTE_GET_ARRAY = null;
+        }
         if (javaVersion() >= 22) {
             MEMORY_SEGMENT_ADDRESS_OF_BUFFER = (MethodHandle) AccessController.doPrivileged(
                     new PrivilegedAction<Object>() {
@@ -786,6 +804,19 @@ final class PlatformDependent0 {
         } catch (Throwable e) {
             rethrowIfPossible(e);
             throw new LinkageError("ByteBuffer.put(int, byte[], int, int) not available", e);
+        }
+    }
+
+    static boolean hasAbsoluteGetArrayMethod() {
+        return ABSOLUTE_GET_ARRAY != null;
+    }
+
+    static ByteBuffer absoluteGet(ByteBuffer src, int srcOffset, byte[] dst, int dstOffset, int length) {
+        try {
+            return (ByteBuffer) ABSOLUTE_GET_ARRAY.invokeExact(src, srcOffset, dst, dstOffset, length);
+        } catch (Throwable e) {
+            rethrowIfPossible(e);
+            throw new LinkageError("ByteBuffer.get(int, byte[], int, int) not available", e);
         }
     }
 

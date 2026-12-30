@@ -132,7 +132,8 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
     @Override
     public ByteBuf getBytes(int index, byte[] dst, int dstIndex, int length) {
         checkDstIndex(index, length, dstIndex, dst.length);
-        _internalNioBuffer(index, length, true).get(dst, dstIndex, length);
+        // Doesn't need a duplicate on Java 13+, and doesn't change the position or limit of memory.
+        PlatformDependent.absoluteGet(memory, idx(index), dst, dstIndex, length);
         return this;
     }
 
