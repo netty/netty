@@ -15,7 +15,6 @@
  */
 package io.netty.util.concurrent;
 
-import io.netty.util.NettyRuntime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
@@ -72,7 +71,8 @@ public class NonStickyEventExecutorGroupTest {
     @MethodSource("data")
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
     public void testOrdering(int maxTaskExecutePerRun) throws Throwable {
-        final int threads = NettyRuntime.availableProcessors() * 2;
+        // Use a fixed number of threads so the test does not behave differently depending on the machine it runs on.
+        final int threads = 8;
         final EventExecutorGroup group = new UnorderedThreadPoolEventExecutor(threads);
         final NonStickyEventExecutorGroup nonStickyGroup = new NonStickyEventExecutorGroup(group, maxTaskExecutePerRun);
         try {

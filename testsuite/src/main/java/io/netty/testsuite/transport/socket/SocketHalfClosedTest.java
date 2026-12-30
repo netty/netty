@@ -187,12 +187,14 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
             clientChannel.read();
 
-            clientReadAllDataLatch.await();
+            assertTrue(clientReadAllDataLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientReadAllDataLatch");
 
             // Now we need to trigger server half-close
             ((DuplexChannel) serverChildChannel.get()).shutdownOutput();
 
-            clientHalfClosedLatch.await();
+            assertTrue(clientHalfClosedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientHalfClosedLatch");
             clientHalfClosedAllBytesRead.await();
         } finally {
             if (clientChannel != null) {
@@ -457,9 +459,12 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
             clientChannel.read();
 
-            serverInitializedLatch.await();
-            clientReadAllDataLatch.await();
-            clientHalfClosedLatch.await();
+            assertTrue(serverInitializedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for serverInitializedLatch");
+            assertTrue(clientReadAllDataLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientReadAllDataLatch");
+            assertTrue(clientHalfClosedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientHalfClosedLatch");
             // In practice this should be much less, as we allow numReadsPerReadLoop per wakeup, but we limit the
             // number of bytes to 1 per read so in theory we may need more. We check below that readComplete is called
             // when data is actually read.
@@ -807,9 +812,12 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
             clientChannel.read();
 
-            serverInitializedLatch.await();
-            clientReadAllDataLatch.await();
-            clientHalfClosedLatch.await();
+            assertTrue(serverInitializedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for serverInitializedLatch");
+            assertTrue(clientReadAllDataLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientReadAllDataLatch");
+            assertTrue(clientHalfClosedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientHalfClosedLatch");
             assertTrue(totalServerBytesWritten / numReadsPerReadLoop + 10 > clientReadCompletes.get(),
                 "too many read complete events: " + clientReadCompletes.get());
         } finally {
