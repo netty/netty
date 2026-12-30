@@ -21,13 +21,21 @@ import io.netty.buffer.AbstractByteBufAllocator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.channel.socket.ChannelInputShutdownEvent;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -47,6 +55,106 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
     @Override
     protected byte[] compress(byte[] data) throws Exception {
         return Zstd.compress(data);
+    }
+
+    static List<Arguments> truncatedFrames() {
+        byte[] compressed = compressWithChecksum(BYTES_SMALL);
+        byte[] missingChecksum = Arrays.copyOf(compressed, compressed.length - 1);
+        return Arrays.asList(
+                Arguments.of("header", Arrays.copyOf(compressed, 1), false),
+                Arguments.of("body", Arrays.copyOf(compressed, compressed.length / 2), false),
+                Arguments.of("checksum", missingChecksum, false),
+                Arguments.of("input shutdown", missingChecksum, true));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("truncatedFrames")
+    public void testTruncatedFrameAtEndOfInput(String part, byte[] compressed, boolean inputShutdown) {
+        final EmbeddedChannel channel = this.channel;
+        channel.writeInbound(Unpooled.wrappedBuffer(compressed));
+
+        if (inputShutdown) {
+            channel.pipeline().fireUserEventTriggered(ChannelInputShutdownEvent.INSTANCE);
+            assertThatThrownBy(new ThrowingCallable() {
+                @Override
+                public void call() {
+                    channel.checkException();
+                }
+            }).as(part).isInstanceOf(DecompressionException.class);
+            channel.finish();
+        } else {
+            assertThatThrownBy(new ThrowingCallable() {
+                @Override
+                public void call() {
+                    channel.finish();
+                }
+            }).as(part).isInstanceOf(DecompressionException.class);
+        }
+    }
+
+    static List<Arguments> concatenatedFrameCases() {
+        return Arrays.asList(
+                Arguments.of(true, true),
+                Arguments.of(true, false),
+                Arguments.of(false, true),
+                Arguments.of(false, false));
+    }
+
+    @ParameterizedTest(name = "sameBuffer={0}, truncated={1}")
+    @MethodSource("concatenatedFrameCases")
+    public void testConcatenatedFramesAtEndOfInput(boolean sameBuffer, boolean truncated) {
+        final EmbeddedChannel channel = this.channel;
+        byte[] first = compressWithChecksum(BYTES_SMALL);
+        byte[] second = truncated ? Arrays.copyOf(first, first.length / 2) : first;
+        if (sameBuffer) {
+            channel.writeInbound(Unpooled.buffer(first.length + second.length)
+                    .writeBytes(first).writeBytes(second));
+        } else {
+            channel.writeInbound(Unpooled.wrappedBuffer(first));
+            channel.writeInbound(Unpooled.wrappedBuffer(second));
+        }
+
+        if (truncated) {
+            assertThatThrownBy(new ThrowingCallable() {
+                @Override
+                public void call() {
+                    channel.finish();
+                }
+            }).isInstanceOf(DecompressionException.class);
+        } else {
+            channel.finish();
+            ByteBuf decoded = readDecompressed(channel);
+            try {
+                assertThat(decoded.readSlice(BYTES_SMALL.length)).isEqualTo(WRAPPED_BYTES_SMALL);
+                assertThat(decoded.readSlice(BYTES_SMALL.length)).isEqualTo(WRAPPED_BYTES_SMALL);
+                assertThat(decoded.isReadable()).isFalse();
+            } finally {
+                decoded.release();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testEmptyInputAtEndOfInput(boolean emptyFrame) {
+        if (emptyFrame) {
+            channel.writeInbound(Unpooled.wrappedBuffer(Zstd.compress(new byte[0])));
+        }
+        assertThat(channel.finish()).isFalse();
+    }
+
+    @Test
+    public void testCloseAfterDecompressionFailure() {
+        final byte[] compressed = compressWithChecksum(BYTES_SMALL);
+        compressed[compressed.length - 1] ^= 1;
+
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() {
+                channel.writeInbound(Unpooled.wrappedBuffer(compressed));
+            }
+        }).isInstanceOf(DecompressionException.class);
+        channel.finishAndReleaseAll();
     }
 
     @Test
@@ -221,6 +329,15 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
             }
         } finally {
             ch.finishAndReleaseAll();
+        }
+    }
+
+    private static byte[] compressWithChecksum(byte[] data) {
+        ZstdCompressCtx ctx = new ZstdCompressCtx();
+        try {
+            return ctx.setChecksum(true).compress(data);
+        } finally {
+            ctx.close();
         }
     }
 
