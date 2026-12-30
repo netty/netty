@@ -53,6 +53,7 @@ public abstract class HttpContentDecoder extends MessageToMessageDecoder<HttpObj
     protected ChannelHandlerContext ctx;
     private EmbeddedChannel decoder;
     private boolean continueResponse;
+    private boolean discardContent;
     private boolean needRead = true;
     private ByteBufForwarder forwarder;
 
@@ -85,6 +86,7 @@ public abstract class HttpContentDecoder extends MessageToMessageDecoder<HttpObj
         }
 
         if (msg instanceof HttpMessage) {
+            discardContent = false;
             try {
                 cleanup();
             } catch (DecompressionException ignore) {
@@ -171,19 +173,34 @@ public abstract class HttpContentDecoder extends MessageToMessageDecoder<HttpObj
 
         if (msg instanceof HttpContent) {
             final HttpContent c = (HttpContent) msg;
+            if (discardContent) {
+                // The content of this message could not be decompressed and the message was already ended with a
+                // failed LastHttpContent. Drop the rest of it.
+                if (c instanceof LastHttpContent) {
+                    discardContent = false;
+                }
+                return;
+            }
             if (decoder == null) {
                 needRead = false;
                 ctx.fireChannelRead(c.retain());
             } else {
-                // call retain here as it will call release after its written to the channel
-                decoder.writeInbound(c.content().retain());
+                EmbeddedChannel currentDecoder = decoder;
+                try {
+                    // call retain here as it will call release after its written to the channel
+                    currentDecoder.writeInbound(c.content().retain());
+                    if (c instanceof LastHttpContent) {
+                        // Don't keep the decoder if finish() throws, it is closed afterwards and can't be used again.
+                        decoder = null;
+                        boolean notEmpty = currentDecoder.finish();
+                        assert !notEmpty;
+                    }
+                } catch (Exception e) {
+                    decompressionFailed(ctx, currentDecoder, c, e);
+                    throw e;
+                }
 
                 if (c instanceof LastHttpContent) {
-                    EmbeddedChannel finishedDecoder = decoder;
-                    // Don't keep the decoder if finish() throws, it is closed afterwards and can't be used again.
-                    decoder = null;
-                    boolean notEmpty = finishedDecoder.finish();
-                    assert !notEmpty;
                     LastHttpContent last = (LastHttpContent) c;
                     // Generate an additional chunk if the decoder produced
                     // the last product on closure,
@@ -257,6 +274,37 @@ public abstract class HttpContentDecoder extends MessageToMessageDecoder<HttpObj
         this.ctx = ctx;
         forwarder = new ByteBufForwarder(ctx);
         super.handlerAdded(ctx);
+    }
+
+    /**
+     * End the current message with a failed {@link LastHttpContent}, like {@link HttpObjectDecoder} does for a
+     * malformed message, so that the next handlers (for example {@link HttpObjectAggregator}) see the end of the
+     * message and the next message on the connection is not mixed with this one.
+     */
+    private void decompressionFailed(ChannelHandlerContext ctx, EmbeddedChannel failedDecoder, HttpContent c,
+                                     Exception cause) {
+        decoder = null;
+        try {
+            failedDecoder.finishAndReleaseAll();
+        } catch (Exception ignore) {
+            // The decoder already failed, the cause is reported below.
+        }
+        HttpHeaders trailers;
+        DecoderResult result = DecoderResult.failure(cause);
+        if (c instanceof LastHttpContent) {
+            LastHttpContent last = (LastHttpContent) c;
+            trailers = last.trailingHeaders();
+            if (last.decoderResult().isFailure()) {
+                // The message was already malformed (for example a bad chunk), which is why the compressed body
+                // ended early. Keep that cause.
+                result = last.decoderResult();
+            }
+        } else {
+            trailers = EmptyHttpHeaders.INSTANCE;
+            discardContent = true;
+        }
+        needRead = false;
+        ctx.fireChannelRead(new ComposedLastHttpContent(trailers, result));
     }
 
     private void cleanup() {
