@@ -52,7 +52,9 @@ import io.netty.handler.codec.http2.DelegatingDecompressorFrameListener;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.Promise;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -63,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public class CodecHttp2Test {
 
     @Test
+    @Timeout(60)
     public void smokeTest() throws Exception {
 
         ServerBootstrap serverBootstrap = new ServerBootstrap();
@@ -92,7 +95,9 @@ public class CodecHttp2Test {
                 });
             }
         });
-        Future<Channel> server = serverBootstrap.bind("localhost", 8080).sync();
+        Future<Channel> server = serverBootstrap.bind("localhost", 0).sync();
+        // Use an ephemeral port to not conflict with anything else running on the machine.
+        SocketAddress serverAddress = server.getNow().localAddress();
 
         try {
             Bootstrap clientBootstrap = new Bootstrap()
@@ -150,7 +155,7 @@ public class CodecHttp2Test {
                             .build();
                     ch.pipeline().addLast(connectionHandler);
                 }
-            }).connect("localhost", 8080).get();
+            }).connect(serverAddress).get();
 
             String resp = responseFut.get(20, TimeUnit.SECONDS);
             assertEquals("Hello World", resp);

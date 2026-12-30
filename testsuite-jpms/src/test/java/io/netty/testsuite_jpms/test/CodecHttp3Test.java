@@ -45,6 +45,7 @@ import io.netty.util.CharsetUtil;
 import io.netty.util.NetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.net.InetSocketAddress;
 import java.security.cert.CertificateException;
@@ -57,15 +58,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public class CodecHttp3Test {
 
     private static final byte[] CONTENT = "Hello World!\r\n".getBytes(CharsetUtil.US_ASCII);
-    static final int PORT = 9999;
 
     @Test
+    @Timeout(60)
     public void smokeTest() throws Exception {
 
-        int port = PORT;
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         try {
-            Channel serverChannel = startServer(group, port);
+            // Bind to an ephemeral port to not conflict with anything else running on the machine.
+            Channel serverChannel = startServer(group, 0);
+            int port = ((InetSocketAddress) serverChannel.localAddress()).getPort();
             runClient(group, port);
             serverChannel.close().sync();
         } finally {
