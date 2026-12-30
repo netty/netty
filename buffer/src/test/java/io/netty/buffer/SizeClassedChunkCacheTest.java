@@ -17,6 +17,7 @@ package io.netty.buffer;
 
 import io.netty.buffer.AdaptivePoolingAllocator.SizeClassedChunk;
 import io.netty.buffer.AdaptivePoolingAllocator.SizeClassedChunkCache;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -506,7 +507,7 @@ public class SizeClassedChunkCacheTest {
         for (int t = 0; t < threadCount; t++) {
             new Thread(() -> {
                 try {
-                    startLatch.await();
+                    assertTrue(startLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startLatch");
                     for (int i = 0; i < 1000; i++) {
                         assertNull(cache.pollChunk(256));
                     }

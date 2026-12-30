@@ -578,6 +578,6 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         for (EventExecutor executor : group) {
             executor.execute(startLatch::countDown);
         }
-        startLatch.await();
+        assertTrue(startLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startLatch");
     }
 }
