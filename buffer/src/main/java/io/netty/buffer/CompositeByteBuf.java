@@ -1759,6 +1759,7 @@ public class CompositeByteBuf extends AbstractReferenceCountedByteBuf implements
 
     @Override
     public ByteBuffer internalNioBuffer(int index, int length) {
+        checkIndex(index, length);
         switch (componentCount) {
         case 0:
             return EMPTY_NIO_BUFFER;
