@@ -213,7 +213,8 @@ struct netty_io_uring_getevents_arg {
 };
 
 static jint netty_io_uring_enter_with_timeout(JNIEnv *env, jclass class1, jint ring_fd, jint to_submit,
-                                              jint min_complete, jint flags, jlong timeout_nanos) {
+                                              jint min_complete, jint flags, jlong timeout_nanos,
+                                              jint min_wait_usec) {
     struct netty_io_uring_kernel_timespec ts;
     struct netty_io_uring_getevents_arg arg;
     int result;
@@ -233,6 +234,8 @@ static jint netty_io_uring_enter_with_timeout(JNIEnv *env, jclass class1, jint r
 
     memset(&arg, 0, sizeof(arg));
     arg.ts = (uint64_t) (uintptr_t) &ts;
+    // Only supported since Linux 6.12 (IORING_FEAT_MIN_TIMEOUT), older kernels reject a non-zero value with EINVAL.
+    arg.min_wait_usec = (uint32_t) min_wait_usec;
 
     // The kernel copies the timespec when we enter, so it can live on the stack.
     result = sys_io_uring_enter2(ring_fd, to_submit, min_complete, flags, &arg, sizeof(arg));
@@ -988,7 +991,7 @@ static const JNINativeMethod method_table[] = {
     {"ioUringExit", "(JIJIJIII)V", (void *) netty_io_uring_ring_buffer_exit},
     {"createFile", "(Ljava/lang/String;)I", (void *) netty_create_file},
     {"ioUringEnter", "(IIII)I", (void *) netty_io_uring_enter},
-    {"ioUringEnterWithTimeout", "(IIIIJ)I", (void *) netty_io_uring_enter_with_timeout},
+    {"ioUringEnterWithTimeout", "(IIIIJI)I", (void *) netty_io_uring_enter_with_timeout},
     {"blockingEventFd", "()I", (void *) netty_epoll_native_blocking_event_fd},
     {"eventFdWrite", "(IJ)V", (void *) netty_io_uring_eventFdWrite },
     {"close", "(I)I", (void *) netty_io_uring_close },

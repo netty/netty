@@ -179,7 +179,7 @@ public final class NioIoOps implements IoOps {
     }
 
     static NioIoEvent eventOf(int value) {
-        if (value > 0 && value < EVENTS.length) {
+        if (value >= 0 && value < EVENTS.length) {
             NioIoEvent event = EVENTS[value];
             if (event != null) {
                 return event;

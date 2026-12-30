@@ -64,6 +64,7 @@ import java.nio.channels.NotYetConnectedException;
 import java.nio.channels.UnresolvedAddressException;
 import java.util.Collections;
 import java.util.List;
+import java.util.StringJoiner;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -778,11 +779,33 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             return cancelled;
         }
 
-        private boolean canCloseNow() {
+        final boolean canCloseNow() {
             // Currently there are is no WRITE and READ scheduled, we can close the channel now without
             // problems related to re-ordering of completions.
             return canCloseNow0() && (ioState & (WRITE_SCHEDULED | READ_SCHEDULED)) == 0;
         }
+
+        // Only called on a drain timeout. Use the channel's state instead of tracking every submitted SQE.
+        final String describePendingOperations() {
+            StringJoiner pending = new StringJoiner(", ").setEmptyValue("unknown");
+            boolean writeScheduled = (ioState & WRITE_SCHEDULED) != 0;
+            appendPendingReadsAndWrites(pending, (ioState & READ_SCHEDULED) != 0, writeScheduled);
+            if ((ioState & (POLL_IN_SCHEDULED | POLL_OUT_SCHEDULED | POLL_RDHUP_SCHEDULED)) != 0) {
+                pending.add(Native.opToStr(Native.IORING_OP_POLL_ADD));
+            }
+            // TCP Fast Open uses a single SENDMSG for the connect and the initial write.
+            if ((ioState & CONNECT_SCHEDULED) != 0 && !(writeScheduled && isFastOpenWrite(currentWrite.opcode()))) {
+                pending.add(Native.opToStr(Native.IORING_OP_CONNECT));
+            }
+            if (!isOpen() && !closed) {
+                pending.add(Native.opToStr(Native.IORING_OP_CLOSE));
+            }
+            AbstractIoUringChannel channel = AbstractIoUringChannel.this;
+            return StringUtil.simpleClassName(channel) + ' ' + channel +
+                    (closed ? "" : ", socketFd=" + fd().intValue()) + ", pendingOps=[" + pending + ']';
+        }
+
+        abstract void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled);
 
         protected boolean canCloseNow0() {
             return true;
@@ -1022,7 +1045,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
 
                             if (res == Native.ERRNO_ECANCELED_NEGATIVE) {
                                 // The readComplete(...) was triggered because the previous read was cancelled.
-                                // In this case we we need to check if the user did signal the desire to read again
+                                // In this case we need to check if the user did signal the desire to read again
                                 // in the meantime. If this is the case we need to schedule the read to ensure
                                 // we do not stall.
                                 if (pending) {
@@ -1040,7 +1063,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                         }
                     } else if (res == Native.ERRNO_ECANCELED_NEGATIVE) {
                         // The readComplete(...) was triggered because the previous read was cancelled.
-                        // In this case we we need to check if the user did signal the desire to read again
+                        // In this case we need to check if the user did signal the desire to read again
                         // in the meantime. If this is the case we need to schedule the read to ensure
                         // we do not stall.
                         if (pending) {
@@ -1225,6 +1248,10 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             }
         }
 
+        private boolean isFastOpenWrite(byte op) {
+            return op == Native.IORING_OP_SENDMSG && (currentWrite.union3() & Native.MSG_FASTOPEN) != 0;
+        }
+
         /**
          * Called once a write was completed.
          *
@@ -1236,8 +1263,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         private void writeComplete(byte op, int res, int flags, long data) {
             // UDP connect and ordinary writes can be in flight together,
             // so CONNECT_SCHEDULED alone cannot identify TFO.
-            if ((ioState & CONNECT_SCHEDULED) != 0 && op == Native.IORING_OP_SENDMSG &&
-                    (currentWrite.union3() & Native.MSG_FASTOPEN) != 0) {
+            if ((ioState & CONNECT_SCHEDULED) != 0 && isFastOpenWrite(op)) {
                 completeFastOpenWrite(op, res, flags, (short) data);
                 return;
             }

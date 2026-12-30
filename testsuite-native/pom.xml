@@ -36,6 +36,7 @@
     <maven.javadoc.skip>true</maven.javadoc.skip>
     <jni.classifier.linux />
     <jni.classifier.macos />
+    <jni.classifier.windows />
   </properties>
 
   <dependencies>
@@ -66,6 +67,13 @@
       <artifactId>netty-resolver-dns-native-macos</artifactId>
       <version>${project.version}</version>
       <classifier>${jni.classifier.macos}</classifier>
+      <scope>compile</scope>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty-resolver-dns-native-windows</artifactId>
+      <version>${project.version}</version>
+      <classifier>${jni.classifier.windows}</classifier>
       <scope>compile</scope>
     </dependency>
   </dependencies>
@@ -102,6 +110,18 @@
       </activation>
       <properties>
         <jni.classifier.macos>${jni.classifier}</jni.classifier.macos>
+      </properties>
+    </profile>
+
+    <profile>
+      <id>windows</id>
+      <activation>
+        <os>
+          <family>windows</family>
+        </os>
+      </activation>
+      <properties>
+        <jni.classifier.windows>${jni.classifier}</jni.classifier.windows>
       </properties>
     </profile>
   </profiles>

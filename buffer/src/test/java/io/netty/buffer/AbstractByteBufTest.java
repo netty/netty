@@ -34,6 +34,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -2839,7 +2840,7 @@ public abstract class AbstractByteBufTest {
             }).start();
         }
         try {
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             barrier.await(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             Throwable inner = innerThrowable.get();
@@ -2929,7 +2930,7 @@ public abstract class AbstractByteBufTest {
             }).start();
         }
         try {
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             barrier.await(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             Throwable inner = innerThrowable.get();
@@ -5074,6 +5075,219 @@ public abstract class AbstractByteBufTest {
     }
 
     @Test
+    public void testSetUtf8CharSequenceMaxBytesOverflow() {
+        // 3 * 1431655766 overflows to 2.
+        final CharSequence seq = new HugeCharSequence(1431655766);
+        final ByteBuf buf = newBuffer(8);
+        try {
+            int writerIndex = buf.writerIndex();
+            assertThrows(HugeCharSequenceException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.setCharSequence(0, seq, CharsetUtil.UTF_8);
+                }
+            });
+            assertThrows(HugeCharSequenceException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.writeCharSequence(seq, CharsetUtil.UTF_8);
+                }
+            });
+            assertEquals(writerIndex, buf.writerIndex());
+        } finally {
+            buf.release();
+        }
+    }
+
+    /**
+     * A {@link CharSequence} which is too long to be encoded by the fast path, as the max bytes overflow.
+     * The slow path calls {@link #toString()} first, which throws {@link HugeCharSequenceException}.
+     */
+    private static final class HugeCharSequence implements CharSequence {
+        private final int length;
+
+        HugeCharSequence(int length) {
+            this.length = length;
+        }
+
+        @Override
+        public int length() {
+            return length;
+        }
+
+        @Override
+        public char charAt(int index) {
+            throw new IllegalStateException("The chars must not be encoded by the fast path");
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String toString() {
+            throw new HugeCharSequenceException();
+        }
+    }
+
+    private static final class HugeCharSequenceException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    @Test
+    public void testSetBytesInputStreamReturnsMoreBytesThanRequested() {
+        final ByteBuf buf = newBuffer(16);
+        try {
+            buf.setZero(0, buf.capacity());
+            assertThrows(IOException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.setBytes(0, new TooManyBytesInputStream(), 8);
+                }
+            });
+            for (int i = 8; i < buf.capacity(); i++) {
+                assertEquals(0, buf.getByte(i));
+            }
+            buf.clear();
+            assertThrows(IOException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.writeBytes(new TooManyBytesInputStream(), 8);
+                }
+            });
+            assertEquals(0, buf.writerIndex());
+            for (int i = 8; i < buf.capacity(); i++) {
+                assertEquals(0, buf.getByte(i));
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testGetBytesToReadOnlyBufferMustNotWrite() {
+        final ByteBuf buf = newBuffer(8);
+        final ByteBuf direct = directBuffer(8).writeZero(8);
+        final ByteBuffer nioDirect = ByteBuffer.allocateDirect(8);
+        try {
+            buf.setLong(0, 0x0102030405060708L);
+            final ByteBuf[] readOnlyBuffers = {
+                    direct.asReadOnly(),
+                    direct.duplicate().asReadOnly(),
+                    wrappedBuffer(nioDirect.asReadOnlyBuffer()),
+            };
+            for (final ByteBuf readOnly : readOnlyBuffers) {
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        buf.getBytes(0, readOnly, 0, 8);
+                    }
+                });
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        buf.getBytes(0, readOnly.clear(), 8);
+                    }
+                });
+            }
+            assertEquals(0, direct.getLong(0));
+            assertEquals(0, nioDirect.getLong(0));
+        } finally {
+            buf.release();
+            direct.release();
+        }
+    }
+
+    @Test
+    public void testWriteCharSequenceToReadOnlyBufferMustNotWrite() {
+        final ByteBuf buf = newBuffer(16);
+        try {
+            buf.clear().setZero(0, buf.capacity());
+            final ByteBuf readOnly = buf.asReadOnly();
+            final CharSequence[] sequences = { "abc", "\u00e9\u20ac", new AsciiString("abc") };
+            final Charset[] charsets = { CharsetUtil.UTF_8, CharsetUtil.US_ASCII, CharsetUtil.ISO_8859_1 };
+            for (final CharSequence seq : sequences) {
+                for (final Charset charset : charsets) {
+                    assertThrows(ReadOnlyBufferException.class, new Executable() {
+                        @Override
+                        public void execute() {
+                            readOnly.setCharSequence(0, seq, charset);
+                        }
+                    });
+                    assertThrows(ReadOnlyBufferException.class, new Executable() {
+                        @Override
+                        public void execute() {
+                            readOnly.writeCharSequence(seq, charset);
+                        }
+                    });
+                }
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        ByteBufUtil.writeUtf8(readOnly, seq);
+                    }
+                });
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        ByteBufUtil.reserveAndWriteUtf8(readOnly, seq, 16);
+                    }
+                });
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        ByteBufUtil.writeAscii(readOnly, seq);
+                    }
+                });
+            }
+            assertEquals(0, readOnly.writerIndex());
+            for (int i = 0; i < buf.capacity(); i++) {
+                assertEquals(0, buf.getByte(i));
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testSetBytesInputStreamOutOfBoundsMustNotRead() {
+        final ByteBuf buf = newBuffer(16);
+        try {
+            final TooManyBytesInputStream in = new TooManyBytesInputStream();
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.setBytes(buf.capacity() - 4, in, 8);
+                }
+            });
+            assertEquals(0, in.reads);
+        } finally {
+            buf.release();
+        }
+    }
+
+    /**
+     * A broken {@link InputStream} which fills the requested bytes, but returns more than were requested.
+     */
+    private static final class TooManyBytesInputStream extends InputStream {
+        int reads;
+
+        @Override
+        public int read() {
+            reads++;
+            return 1;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) {
+            reads++;
+            Arrays.fill(b, off, off + len, (byte) 1);
+            return len + 8;
+        }
+    }
+
+    @Test
     public void testSetUsAsciiCharSequenceNoExpand() {
         assertThrows(IndexOutOfBoundsException.class, new Executable() {
             @Override
@@ -6263,7 +6477,7 @@ public abstract class AbstractByteBufTest {
                     t2.start();
                     try {
                         // Keep Thread alive a bit so the ThreadLocal caches are not freed
-                        innerLatch.await();
+                        assertTrue(innerLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for innerLatch");
                     } catch (InterruptedException ignore) {
                         // ignore
                     }
@@ -6271,7 +6485,7 @@ public abstract class AbstractByteBufTest {
             });
             t1.start();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             Throwable inner = innerThrowable.get();
             if (inner != null) {
                 fail(inner);

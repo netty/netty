@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Configuration class for an {@link IoUringIoHandler},
@@ -98,18 +99,47 @@ import java.util.Set;
  *         Enable or disable the use of {@code IORING_SETUP_SINGLE_ISSUER}.
  *       </td>
  *     </tr>
+ *     <tr>
+ *       <td>{@link IoUringIoHandlerConfig#setChannelDrainTimeoutMillis}</td>
+ *       <td>Sets the maximum time to wait for Netty channel I/O during shutdown.
+ *        <br>
+ *        All Netty channels share this timeout. The wait ends as soon as their outstanding I/O completes.
+ *        The default value is 1000 ms.
+ *       </td>
+ *     </tr>
+ *     <tr>
+ *       <td>{@link IoUringIoHandlerConfig#setCustomHandleDrainTimeoutMillis}</td>
+ *       <td>Sets the maximum time to wait for custom handle I/O during shutdown.
+ *        <br>
+ *        This wait starts after the channel drain phase and ends as soon as all custom handle I/O completes.
+ *        The default value is 1000 ms.
+ *       </td>
+ *     </tr>
+ *     <tr>
+ *       <td>{@link IoUringIoHandlerConfig#setMinWaitTimeout}</td>
+ *       <td>
+ *         Wait for a batch of completions for a minimum time before the event loop wakes up, which trades latency
+ *         for fewer wakeups. Disabled by default.
+ *       </td>
+ *     </tr>
  *   </tbody>
  * </table>
  */
 
 public final class IoUringIoHandlerConfig {
 
+    private static final int DEFAULT_DRAIN_TIMEOUT_MILLIS = 1000;
+
     private int ringSize = IoUring.DEFAULT_RING_SIZE;
     private int cqSize = IoUring.DEFAULT_CQ_SIZE;
     private int maxBoundedWorker;
     private int maxUnboundedWorker;
+    private int channelDrainTimeoutMillis = DEFAULT_DRAIN_TIMEOUT_MILLIS;
+    private int customHandleDrainTimeoutMillis = DEFAULT_DRAIN_TIMEOUT_MILLIS;
     private Set<IoUringBufferRingConfig> bufferRingConfigs;
     private boolean singleIssuer = true;
+    private int minWaitTimeoutMicros;
+    private int minWaitBatchSize = 1;
 
     public IoUringIoHandlerConfig() { }
 
@@ -118,8 +148,12 @@ public final class IoUringIoHandlerConfig {
         this.cqSize = config.cqSize;
         this.maxBoundedWorker = config.maxBoundedWorker;
         this.maxUnboundedWorker = config.maxUnboundedWorker;
+        this.channelDrainTimeoutMillis = config.channelDrainTimeoutMillis;
+        this.customHandleDrainTimeoutMillis = config.customHandleDrainTimeoutMillis;
         this.bufferRingConfigs = config.bufferRingConfigs == null ? null : new HashSet<>(config.bufferRingConfigs);
         this.singleIssuer = config.singleIssuer;
+        this.minWaitTimeoutMicros = config.minWaitTimeoutMicros;
+        this.minWaitBatchSize = config.minWaitBatchSize;
     }
     /**
      * Return the ring size of the io_uring instance.
@@ -151,6 +185,57 @@ public final class IoUringIoHandlerConfig {
      */
     public int getMaxUnboundedWorker() {
         return maxUnboundedWorker;
+    }
+
+    /**
+     * Returns the shutdown timeout for Netty channel I/O in milliseconds (default 1000),
+     * or {@code -1} to wait indefinitely.
+     */
+    public int getChannelDrainTimeoutMillis() {
+        return channelDrainTimeoutMillis;
+    }
+
+    /**
+     * Returns the shutdown timeout for custom {@link IoUringIoHandle} I/O in milliseconds (default 1000),
+     * or {@code -1} to wait indefinitely.
+     */
+    public int getCustomHandleDrainTimeoutMillis() {
+        return customHandleDrainTimeoutMillis;
+    }
+
+    /**
+     * Sets the maximum time to wait for Netty channel I/O during shutdown (default 1000 ms).
+     * All channels share this timeout across calls to {@link IoUringIoHandler#prepareToDestroy()}
+     * and {@link IoUringIoHandler#destroy()}.
+     * <p>
+     * If the timeout expires, file descriptors and buffers may leak. Waiting indefinitely can prevent
+     * the event loop from terminating if an operation never completes.
+     *
+     * @param timeoutMillis the timeout in milliseconds, {@code 0} to skip waiting, or {@code -1} to wait indefinitely
+     * @return this configuration
+     * @throws IllegalArgumentException if {@code timeoutMillis} is less than {@code -1}
+     * @see #setCustomHandleDrainTimeoutMillis(int)
+     */
+    public IoUringIoHandlerConfig setChannelDrainTimeoutMillis(int timeoutMillis) {
+        channelDrainTimeoutMillis = ObjectUtil.checkInRange(timeoutMillis, -1, Integer.MAX_VALUE, "timeoutMillis");
+        return this;
+    }
+
+    /**
+     * Sets the maximum time to wait for custom {@link IoUringIoHandle} I/O during shutdown (default 1000 ms).
+     * All custom handles share this timeout, which starts after the channel drain phase.
+     * <p>
+     * If the timeout expires, file descriptors and buffers may leak. Waiting indefinitely can prevent
+     * the event loop from terminating if a handle leaves an operation such as a poll pending.
+     *
+     * @param timeoutMillis the timeout in milliseconds, {@code 0} to skip waiting, or {@code -1} to wait indefinitely
+     * @return this configuration
+     * @throws IllegalArgumentException if {@code timeoutMillis} is less than {@code -1}
+     * @see #setChannelDrainTimeoutMillis(int)
+     */
+    public IoUringIoHandlerConfig setCustomHandleDrainTimeoutMillis(int timeoutMillis) {
+        customHandleDrainTimeoutMillis = ObjectUtil.checkInRange(timeoutMillis, -1, Integer.MAX_VALUE, "timeoutMillis");
+        return this;
     }
 
     /**
@@ -244,6 +329,76 @@ public final class IoUringIoHandlerConfig {
     }
 
     /**
+     * Wait for a batch of completions for a minimum time when the event loop blocks, instead of waking up for the first
+     * completion. This uses {@code min_wait_usec} of {@code io_uring_enter(2)}, which needs Linux 6.12 or later, see
+     * {@link IoUring#isMinWaitTimeoutSupported()}.
+     * <p>
+     * When the event loop blocks, it waits up to {@code minWaitTimeout} for {@code batchSize} completions. Once
+     * {@code minWaitTimeout} expired, it wakes up as soon as there is at least one completion. This means fewer wakeups
+     * and bigger batches of completions to process, but it may also delay the processing of a completion by up to
+     * {@code minWaitTimeout}. This does not apply to waking up the event loop, for example for tasks that are
+     * submitted from other threads, or for scheduled tasks that need to run before {@code minWaitTimeout} expired: the
+     * event loop still wakes up for them right away. Each such wakeup needs one more submission and completion. If the
+     * event loop already knows that it needs to wake up before {@code minWaitTimeout} expired, for example to run a
+     * scheduled task that is due, it does not wait for a batch at all.
+     * <p>
+     * This needs {@link #setSingleIssuer(boolean) setSingleIssuer(true)}, which is the default: up to Linux 7.0 the
+     * kernel may not wake up for a single completion after {@code minWaitTimeout} expired otherwise.
+     * <p>
+     * This also needs a {@link #setRingSize(int) ring size} of at least {@code 2}.
+     * <p>
+     * This is disabled by default, and a {@code minWaitTimeout} of {@code 0} disables it again.
+     *
+     * @param minWaitTimeout    the minimum time to wait for {@code batchSize} completions, or {@code 0} to disable.
+     *                          Must be at least one microsecond, and at most {@link Integer#MAX_VALUE} microseconds.
+     * @param unit              the unit of {@code minWaitTimeout}.
+     * @param batchSize         the number of completions to wait for. Must be at least {@code 2} if
+     *                          {@code minWaitTimeout} is not {@code 0}.
+     * @return reference to this, so the API can be used fluently
+     */
+    public IoUringIoHandlerConfig setMinWaitTimeout(long minWaitTimeout, TimeUnit unit, int batchSize) {
+        ObjectUtil.checkPositiveOrZero(minWaitTimeout, "minWaitTimeout");
+        ObjectUtil.checkNotNull(unit, "unit");
+        if (minWaitTimeout == 0) {
+            this.minWaitTimeoutMicros = 0;
+            this.minWaitBatchSize = 1;
+            return this;
+        }
+        long micros = unit.toMicros(minWaitTimeout);
+        if (micros < 1 || micros > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("minWaitTimeout: " + minWaitTimeout + ' ' + unit +
+                    " (expected: between 1 and " + Integer.MAX_VALUE + " microseconds)");
+        }
+        if (batchSize < 2) {
+            throw new IllegalArgumentException("batchSize: " + batchSize + " (expected: >= 2)");
+        }
+        this.minWaitTimeoutMicros = (int) micros;
+        this.minWaitBatchSize = batchSize;
+        return this;
+    }
+
+    /**
+     * Returns the minimum time to wait for a batch of completions, see
+     * {@link #setMinWaitTimeout(long, TimeUnit, int)}. {@code 0} means disabled.
+     *
+     * @param unit  the unit of the returned value.
+     * @return      the minimum time to wait for a batch of completions.
+     */
+    public long getMinWaitTimeout(TimeUnit unit) {
+        return unit.convert(minWaitTimeoutMicros, TimeUnit.MICROSECONDS);
+    }
+
+    /**
+     * Returns the number of completions to wait for during the minimum wait time, see
+     * {@link #setMinWaitTimeout(long, TimeUnit, int)}. {@code 1} if the minimum wait time is disabled.
+     *
+     * @return  the number of completions to wait for.
+     */
+    public int getMinWaitBatchSize() {
+        return minWaitBatchSize;
+    }
+
+    /**
      * Get the list of buffer ring configurations.
      * @return the copy of buffer ring configurations.
      */
@@ -267,6 +422,10 @@ public final class IoUringIoHandlerConfig {
         return singleIssuer;
     }
 
+    int minWaitTimeoutMicros() {
+        return minWaitTimeoutMicros;
+    }
+
     IoUringIoHandlerConfig verifyAndClone() {
         // Ensure that we load all native bits as otherwise it may fail when try to use native methods in IovArray
         IoUring.ensureAvailability();
@@ -276,6 +435,28 @@ public final class IoUringIoHandlerConfig {
                 throw new UnsupportedOperationException("IORING_SETUP_CQSIZE is not supported");
             }
             checkCqSize(getCqSize());
+        }
+
+        if (minWaitTimeoutMicros > 0) {
+            if (!IoUring.isMinWaitTimeoutSupported()) {
+                throw new UnsupportedOperationException("IORING_FEAT_MIN_TIMEOUT is not supported");
+            }
+            // Without IORING_SETUP_DEFER_TASKRUN, the kernel only wakes us once batchSize completions are there, even
+            // after the minimum wait time expired. This was fixed by kernel commit 29fe1bd01b99 in Linux 7.1. We can't
+            // tell if a kernel has the fix, so only allow it if we use IORING_SETUP_DEFER_TASKRUN, which needs
+            // IORING_SETUP_SINGLE_ISSUER.
+            if (!singleIssuer) {
+                throw new UnsupportedOperationException("setMinWaitTimeout(...) needs setSingleIssuer(true)");
+            }
+            if (!IoUring.isSetupDeferTaskrunSupported()) {
+                throw new UnsupportedOperationException(
+                        "setMinWaitTimeout(...) needs IORING_SETUP_DEFER_TASKRUN, which is not supported");
+            }
+            // We need to submit the eventfd read and the linked IORING_OP_TIMEOUT together.
+            if (getRingSize() < 2) {
+                throw new IllegalArgumentException(
+                        "ringSize: " + getRingSize() + " (expected: >= 2 if setMinWaitTimeout(...) is used)");
+            }
         }
 
         Set<IoUringBufferRingConfig> bufferRingConfigs = getInternBufferRingConfigs();

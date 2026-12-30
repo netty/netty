@@ -244,7 +244,7 @@ public class Lz4FrameEncoderTest extends AbstractEncoderTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
     public void writingAfterClosedChannelDoesNotNPE() throws InterruptedException {
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(2, NioIoHandler.newFactory());
         Channel serverChannel = null;
@@ -291,7 +291,7 @@ public class Lz4FrameEncoderTest extends AbstractEncoderTest {
                             });
                 }
             });
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             Throwable writeFailCause = writeFailCauseRef.get();
             assertNotNull(writeFailCause);
             Throwable writeFailCauseCause = writeFailCause.getCause();
