@@ -39,6 +39,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.util.StringJoiner;
 
 import static io.netty.channel.unix.Errors.ERRNO_EAGAIN_NEGATIVE;
 import static io.netty.channel.unix.Errors.ERRNO_EWOULDBLOCK_NEGATIVE;
@@ -154,6 +155,13 @@ public final class IoUringServerSocketChannel extends AbstractIoUringChannel imp
     @Override
     protected void cancelOutstandingWrites(IoRegistration registration, int numOutstandingWrites) {
         assert numOutstandingWrites == 0;
+    }
+
+    @Override
+    void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled) {
+        if (readScheduled) {
+            pending.add(Native.opToStr(Native.IORING_OP_ACCEPT));
+        }
     }
 
     @Override

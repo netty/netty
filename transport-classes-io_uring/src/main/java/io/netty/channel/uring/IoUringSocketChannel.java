@@ -50,6 +50,7 @@ import java.nio.channels.WritableByteChannel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.StringJoiner;
 
 import static io.netty.channel.unix.Errors.ioResult;
 
@@ -265,6 +266,46 @@ public final class IoUringSocketChannel extends AbstractIoUringChannel implement
             }
             return remaining;
         }
+    }
+
+    private static boolean isZeroCopyWrite(byte op) {
+        return op == Native.IORING_OP_SEND_ZC || op == Native.IORING_OP_SENDMSG_ZC;
+    }
+
+    @Override
+    void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled) {
+        if (readScheduled) {
+            pending.add(Native.opToStr(readOpCode));
+        }
+        if (writeScheduled) {
+            pending.add(describePendingWrite());
+        }
+        if (pendingZeroCopyWrites != null) {
+            long pendingPrimaryId = writeScheduled && isZeroCopyWrite(currentWrite.opcode()) ?
+                    currentWrite.userData() : 0;
+            int notifications = pendingZeroCopyWrites.pendingNotificationCount(pendingPrimaryId);
+            if (notifications != 0) {
+                pending.add(Native.cqeFlagToStr(Native.IORING_CQE_F_NOTIF) + "(count=" + notifications + ')');
+            }
+        }
+    }
+
+    private String describePendingWrite() {
+        byte op = currentWrite.opcode();
+        if (op == Native.IORING_OP_SEND_ZC) {
+            return Native.opToStr(op) + "(bytes=" + currentWrite.len() + ')';
+        }
+        if (op == Native.IORING_OP_SENDMSG_ZC) {
+            return Native.opToStr(op) + "(iovCount=" + writeMsgHdr().iovLength() + ')';
+        }
+        if (op == Native.IORING_OP_SPLICE) {
+            Object msg = retainedWriteBuffers != null && !retainedWriteBuffers.isEmpty() ?
+                    retainedWriteBuffers.get(0) : outboundBuffer().current();
+            if (msg instanceof IoUringFileRegion) {
+                return ((IoUringFileRegion) msg).describeSplice();
+            }
+        }
+        return Native.opToStr(op);
     }
 
     @Override
@@ -848,7 +889,7 @@ public final class IoUringSocketChannel extends AbstractIoUringChannel implement
             writeId = 0;
             writeOpCode = 0;
         }
-        if (op == Native.IORING_OP_SEND_ZC || op == Native.IORING_OP_SENDMSG_ZC) {
+        if (isZeroCopyWrite(op)) {
             return handleWriteCompleteZeroCopy(op, res, flags, data);
         }
         ChannelOutboundBuffer channelOutboundBuffer = outboundBuffer();
