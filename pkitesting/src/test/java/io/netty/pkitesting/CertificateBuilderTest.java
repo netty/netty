@@ -19,6 +19,7 @@ import io.netty.pkitesting.CertificateBuilder.Algorithm;
 import io.netty.pkitesting.CertificateBuilder.KeyUsage;
 import io.netty.util.internal.PlatformDependent;
 
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,22 @@ class CertificateBuilderTest {
         assertTrue(bundle.isCertificateAuthority());
         assertTrue(bundle.isSelfSigned());
         assertThat(cert.getSubjectX500Principal()).isEqualTo(new X500Principal(SUBJECT));
+    }
+
+    @ParameterizedTest
+    @EnumSource(mode = EnumSource.Mode.MATCH_ANY, names = {"ed.*", "mlDsa.*", "slhDsa.*"})
+    void signatureOidMustMatchPublicKeyOid(Algorithm algorithm) throws Exception {
+        assumeTrue(algorithm.isSupported());
+
+        X509Certificate cert = BASE.copy()
+                .algorithm(algorithm)
+                .setIsCertificateAuthority(true)
+                .buildSelfSigned()
+                .getCertificate();
+
+        // These algorithms use the same OID for their public keys and their signatures.
+        SubjectPublicKeyInfo keyInfo = SubjectPublicKeyInfo.getInstance(cert.getPublicKey().getEncoded());
+        assertThat(cert.getSigAlgOID()).isEqualTo(keyInfo.getAlgorithm().getAlgorithm().getId());
     }
 
     @ParameterizedTest

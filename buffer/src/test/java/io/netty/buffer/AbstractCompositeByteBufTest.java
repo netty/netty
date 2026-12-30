@@ -15,6 +15,7 @@
  */
 package io.netty.buffer;
 
+import io.netty.util.AsciiString;
 import io.netty.util.ByteProcessor;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.ObjectUtil;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.function.Executable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.ReadOnlyBufferException;
 import java.nio.channels.GatheringByteChannel;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -42,6 +44,7 @@ import static io.netty.buffer.Unpooled.compositeBuffer;
 import static io.netty.buffer.Unpooled.directBuffer;
 import static io.netty.buffer.Unpooled.wrappedBuffer;
 import static io.netty.util.CharsetUtil.US_ASCII;
+import static io.netty.util.CharsetUtil.UTF_8;
 import static io.netty.util.internal.EmptyArrays.EMPTY_BYTES;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -1128,6 +1131,70 @@ public abstract class AbstractCompositeByteBufTest extends AbstractByteBufTest {
 
         @Override
         public void close() {
+        }
+    }
+
+    @Test
+    public void testSingleReadOnlyComponentMustNotBeWritten() {
+        final ByteBuf direct = directBuffer(8).writeZero(8);
+        final ByteBuffer nioDirect = ByteBuffer.allocateDirect(8);
+        final ByteBuf heapSrc = buffer(8).writeLong(0x0102030405060708L);
+        final ByteBuf directSrc = directBuffer(8).writeLong(0x0102030405060708L);
+        try {
+            final ByteBuf[] readOnlyComponents = {
+                    // The composite buffer releases its component, which shares the reference count with direct.
+                    direct.retain().asReadOnly(), wrappedBuffer(nioDirect.asReadOnlyBuffer())
+            };
+            for (ByteBuf readOnly : readOnlyComponents) {
+                CompositeByteBuf composite = compositeBuffer().addComponent(true, readOnly);
+                try {
+                    final ByteBuf[] dsts = { composite, composite.duplicate(), composite.slice() };
+                    for (final ByteBuf dst : dsts) {
+                        for (final ByteBuf src : new ByteBuf[] { heapSrc, directSrc }) {
+                            assertThrows(ReadOnlyBufferException.class, new Executable() {
+                                @Override
+                                public void execute() {
+                                    src.getBytes(0, dst, 0, 8);
+                                }
+                            });
+                        }
+                        assertThrows(ReadOnlyBufferException.class, new Executable() {
+                            @Override
+                            public void execute() {
+                                dst.setCharSequence(0, "abcd", US_ASCII);
+                            }
+                        });
+                        assertThrows(ReadOnlyBufferException.class, new Executable() {
+                            @Override
+                            public void execute() {
+                                dst.setCharSequence(0, new AsciiString("abcd"), UTF_8);
+                            }
+                        });
+                        assertThrows(ReadOnlyBufferException.class, new Executable() {
+                            @Override
+                            public void execute() {
+                                ByteBufUtil.reserveAndWriteUtf8(dst.clear(), "\u00e9\u20ac", 8);
+                            }
+                        });
+                        assertThrows(ReadOnlyBufferException.class, new Executable() {
+                            @Override
+                            public void execute() {
+                                ByteBufUtil.writeAscii(dst.clear(), new AsciiString("abcd"));
+                            }
+                        });
+                    }
+                    assertEquals(readOnly.hasMemoryAddress(), composite.hasMemoryAddress());
+                    assertFalse(composite.hasArray());
+                } finally {
+                    composite.release();
+                }
+            }
+            assertEquals(0, direct.getLong(0));
+            assertEquals(0, nioDirect.getLong(0));
+        } finally {
+            direct.release();
+            heapSrc.release();
+            directSrc.release();
         }
     }
 

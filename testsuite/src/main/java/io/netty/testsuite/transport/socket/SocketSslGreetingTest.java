@@ -164,7 +164,7 @@ public class SocketSslGreetingTest extends AbstractSocketTest {
             Channel sc = sb.bind().sync().channel();
             Channel cc = cb.connect(sc.localAddress()).sync().channel();
 
-            ch.latch.await();
+            assertTrue(ch.latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
             sh.channel.close().awaitUninterruptibly();
             cc.close().awaitUninterruptibly();

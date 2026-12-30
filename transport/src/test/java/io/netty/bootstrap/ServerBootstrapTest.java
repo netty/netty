@@ -105,7 +105,7 @@ public class ServerBootstrapTest {
                   }
               });
             sb.register().syncUninterruptibly();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             assertNull(error.get());
         } finally {
             group.shutdownGracefully();
@@ -171,8 +171,8 @@ public class ServerBootstrapTest {
 
             cch = cb.connect(addr).syncUninterruptibly().channel();
 
-            initLatch.await();
-            readLatch.await();
+            assertTrue(initLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for initLatch");
+            assertTrue(readLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for readLatch");
         } finally {
             if (sch != null) {
                 sch.close().syncUninterruptibly();
