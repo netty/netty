@@ -51,6 +51,12 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
     }
 
     @Override
+    ByteBuffer newNioBuffer(ByteBuffer memory, int index, int length) {
+        // Only creates one ByteBuffer on Java 13+, and never changes the position or limit of memory.
+        return PlatformDependent.offsetSlice(memory, index, length);
+    }
+
+    @Override
     public boolean isDirect() {
         return true;
     }
