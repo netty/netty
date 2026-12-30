@@ -36,18 +36,31 @@ import org.bouncycastle.cert.ocsp.RevokedStatus;
 import org.bouncycastle.cert.ocsp.SingleResp;
 
 import java.net.SocketAddress;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
+import static io.netty.util.internal.ObjectUtil.checkPositive;
 
 /**
  * {@link OcspServerCertificateValidator} validates incoming server's certificate
  * using OCSP. Once TLS handshake is completed, {@link SslHandshakeCompletionEvent#SUCCESS} is fired, validator
  * will perform certificate validation using OCSP over HTTP/1.1 with the server's certificate issuer OCSP responder.
+ * <p>
+ * The issuer of the server's certificate is used to verify the OCSP response, so it is not taken from the chain sent
+ * by the server but from a path built from the server's certificate to the certificates trusted by the
+ * {@link X509TrustManager}. The {@link X509TrustManager} must therefore be the one that is used for the
+ * {@link SslHandler} this handler follows. The constructors that do not take an {@link X509TrustManager} use the
+ * default trust manager of the JVM.
  */
 public class OcspServerCertificateValidator extends ByteToMessageDecoder implements ChannelOutboundHandler {
     /**
@@ -73,10 +86,19 @@ public class OcspServerCertificateValidator extends ByteToMessageDecoder impleme
         return TimeUnit.SECONDS.toMillis(configuredToleranceSeconds);
     }
 
+    /**
+     * The default time in milliseconds after which an OCSP query is failed. This is the same as the default
+     * handshake timeout of the {@link SslHandler}.
+     */
+    private static final long DEFAULT_QUERY_TIMEOUT_MILLIS = 10000;
+
     private final boolean closeAndThrowIfNotValid;
     private final boolean validateNonce;
     private final IoTransport ioTransport;
     private final DnsNameResolver dnsNameResolver;
+    // null means the default trust manager of the JVM.
+    private final X509TrustManager trustManager;
+    private final long queryTimeoutMillis;
     private boolean ocspQueryInProgress;
     private boolean readPending;
     private boolean discardInbound;
@@ -85,7 +107,8 @@ public class OcspServerCertificateValidator extends ByteToMessageDecoder impleme
      * Create a new {@link OcspServerCertificateValidator} instance without nonce validation
      * on OCSP response, using default {@link IoTransport#DEFAULT} instance,
      * default {@link DnsNameResolver} implementation and with {@link #closeAndThrowIfNotValid}
-     * set to {@code true}
+     * set to {@code true}. The issuer of the server's certificate is looked up using the default trust manager
+     * of the JVM.
      */
     public OcspServerCertificateValidator() {
         this(false);
@@ -128,7 +151,8 @@ public class OcspServerCertificateValidator extends ByteToMessageDecoder impleme
     }
 
     /**
-     * Create a new {@link IoTransport} instance
+     * Create a new {@link IoTransport} instance. The issuer of the server's certificate is looked up using the
+     * default trust manager of the JVM.
      *
      * @param closeAndThrowIfNotValid If set to {@code true} then we will close the channel and throw an exception
      *                                when certificate is not {@link OcspResponse.Status#VALID}.
@@ -141,10 +165,113 @@ public class OcspServerCertificateValidator extends ByteToMessageDecoder impleme
      */
     public OcspServerCertificateValidator(boolean closeAndThrowIfNotValid, boolean validateNonce,
                                           IoTransport ioTransport, DnsNameResolver dnsNameResolver) {
+        this(closeAndThrowIfNotValid, validateNonce, ioTransport, dnsNameResolver, DEFAULT_QUERY_TIMEOUT_MILLIS);
+    }
+
+    /**
+     * Create a new {@link OcspServerCertificateValidator} instance
+     *
+     * @param closeAndThrowIfNotValid If set to {@code true} then we will close the channel and throw an exception
+     *                                when certificate is not {@link OcspResponse.Status#VALID}.
+     *                                If set to {@code false} then we will simply pass the {@link OcspValidationEvent}
+     *                                to the next handler in pipeline and let it decide what to do.
+     * @param validateNonce           Set to {@code true} if we should force nonce validation on
+     *                                OCSP response else set to {@code false}
+     * @param ioTransport             {@link IoTransport} to use
+     * @param dnsNameResolver         {@link DnsNameResolver} implementation to use
+     * @param queryTimeoutMillis      the time in milliseconds after which the whole OCSP query (DNS resolution,
+     *                                connect, HTTP exchange and validation) is failed if it did not complete. This
+     *                                makes sure the connection is never held back forever. The failure is handled
+     *                                like any other failed query. Must be positive, the default is 10 seconds.
+     *                                The issuer of the server's certificate is looked up using the default trust
+     *                                manager of the JVM.
+     */
+    public OcspServerCertificateValidator(boolean closeAndThrowIfNotValid, boolean validateNonce,
+                                          IoTransport ioTransport, DnsNameResolver dnsNameResolver,
+                                          long queryTimeoutMillis) {
+        this(closeAndThrowIfNotValid, validateNonce, ioTransport, dnsNameResolver, null, queryTimeoutMillis);
+    }
+
+    /**
+     * Create a new {@link OcspServerCertificateValidator} instance with {@link #closeAndThrowIfNotValid} set to
+     * {@code true} that looks up the issuer of the server's certificate using the given {@link X509TrustManager}.
+     *
+     * @param validateNonce Set to {@code true} if we should force nonce validation on
+     *                      OCSP response else set to {@code false}
+     * @param ioTransport   {@link IoTransport} to use
+     * @param trustManager  the {@link X509TrustManager} that is used to validate the server's certificate
+     *                      chain in the {@link SslHandler}. Its {@link X509TrustManager#getAcceptedIssuers()} are
+     *                      the trust anchors the issuer of the server's certificate must chain to.
+     */
+    public OcspServerCertificateValidator(boolean validateNonce, IoTransport ioTransport,
+                                          X509TrustManager trustManager) {
+        this(true, validateNonce, ioTransport, createDefaultResolver(ioTransport), trustManager);
+    }
+
+    /**
+     * Create a new {@link OcspServerCertificateValidator} instance that looks up the issuer of the server's
+     * certificate using the given {@link X509TrustManager}.
+     *
+     * @param closeAndThrowIfNotValid If set to {@code true} then we will close the channel and throw an exception
+     *                                when certificate is not {@link OcspResponse.Status#VALID}.
+     *                                If set to {@code false} then we will simply pass the {@link OcspValidationEvent}
+     *                                to the next handler in pipeline and let it decide what to do.
+     * @param validateNonce           Set to {@code true} if we should force nonce validation on
+     *                                OCSP response else set to {@code false}
+     * @param ioTransport             {@link IoTransport} to use
+     * @param dnsNameResolver         {@link DnsNameResolver} implementation to use
+     * @param trustManager            the {@link X509TrustManager} that is used to validate the server's certificate
+     *                                chain in the {@link SslHandler}. Its
+     *                                {@link X509TrustManager#getAcceptedIssuers()} are the trust anchors the issuer
+     *                                of the server's certificate must chain to.
+     */
+    public OcspServerCertificateValidator(boolean closeAndThrowIfNotValid, boolean validateNonce,
+                                          IoTransport ioTransport, DnsNameResolver dnsNameResolver,
+                                          X509TrustManager trustManager) {
+        this(closeAndThrowIfNotValid, validateNonce, ioTransport, dnsNameResolver,
+                checkNotNull(trustManager, "trustManager"), DEFAULT_QUERY_TIMEOUT_MILLIS);
+    }
+
+    // Package-private so tests can set both, the trust manager is null for the default trust manager of the JVM.
+    OcspServerCertificateValidator(boolean closeAndThrowIfNotValid, boolean validateNonce,
+                                   IoTransport ioTransport, DnsNameResolver dnsNameResolver,
+                                   X509TrustManager trustManager, long queryTimeoutMillis) {
         this.closeAndThrowIfNotValid = closeAndThrowIfNotValid;
         this.validateNonce = validateNonce;
         this.ioTransport = checkNotNull(ioTransport, "IoTransport");
         this.dnsNameResolver = checkNotNull(dnsNameResolver, "DnsNameResolver");
+        // null means the default trust manager of the JVM is used.
+        this.trustManager = trustManager;
+        this.queryTimeoutMillis = checkPositive(queryTimeoutMillis, "queryTimeoutMillis");
+    }
+
+    /**
+     * Lazily creates the default {@link X509TrustManager} of the JVM, so it is only loaded once and only if needed.
+     */
+    private static final class DefaultTrustManager {
+        private static volatile X509TrustManager instance;
+
+        static X509TrustManager get() throws GeneralSecurityException {
+            X509TrustManager trustManager = instance;
+            if (trustManager == null) {
+                TrustManagerFactory factory = TrustManagerFactory.getInstance(
+                        TrustManagerFactory.getDefaultAlgorithm());
+                factory.init((KeyStore) null);
+                for (TrustManager tm : factory.getTrustManagers()) {
+                    if (tm instanceof X509TrustManager) {
+                        trustManager = (X509TrustManager) tm;
+                        break;
+                    }
+                }
+                if (trustManager == null) {
+                    throw new CertificateException("No default X509TrustManager available");
+                }
+                instance = trustManager;
+            }
+            return trustManager;
+        }
+
+        private DefaultTrustManager() { }
     }
 
     protected static DnsNameResolver createDefaultResolver(final IoTransport ioTransport) {
@@ -185,13 +312,15 @@ public class OcspServerCertificateValidator extends ByteToMessageDecoder impleme
                         .getSession()
                         .getPeerCertificates();
 
-                assert certificates.length >= 2 : "There must an end-entity certificate and issuer certificate";
-
-                Promise<BasicOCSPResp> ocspRespPromise = ctx.executor().newPromise();
-                OcspClient.query((X509Certificate) certificates[0], (X509Certificate) certificates[1],
-                        validateNonce, ioTransport, dnsNameResolver, ocspRespPromise);
+                final Promise<BasicOCSPResp> ocspRespPromise = ctx.executor().newPromise();
+                // Fail the query if it does not complete in time, so the connection is never stuck forever.
+                final Future<?> timeoutFuture = ctx.executor().schedule(() -> {
+                    ocspRespPromise.tryFailure(new OCSPException(
+                            "OCSP query did not complete within " + queryTimeoutMillis + "ms"));
+                }, queryTimeoutMillis, TimeUnit.MILLISECONDS);
                 ocspQueryInProgress = true;
                 ocspRespPromise.addListener((GenericFutureListener<Future<BasicOCSPResp>>) future -> {
+                    timeoutFuture.cancel(false);
                     ocspQueryInProgress = false;
                     // Assume revoked as default.
                     OcspResponse.Status status = OcspResponse.Status.REVOKED;
@@ -267,6 +396,21 @@ public class OcspServerCertificateValidator extends ByteToMessageDecoder impleme
                         }
                     }
                 });
+
+                // Start the query only after the listener is in place, so the timeout is cancelled and the
+                // connection is not held back no matter how the query ends. This includes a failure to even start
+                // it, for example because no trusted issuer can be found or the OCSP event loop is shut down.
+                try {
+                    // Do not blindly trust the position in the chain sent by the peer, the issuer is used to verify
+                    // the signature of the OCSP response and so must be part of a path to a trust anchor.
+                    X509Certificate issuer = OcspClient.findIssuer(certificates,
+                            (trustManager == null ? DefaultTrustManager.get() : trustManager).getAcceptedIssuers());
+                    OcspClient.query((X509Certificate) certificates[0], issuer,
+                            validateNonce, ioTransport, dnsNameResolver, ocspRespPromise);
+                } catch (Throwable cause) {
+                    // Fail closed.
+                    ocspRespPromise.tryFailure(cause);
+                }
             } else {
                 ctx.fireUserEventTriggered(evt);
             }

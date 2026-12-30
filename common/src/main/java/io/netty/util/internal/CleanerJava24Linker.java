@@ -178,7 +178,9 @@ public class CleanerJava24Linker implements Cleaner {
                 try {
                     MethodHandle dlsym = linker.downcallHandle(linker.defaultLookup().findOrThrow("dlsym"),
                         FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
-                    try (Arena arena = Arena.ofConfined()) {
+                    // A confined arena here can pollute the JDK session owner profile and make C2 repeat
+                    // owner checks on unrelated ByteBuffer VarHandle accesses.
+                    try (Arena arena = Arena.ofShared()) {
                         long mallocAddr = (long) dlsym.invokeExact(rtldDefault, arena.allocateFrom("malloc"));
                         long freeAddr = (long) dlsym.invokeExact(rtldDefault, arena.allocateFrom("free"));
                         if (mallocAddr != 0 && freeAddr != 0) {

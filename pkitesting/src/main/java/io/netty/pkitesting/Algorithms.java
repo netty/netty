@@ -40,10 +40,14 @@ final class Algorithms {
                 return "1.2.840.10045.4.3.2";
             case "sha384withecdsa":
                 return "1.2.840.10045.4.3.3";
+            case "sha512withecdsa":
+                return "1.2.840.10045.4.3.4";
             case "sha256withrsa":
                 return "1.2.840.113549.1.1.11";
             case "sha384withrsa":
                 return "1.2.840.113549.1.1.12";
+            case "sha512withrsa":
+                return "1.2.840.113549.1.1.13";
             case "ed25519":
                 return "1.3.101.112";
             case "ed448":
@@ -59,21 +63,21 @@ final class Algorithms {
             case "slh-dsa-sha2-128f":
                 return "2.16.840.1.101.3.4.3.21";
             case "slh-dsa-shake-128s":
-                return "2.16.840.1.101.3.4.3.22";
-            case "slh-dsa-shake-128f":
-                return "2.16.840.1.101.3.4.3.23";
-            case "slh-dsa-sha2-192s":
-                return "2.16.840.1.101.3.4.3.24";
-            case "slh-dsa-sha2-192f":
-                return "2.16.840.1.101.3.4.3.25";
-            case "slh-dsa-shake-192s":
                 return "2.16.840.1.101.3.4.3.26";
-            case "slh-dsa-shake-192f":
+            case "slh-dsa-shake-128f":
                 return "2.16.840.1.101.3.4.3.27";
-            case "slh-dsa-sha2-256s":
+            case "slh-dsa-sha2-192s":
+                return "2.16.840.1.101.3.4.3.22";
+            case "slh-dsa-sha2-192f":
+                return "2.16.840.1.101.3.4.3.23";
+            case "slh-dsa-shake-192s":
                 return "2.16.840.1.101.3.4.3.28";
-            case "slh-dsa-sha2-256f":
+            case "slh-dsa-shake-192f":
                 return "2.16.840.1.101.3.4.3.29";
+            case "slh-dsa-sha2-256s":
+                return "2.16.840.1.101.3.4.3.24";
+            case "slh-dsa-sha2-256f":
+                return "2.16.840.1.101.3.4.3.25";
             case "slh-dsa-shake-256s":
                 return "2.16.840.1.101.3.4.3.30";
             case "slh-dsa-shake-256f":

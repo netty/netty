@@ -22,6 +22,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOption;
 import io.netty.util.internal.SocketUtils;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
@@ -70,7 +71,7 @@ public class ServerSocketSuspendTest extends AbstractServerSocketTest {
 
             sc.config().setAutoRead(true);
 
-            counter.latch.await();
+            assertTrue(counter.latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
             long endTime = System.nanoTime();
             assertTrue(endTime - startTime > TIMEOUT);

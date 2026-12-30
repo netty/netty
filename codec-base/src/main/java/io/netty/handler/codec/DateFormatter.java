@@ -79,7 +79,7 @@ public final class DateFormatter {
             };
 
     /**
-     * Parse some text into a {@link Date}, according to RFC6265
+     * Parse an HTTP date. A leap second at 23:59:60 UTC is mapped to 00:00:00 UTC on the next day.
      * @param txt text to parse
      * @return a {@link Date}, or null if text couldn't be parsed
      */
@@ -88,7 +88,7 @@ public final class DateFormatter {
     }
 
     /**
-     * Parse some text into a {@link Date}, according to RFC6265
+     * Parse an HTTP date. A leap second at 23:59:60 UTC is mapped to 00:00:00 UTC on the next day.
      * @param txt text to parse
      * @param start the start index inside {@code txt}
      * @param end the end index inside {@code txt}
@@ -111,7 +111,7 @@ public final class DateFormatter {
         return parse(txt, start, end, true);
     }
 
-    private static Date parse(CharSequence txt, int start, int end, boolean longMonthAllowed) {
+    private static Date parse(CharSequence txt, int start, int end, boolean cookieDate) {
         int length = end - start;
         if (length == 0) {
             return null;
@@ -122,7 +122,7 @@ public final class DateFormatter {
                     "looks like a user error or a malformed header");
         }
         DateFormatter formatter = formatter();
-        formatter.longMonthAllowed = longMonthAllowed;
+        formatter.cookieDate = cookieDate;
         return formatter.parse0(checkNotNull(txt, "txt"), start, end);
     }
 
@@ -176,7 +176,7 @@ public final class DateFormatter {
     private int month;
     private boolean yearFound;
     private int year;
-    private boolean longMonthAllowed;
+    private boolean cookieDate;
 
     private DateFormatter() {
         reset();
@@ -287,7 +287,7 @@ public final class DateFormatter {
         int len = tokenEnd - tokenStart;
 
         // RFC 6265, section 5.1.1: month = ( "jan" / ... / "dec" ) *OCTET, so "November" is a month in a cookie date
-        if (len < 3 || (len > 3 && !longMonthAllowed)) {
+        if (len < 3 || (len > 3 && !cookieDate)) {
             return false;
         }
 
@@ -414,11 +414,13 @@ public final class DateFormatter {
     }
 
     private boolean normalizeAndValidate() {
+        // RFC 9110 allows a UTC leap second. RFC 6265 limits cookie-date seconds to 59.
+        boolean leapSecond = !cookieDate && hours == 23 && minutes == 59 && seconds == 60;
         if (dayOfMonth < 1
                 || dayOfMonth > 31
                 || hours > 23
                 || minutes > 59
-                || seconds > 59) {
+                || (seconds > 59 && !leapSecond)) {
             return false;
         }
 

@@ -21,10 +21,15 @@ import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.quic.QuicStreamChannel;
+import io.netty.handler.codec.quic.QuicStreamType;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class Http3ServerConnectionHandlerTest extends AbtractHttp3ConnectionHandlerTest {
     private static final ChannelHandler REQUEST_HANDLER = new ChannelInboundHandlerAdapter() {
@@ -66,6 +71,70 @@ public class Http3ServerConnectionHandlerTest extends AbtractHttp3ConnectionHand
                     "N bit must be set when ALWAYS_SENSITIVE is configured");
         } finally {
             out.release();
+        }
+    }
+
+    @Test
+    public void qpackDecoderStreamIsAvailableBeforePeerSettings() {
+        DefaultHttp3SettingsFrame settings = new DefaultHttp3SettingsFrame();
+        settings.settings().put(Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_MAX_TABLE_CAPACITY.id(), 1024L);
+        settings.settings().put(Http3SettingIdentifier.HTTP3_SETTINGS_QPACK_BLOCKED_STREAMS.id(), 1L);
+        EmbeddedQuicChannel parent = new EmbeddedQuicChannel(true,
+                new Http3ServerConnectionHandler(REQUEST_HANDLER, null, null, settings, false));
+        QpackAttributes attributes = Http3.getQpackAttributes(parent);
+        assertNotNull(attributes);
+
+        try {
+            assertTrue(attributes.decoderStreamAvailable());
+            assertFalse(attributes.encoderStreamAvailable());
+            EmbeddedQuicStreamChannel decoderStream = (EmbeddedQuicStreamChannel) attributes.decoderStream();
+            ByteBuf streamType = decoderStream.readOutbound();
+            assertNotNull(streamType);
+            assertEquals(Http3CodecUtils.HTTP3_QPACK_DECODER_STREAM_TYPE, streamType.readUnsignedByte());
+            assertFalse(streamType.isReadable());
+            streamType.release();
+
+            for (int i = 0; i < 3; i++) {
+                EmbeddedQuicStreamChannel stream = new EmbeddedQuicStreamChannel(
+                        parent, false, QuicStreamType.BIDIRECTIONAL, 4L * i);
+                assertTrue(parent.writeInbound(stream));
+                assertSame(stream, parent.readInbound());
+                stream.writeInboundFin();
+                ByteBuf cancellation = decoderStream.readOutbound();
+                assertNotNull(cancellation);
+                assertEquals(0x40 | 4 * i, cancellation.readUnsignedByte());
+                assertFalse(cancellation.isReadable());
+                cancellation.release();
+                assertNull(decoderStream.readOutbound());
+                stream.close().syncUninterruptibly();
+                assertTrue(parent.isActive());
+            }
+
+            EmbeddedQuicStreamChannel peerControlStream = new EmbeddedQuicStreamChannel(
+                    parent, false, QuicStreamType.UNIDIRECTIONAL, 2);
+            try {
+                assertTrue(parent.writeInbound(peerControlStream));
+                assertSame(peerControlStream, parent.readInbound());
+                ByteBuf peerSettings = Unpooled.buffer(3);
+                Http3CodecUtils.writeVariableLengthInteger(peerSettings, Http3CodecUtils.HTTP3_CONTROL_STREAM_TYPE);
+                Http3CodecUtils.writeVariableLengthInteger(peerSettings, Http3CodecUtils.HTTP3_SETTINGS_FRAME_TYPE);
+                Http3CodecUtils.writeVariableLengthInteger(peerSettings, 0);
+                assertFalse(peerControlStream.writeInbound(peerSettings));
+                assertTrue(attributes.encoderStreamAvailable());
+                assertSame(decoderStream, attributes.decoderStream());
+                assertTrue(parent.isActive());
+            } finally {
+                peerControlStream.finishAndReleaseAll();
+            }
+        } finally {
+            if (attributes.decoderStreamAvailable()) {
+                ((EmbeddedQuicStreamChannel) attributes.decoderStream()).finishAndReleaseAll();
+            }
+            if (attributes.encoderStreamAvailable()) {
+                ((EmbeddedQuicStreamChannel) attributes.encoderStream()).finishAndReleaseAll();
+            }
+            parent.localControlStream().finishAndReleaseAll();
+            parent.finishAndReleaseAll();
         }
     }
 }

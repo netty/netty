@@ -72,10 +72,10 @@ public final class QuicHeaderParser implements AutoCloseable {
         }
 
         // See https://datatracker.ietf.org/doc/html/rfc9000#section-17
-        int offset = 0;
-        int readable = packet.readableBytes();
+        int offset = packet.readerIndex();
+        int writerIndex = packet.writerIndex();
 
-        checkReadable(offset, readable, Byte.BYTES);
+        checkReadable(offset, writerIndex, Byte.BYTES);
         byte first = packet.getByte(offset);
         offset += Byte.BYTES;
 
@@ -118,7 +118,7 @@ public final class QuicHeaderParser implements AutoCloseable {
             //  Source Connection ID (0..160),
             //  Type-Specific Payload (..),
             //}
-            checkReadable(offset, readable, Integer.BYTES);
+            checkReadable(offset, writerIndex, Integer.BYTES);
 
             // Version uses an unsigned int:
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-15
@@ -126,20 +126,20 @@ public final class QuicHeaderParser implements AutoCloseable {
             offset += Integer.BYTES;
             type = typeOfLongHeader(first, version);
 
-            checkReadable(offset, readable, Byte.BYTES);
+            checkReadable(offset, writerIndex, Byte.BYTES);
             int dcidLen = packet.getUnsignedByte(offset);
             checkCidLength(dcidLen);
             offset += Byte.BYTES;
             dcid = sliceCid(packet, offset, dcidLen);
             offset += dcidLen;
 
-            checkReadable(offset, readable, Byte.BYTES);
+            checkReadable(offset, writerIndex, Byte.BYTES);
             int scidLen = packet.getUnsignedByte(offset);
             checkCidLength(scidLen);
             offset += Byte.BYTES;
             scid = sliceCid(packet, offset, scidLen);
             offset += scidLen;
-            token = sliceToken(type, packet, offset, readable);
+            token = sliceToken(type, packet, offset, writerIndex);
         }
         callback.process(sender, recipient, packet, type, version, scid, dcid, token);
     }
@@ -153,25 +153,25 @@ public final class QuicHeaderParser implements AutoCloseable {
         }
     }
 
-    private static ByteBuf sliceToken(QuicPacketType type, ByteBuf packet, int offset, int readable)
+    private static ByteBuf sliceToken(QuicPacketType type, ByteBuf packet, int offset, int writerIndex)
             throws QuicException {
         switch (type) {
             case INITIAL:
                 // See
-                checkReadable(offset, readable, Byte.BYTES);
+                checkReadable(offset, writerIndex, Byte.BYTES);
                 int numBytes = numBytesForVariableLengthInteger(packet.getByte(offset));
                 // The token length is a variable length integer that can be up to 62 bits, so we must not narrow it
                 // to an int before we validated it against the readable bytes.
                 long len = getVariableLengthInteger(packet, offset, numBytes);
                 offset += numBytes;
 
-                checkReadable(offset, readable, len);
+                checkReadable(offset, writerIndex, len);
                 return packet.slice(offset, (int) len);
             case RETRY:
                 // Exclude the integrity tag from the token.
                 // See https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5
-                checkReadable(offset, readable, AES_128_GCM_TAG_LENGTH);
-                int tokenLen = readable - offset - AES_128_GCM_TAG_LENGTH;
+                checkReadable(offset, writerIndex, AES_128_GCM_TAG_LENGTH);
+                int tokenLen = writerIndex - offset - AES_128_GCM_TAG_LENGTH;
                 return packet.slice(offset, tokenLen);
             default:
                 // No token included.
@@ -183,12 +183,12 @@ public final class QuicHeaderParser implements AutoCloseable {
     }
 
     static ByteBuf sliceCid(ByteBuf buffer, int offset, int len) throws QuicException {
-        checkReadable(offset, buffer.readableBytes(), len);
+        checkReadable(offset, buffer.writerIndex(), len);
         return buffer.slice(offset, len);
     }
 
-    private static void checkReadable(int offset, int readable, long needed) throws QuicException {
-        int r = readable - offset;
+    private static void checkReadable(int offset, int writerIndex, long needed) throws QuicException {
+        int r = writerIndex - offset;
         if (r < needed) {
             throw newProtocolViolationException("Not enough bytes to read, " + r + " < " + needed);
         }
@@ -200,7 +200,7 @@ public final class QuicHeaderParser implements AutoCloseable {
      *     Variable-Length Integer Encoding </a>
      */
     private static long getVariableLengthInteger(ByteBuf in, int offset, int len) throws QuicException {
-        checkReadable(offset, in.readableBytes(), len);
+        checkReadable(offset, in.writerIndex(), len);
         switch (len) {
             case 1:
                 return in.getUnsignedByte(offset);

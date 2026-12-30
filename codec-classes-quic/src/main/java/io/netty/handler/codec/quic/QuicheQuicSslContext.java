@@ -67,10 +67,13 @@ final class QuicheQuicSslContext extends QuicSslContext {
 
     private static final InternalLogger LOGGER = InternalLoggerFactory.getInstance(QuicheQuicSslContext.class);
 
-    // Use default that is supported in java 11 and earlier and also in OpenSSL / BoringSSL.
+    // Prefer the hybrid post-quantum group X25519MLKEM768 (supported by the BoringSSL that quiche uses) and fall back
+    // to the classical groups for peers that don't support it. Groups that are not supported by the native library
+    // (for example when using FIPS) are filtered out below.
     // See https://github.com/netty/netty-tcnative/issues/567
     // See https://www.java.com/en/configure_crypto.html for ordering
-    private static final String[] DEFAULT_NAMED_GROUPS = { "x25519", "secp256r1", "secp384r1", "secp521r1" };
+    private static final String[] DEFAULT_NAMED_GROUPS =
+            { "x25519mlkem768", "x25519", "secp256r1", "secp384r1", "secp521r1" };
     private static final String[] NAMED_GROUPS;
 
     static final String defaultEndpointVerificationAlgorithm = SslContext.defaultEndpointVerificationAlgorithm;
@@ -120,7 +123,7 @@ final class QuicheQuicSslContext extends QuicSslContext {
                         namedGroups = defaultConvertedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
                         LOGGER.info("All configured namedGroups are not supported: {}. Use default: {}.",
                                 Arrays.toString(unsupportedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS)),
-                                Arrays.toString(DEFAULT_NAMED_GROUPS));
+                                Arrays.toString(namedGroups));
                     } else {
                         String[] groupArray = supportedNamedGroups.toArray(EmptyArrays.EMPTY_STRINGS);
                         if (unsupportedNamedGroups.isEmpty()) {

@@ -15,13 +15,21 @@
  */
 package io.netty.channel.uring;
 
+import io.netty.channel.unix.Buffer;
+import io.netty.channel.unix.Errors;
+import io.netty.channel.unix.FileDescriptor;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -70,6 +78,142 @@ public class SubmissionQueueTest {
     }
 
     @Test
+    public void testSubmitAndGetWithTimeoutExpires() {
+        RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            // Nothing was submitted and nothing will complete, so we must return once the timeout expired
+            // without an error (the kernel reports this as -ETIME).
+            assertEquals(0, submissionQueue.submitAndGet(TimeUnit.MILLISECONDS.toNanos(10)));
+            assertEquals(0, submissionQueue.count());
+            // No IORING_OP_TIMEOUT was used, so there must not be any completion for it.
+            assertEquals(0, completionQueue.count());
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    @Test
+    public void testSubmitAndGetWithTimeoutReturnsOnCompletion() {
+        RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            assertThat(submissionQueue.addNop((byte) 0, 1)).isNotZero();
+            assertThat(submissionQueue.addNop((byte) 0, 2)).isNotZero();
+            // The timeout is very long, we must return as soon as the NOPs completed.
+            assertEquals(2, submissionQueue.submitAndGet(TimeUnit.DAYS.toNanos(1)));
+            assertEquals(0, submissionQueue.count());
+            // Only the two NOPs, no extra completion for a timeout.
+            assertEquals(2, completionQueue.count());
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    // We wait for a batch of 2 completions, but only one ever completes. Once the minimum wait time expired we must
+    // return for this one, and not wait for the much longer timeout.
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @DisabledIf("minWaitTimeoutUnsupported")
+    public void testSubmitAndGetWithMinWait() {
+        RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            assertThat(submissionQueue.addNop((byte) 0, 1)).isNotZero();
+            assertEquals(1, submissionQueue.submitAndGet(2, TimeUnit.DAYS.toNanos(1),
+                    (int) TimeUnit.MILLISECONDS.toMicros(10)));
+            assertEquals(1, completionQueue.count());
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    // The kernel did reject the IORING_OP_LINK_TIMEOUT we used in IoUringIoHandler.destroy() with -EINVAL for years
+    // without anyone noticing, as we ignored its result. Check that the kernel accepts all the requests whose result
+    // we don't look at, so this can't happen again.
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    public void testInternalRequestsAreAccepted() throws Exception {
+        RingBuffer ringBuffer = Native.createRingBuffer(16, Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        FileDescriptor eventFd = Native.newBlockingEventFd();
+        // A separate eventfd, so the two eventfd reads can't steal the value from each other.
+        FileDescriptor wakeupEventFd = Native.newBlockingEventFd();
+        ByteBuffer readBuffer = ByteBuffer.allocateDirect(Long.BYTES);
+        ByteBuffer wakeupReadBuffer = ByteBuffer.allocateDirect(Long.BYTES);
+        // A zeroed __kernel_timespec.
+        ByteBuffer timespecBuffer = ByteBuffer.allocateDirect(16);
+        int dupFd = Native.duplicateFd(eventFd.intValue());
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+            long unknownUserData = 1000;
+
+            // The NOP that IoUringIoHandler uses to drain the ring.
+            submissionQueue.addNop((byte) Native.IOSQE_IO_DRAIN, 1);
+            // The read that IoUringIoHandler uses to get notified about wakeups.
+            Native.eventFdWrite(eventFd.intValue(), 1L);
+            submissionQueue.addEventFdRead(eventFd.intValue(), Buffer.memoryAddress(readBuffer), 0, Long.BYTES, 2);
+            // Cancels, which channels submit when closing.
+            submissionQueue.addCancel(unknownUserData, 3);
+            enqueue(submissionQueue, IoUringIoOps.newAsyncCancel((byte) 0, unknownUserData, (short) 0), 4);
+            // Close, which channels submit when closing.
+            enqueue(submissionQueue, IoUringIoOps.newClose(dupFd, (byte) 0, (short) 0), 5);
+            dupFd = -1;
+            // Poll, which channels use to wait for the socket to become writable.
+            enqueue(submissionQueue, IoUringIoOps.newPollAdd(
+                    eventFd.intValue(), (byte) 0, Native.POLLOUT, 0, (short) 0), 6);
+            // The read with the linked timeout that IoUringIoHandler uses if the minimum wait time is used.
+            Native.eventFdWrite(wakeupEventFd.intValue(), 1L);
+            submissionQueue.addEventFdReadWithLinkedTimeout(wakeupEventFd.intValue(),
+                    Buffer.memoryAddress(wakeupReadBuffer), 0, Long.BYTES, 7, Buffer.memoryAddress(timespecBuffer), 8);
+
+            Map<Long, Integer> results = new HashMap<>();
+            while (results.size() < 8) {
+                submissionQueue.submitAndGet();
+                completionQueue.process((res, flags, udata, extraCqeData) -> {
+                    results.put(udata, res);
+                    return true;
+                });
+            }
+
+            assertThat(results.get(1L)).isZero();
+            assertThat(results.get(2L)).isEqualTo(Long.BYTES);
+            assertThat(results.get(3L)).isEqualTo(Errors.ERRNO_ENOENT_NEGATIVE);
+            assertThat(results.get(4L)).isEqualTo(Errors.ERRNO_ENOENT_NEGATIVE);
+            assertThat(results.get(5L)).isZero();
+            assertThat(results.get(6L) & Native.POLLOUT).isEqualTo(Native.POLLOUT);
+            assertThat(results.get(7L)).isEqualTo(Long.BYTES);
+            assertThat(results.get(8L)).isEqualTo(Native.ERRNO_ETIME_NEGATIVE);
+        } finally {
+            if (dupFd != -1) {
+                Native.close(dupFd);
+            }
+            eventFd.close();
+            wakeupEventFd.close();
+            ringBuffer.close();
+        }
+    }
+
+    private static boolean minWaitTimeoutUnsupported() {
+        return !IoUring.isMinWaitTimeoutSupported();
+    }
+
+    private static void enqueue(SubmissionQueue submissionQueue, IoUringIoOps ops, long userData) {
+        submissionQueue.enqueueSqe(ops.opcode(), ops.flags(), ops.ioPrio(), ops.fd(), ops.union1(), ops.union2(),
+                ops.len(), ops.union3(), userData, ops.union4(), ops.personality(), ops.union5(), ops.union6());
+    }
+
+    @Test
     public void useAfterClose() {
         RingBuffer ringBuffer = Native.createRingBuffer(8, Native.IORING_SETUP_R_DISABLED);
         ringBuffer.enable();
@@ -86,6 +230,7 @@ public class SubmissionQueueTest {
         assertThrows(IllegalStateException.class, submissionQueue::tryRegisterRingFd);
         assertThrows(IllegalStateException.class, submissionQueue::submit);
         assertThrows(IllegalStateException.class, submissionQueue::submitAndGet);
+        assertThrows(IllegalStateException.class, () -> submissionQueue.submitAndGet(1));
 
         assertEquals(0, completionQueue.count());
         assertFalse(completionQueue.hasCompletions());
@@ -299,6 +444,77 @@ public class SubmissionQueueTest {
                 assertEquals(7, (int) (packed >>> 32));
                 assertFalse(completionQueue.hasCompletions());
             }
+        } finally {
+            ringBuffer.close();
+        }
+    }
+
+    @Test
+    public void testCqe32ExtraData() {
+        int entries = 2;
+        ByteBuffer cqes = ByteBuffer.allocateDirect(entries * Native.CQE32_SIZE).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < entries; i++) {
+            int offset = i * Native.CQE32_SIZE;
+            cqes.putLong(offset, i);
+            cqes.putLong(offset + Native.CQE_SIZE, i + 10);
+            cqes.putLong(offset + Native.CQE_SIZE + Long.BYTES, i + 20);
+        }
+        ByteBuffer head = ByteBuffer.allocateDirect(Integer.BYTES);
+        ByteBuffer tail = ByteBuffer.allocateDirect(Integer.BYTES).order(ByteOrder.nativeOrder());
+        tail.putInt(0, entries);
+        CompletionQueue queue = new CompletionQueue(head, tail, entries - 1, entries, null,
+                cqes, cqes.capacity(), 0, -1, entries, Native.CQE32_SIZE, true);
+
+        long packed = queue.process((res, flags, udata, extraCqeData) -> {
+            extraCqeData.order(ByteOrder.nativeOrder());
+            assertThat(extraCqeData.getLong(0)).isEqualTo(udata + 10);
+            assertThat(extraCqeData.getLong(Long.BYTES)).isEqualTo(udata + 20);
+            return true;
+        });
+        assertThat((int) (packed >>> 32)).isEqualTo(entries);
+    }
+
+    @Test
+    public void testCqe32CompletionQueueRingFullyMapped() {
+        // Use IORING_SETUP_NO_SQARRAY as otherwise the submission queue array is placed after the CQEs and
+        // so the mapping would always be large enough when IORING_FEAT_SINGLE_MMAP is supported.
+        int setupFlags = Native.IORING_SETUP_CQE32 | Native.IORING_SETUP_NO_SQARRAY;
+        assumeTrue(Native.ioUringSetupSupportsFlags(setupFlags));
+
+        // Use a ring that is big enough so the CQEs span multiple pages.
+        RingBuffer ringBuffer = Native.createRingBuffer(256, setupFlags | Native.IORING_SETUP_R_DISABLED);
+        ringBuffer.enable();
+        try {
+            SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+            CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+
+            // Fill every slot of the completion queue so we also access the CQEs at the end of the ring.
+            int expected = 0;
+            while (expected < completionQueue.ringEntries) {
+                int added = 0;
+                while (submissionQueue.remaining() > 0 && expected + added < completionQueue.ringEntries) {
+                    assertThat(submissionQueue.addNop((byte) 0, 1)).isNotZero();
+                    added++;
+                }
+                assertEquals(added, submissionQueue.submitAndGet());
+                expected += added;
+            }
+            assertEquals(completionQueue.ringEntries, completionQueue.count());
+
+            int[] processed = new int[1];
+            completionQueue.process((res, flags, udata, extraCqeData) -> {
+                assertEquals(0, res);
+                assertEquals(1, udata);
+                assertNotNull(extraCqeData);
+                assertEquals(16, extraCqeData.limit());
+                // Access the extra data of the CQE, this would crash if the ring was not mapped completely.
+                extraCqeData.getLong(0);
+                extraCqeData.getLong(8);
+                processed[0]++;
+                return true;
+            });
+            assertEquals(completionQueue.ringEntries, processed[0]);
+            assertFalse(completionQueue.hasCompletions());
         } finally {
             ringBuffer.close();
         }

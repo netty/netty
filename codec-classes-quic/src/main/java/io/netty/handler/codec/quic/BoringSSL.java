@@ -60,6 +60,12 @@ final class BoringSSL {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             for (String p : applicationProtocols) {
                 byte[] bytes = p.getBytes(StandardCharsets.US_ASCII);
+                // The length is encoded as a single byte and must not be 0.
+                // See https://www.rfc-editor.org/rfc/rfc7301#section-3.1
+                if (bytes.length == 0 || bytes.length > 255) {
+                    throw new IllegalArgumentException(
+                            "application protocol must be between 1 and 255 bytes: " + bytes.length);
+                }
                 out.write(bytes.length);
                 out.write(bytes);
             }

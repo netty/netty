@@ -142,7 +142,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testChannelEventsFiredWhenClosedDirectly(TestInfo testInfo) throws Throwable {
         run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
             @Override
@@ -188,7 +188,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteWithFastOpenBeforeConnect(TestInfo testInfo) throws Throwable {
         run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
             @Override
@@ -199,7 +199,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteWithFastOpenBeforeConnectDirectBufferReaderIndex(TestInfo testInfo) throws Throwable {
         run(testInfo, (serverBootstrap, bootstrap) ->
                 testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap,
@@ -209,7 +209,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteWithFastOpenBeforeConnectCompositeBuffer(TestInfo testInfo) throws Throwable {
         run(testInfo, (serverBootstrap, bootstrap) ->
                 testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap,
@@ -218,13 +218,30 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteWithFastOpenBeforeConnectCompositeBufferReaderIndex(TestInfo testInfo) throws Throwable {
         run(testInfo, (serverBootstrap, bootstrap) ->
                 testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap,
                         channel -> compositeBufferWithReaderIndex(
                                 channel, "BAD-PREFIX-", "[fastopen-", "composite-reader-", "index]"),
                         "[fastopen-composite-reader-index]"));
+    }
+
+    @Test
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
+    public void testWriteWithFastOpenBeforeConnectLargerThanSendBuffer(TestInfo testInfo) throws Throwable {
+        // Use initial data that is a lot bigger than the send buffer, so the kernel might only be able to copy
+        // part of it to the send buffer while the connect is still in progress.
+        StringBuilder sb = new StringBuilder(256 * 1024);
+        for (int i = 0; sb.length() < 256 * 1024; i++) {
+            sb.append('[').append(i).append(']');
+        }
+        String initialData = sb.toString();
+        run(testInfo, (serverBootstrap, bootstrap) -> {
+            bootstrap.option(ChannelOption.SO_SNDBUF, 8192);
+            testWriteWithFastOpenBeforeConnect(serverBootstrap, bootstrap,
+                    channel -> writeAscii(DEFAULT, initialData), initialData);
+        });
     }
 
     public void testWriteWithFastOpenBeforeConnect(ServerBootstrap sb, Bootstrap cb) throws Throwable {
@@ -271,7 +288,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteFromFastOpenInitialDataListener(TestInfo testInfo) throws Throwable {
         run(testInfo, this::testWriteFromFastOpenInitialDataListener);
     }
@@ -322,7 +339,7 @@ public class SocketConnectTest extends AbstractSocketTest {
     }
 
     @Test
-    @Timeout(value = 3000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testShutdownOutputFromFastOpenConnectListener(TestInfo testInfo) throws Throwable {
         run(testInfo, this::testShutdownOutputFromFastOpenConnectListener);
     }

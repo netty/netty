@@ -25,7 +25,6 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.SimpleChannelInboundHandler;
-import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.spdy.SpdyFrameCodec;
 import io.netty.handler.codec.spdy.SpdyVersion;
 import org.junit.jupiter.api.Test;
@@ -196,9 +195,9 @@ public class SocketSpdyEchoTest extends AbstractSocketTest {
         final SpdyEchoTestServerHandler sh = new SpdyEchoTestServerHandler(autoRead);
         final SpdyEchoTestClientHandler ch = new SpdyEchoTestClientHandler(frames.copy(), autoRead);
 
-        sb.childHandler(new ChannelInitializer<SocketChannel>() {
+        sb.childHandler(new ChannelInitializer<Channel>() {
             @Override
-            public void initChannel(SocketChannel channel) throws Exception {
+            public void initChannel(Channel channel) throws Exception {
                 channel.pipeline().addLast(
                         new SpdyFrameCodec(version),
                         sh);

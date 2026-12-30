@@ -170,8 +170,6 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
                         )
                 )
                 .addListener(closeOnFailure);
-        quicChannel.createStream(QuicStreamType.UNIDIRECTIONAL, new QPackDecoderStreamInitializer(qpackAttributes))
-                .addListener(closeOnFailure);
         return true;
     }
 
@@ -300,13 +298,17 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
         @Override
         protected void streamAvailable(ChannelHandlerContext ctx) {
             final QuicStreamChannel stream = (QuicStreamChannel) ctx.channel();
-            attributes.encoderStream(stream);
+            attributes.encoderStreamCreated(stream);
 
             try {
                 encoder.configureDynamicTable(attributes, maxTableCapacity, toIntOrThrow(blockedStreams));
             } catch (QpackException e) {
                 connectionError(ctx, new Http3Exception(QPACK_ENCODER_STREAM_ERROR,
                         "Dynamic table configuration failed.", e), true);
+            } finally {
+                // Only notify the listeners once the dynamic table is configured. Otherwise, headers that were
+                // buffered until the encoder stream became available would be encoded against an unconfigured table.
+                attributes.notifyEncoderStreamAvailable();
             }
         }
 
@@ -316,8 +318,8 @@ final class Http3ControlStreamInboundHandler extends Http3FrameTypeInboundValida
         }
     }
 
-    private static final class QPackDecoderStreamInitializer extends AbstractQPackStreamInitializer {
-        private QPackDecoderStreamInitializer(QpackAttributes attributes) {
+    static final class QPackDecoderStreamInitializer extends AbstractQPackStreamInitializer {
+        QPackDecoderStreamInitializer(QpackAttributes attributes) {
             super(Http3CodecUtils.HTTP3_QPACK_DECODER_STREAM_TYPE, attributes);
         }
 

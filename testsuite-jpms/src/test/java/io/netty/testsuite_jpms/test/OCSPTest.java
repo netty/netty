@@ -39,10 +39,10 @@ import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
+import io.netty.handler.ssl.ocsp.IoTransport;
 import io.netty.handler.ssl.ocsp.OcspResponse;
 import io.netty.handler.ssl.ocsp.OcspServerCertificateValidator;
 import io.netty.handler.ssl.ocsp.OcspValidationEvent;
-import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.netty.pkitesting.CertificateBuilder;
 import io.netty.pkitesting.X509Bundle;
 import io.netty.util.NetUtil;
@@ -62,6 +62,8 @@ import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.junit.jupiter.api.Test;
 
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 import java.net.InetSocketAddress;
 import java.util.Date;
 import java.util.concurrent.CountDownLatch;
@@ -125,7 +127,7 @@ public class OCSPTest {
                         .bind(new InetSocketAddress(NetUtil.LOCALHOST4, 0))
                         .sync().channel();
                 try {
-                    checkOcspValidation(group, (InetSocketAddress) tlsServer.localAddress());
+                    checkOcspValidation(group, (InetSocketAddress) tlsServer.localAddress(), issuer);
                 } finally {
                     tlsServer.close().sync();
                 }
@@ -137,13 +139,17 @@ public class OCSPTest {
         }
     }
 
-    private static void checkOcspValidation(EventLoopGroup group, InetSocketAddress serverAddress)
-            throws Exception {
+    private static void checkOcspValidation(EventLoopGroup group, InetSocketAddress serverAddress,
+                                            X509Bundle issuer) throws Exception {
         final AtomicReference<OcspResponse.Status> ocspStatus = new AtomicReference<>();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         final CountDownLatch latch = new CountDownLatch(1);
+        // The OCSP validator looks up the issuer of the server certificate using the trust manager, so it has to
+        // trust the test CA, and must be the same trust manager that the SslHandler uses.
+        final TrustManagerFactory trustManagerFactory = issuer.toTrustManagerFactory();
+        final X509TrustManager trustManager = (X509TrustManager) trustManagerFactory.getTrustManagers()[0];
         final SslContext sslContext = SslContextBuilder.forClient()
-                .trustManager(InsecureTrustManagerFactory.INSTANCE)
+                .trustManager(trustManagerFactory)
                 .build();
 
         Bootstrap bootstrap = new Bootstrap()
@@ -155,7 +161,7 @@ public class OCSPTest {
                     protected void initChannel(SocketChannel ch) {
                         ch.pipeline().addLast(
                                 sslContext.newHandler(ch.alloc(), "localhost", serverAddress.getPort()),
-                                new OcspServerCertificateValidator(false),
+                                new OcspServerCertificateValidator(false, IoTransport.DEFAULT, trustManager),
                                 new SimpleChannelInboundHandler<>() {
                                     @Override
                                     protected void channelRead0(ChannelHandlerContext ctx, Object msg) {

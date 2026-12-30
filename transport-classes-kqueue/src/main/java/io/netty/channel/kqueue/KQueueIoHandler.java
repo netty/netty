@@ -83,6 +83,8 @@ public final class KQueueIoHandler implements IoHandler {
     private final LongObjectMap<DefaultKqueueIoRegistration> registrations = new LongObjectHashMap<>(4096);
     private int numChannels;
     private long nextId;
+    // Set once the shutdown started. No new registrations or changes are accepted anymore.
+    private boolean shuttingDown;
 
     // AWAKE:            the event loop is running and will not block without checking for work first.
     // SELECTING:        the event loop is about to block in (or is blocked in) kevent(...).
@@ -186,7 +188,7 @@ public final class KQueueIoHandler implements IoHandler {
             // Check again after publishing SELECTING. A task submitted before that is seen here and one submitted
             // later will trigger the user event. Without this the task might be pended until kqueueWait was timed
             // out. It might be pended until idle timeout if IdleStateHandler existed in pipeline.
-            if (!context.canBlock() || wakeupState == WAKEUP_REQUESTED) {
+            if (!context.canBlockUntilNextDeadline() || wakeupState == WAKEUP_REQUESTED) {
                 return kqueueWaitNow();
             }
 
@@ -204,6 +206,12 @@ public final class KQueueIoHandler implements IoHandler {
     }
 
     private int kqueueWait(int timeoutSec, int timeoutNs) throws IOException {
+        // kevent(...) reports a change that failed (e.g. EV_DELETE for an fd that was already closed) as an EV_ERROR
+        // event, but only as long as there is room left in the eventlist. Otherwise it fails and does not apply the
+        // remaining changes. As the changelist is not cleared in this case we would try again and fail with the same
+        // changes forever, so ensure the eventlist can always hold an EV_ERROR event for every change. This might grow
+        // the eventlist beyond maxEvents, but that is better than not being able to process any events at all.
+        eventList.ensureCapacity(changeList.size());
         int numEvents = Native.keventWait(kqueueFd.intValue(), changeList, eventList, timeoutSec, timeoutNs);
         changeList.clear();
         return numEvents;
@@ -336,6 +344,7 @@ public final class KQueueIoHandler implements IoHandler {
 
     @Override
     public void prepareToDestroy() {
+        shuttingDown = true;
         try {
             kqueueWaitNow();
         } catch (IOException e) {
@@ -355,6 +364,7 @@ public final class KQueueIoHandler implements IoHandler {
 
     @Override
     public void destroy() {
+        shuttingDown = true;
         try {
             try {
                 kqueueFd.close();
@@ -372,6 +382,9 @@ public final class KQueueIoHandler implements IoHandler {
     @Override
     public IoRegistration register(IoHandle handle) {
         final KQueueIoHandle kqueueHandle = cast(handle);
+        if (shuttingDown) {
+            throw new IllegalStateException("KQueueIoHandler is shutting down");
+        }
         if (kqueueHandle.ident() == KQUEUE_WAKE_UP_IDENT) {
             throw new IllegalArgumentException("ident " + KQUEUE_WAKE_UP_IDENT + " is reserved for internal usage");
         }
@@ -463,8 +476,9 @@ public final class KQueueIoHandler implements IoHandler {
         }
 
         private void evSet(short filter, short flags, int fflags, long data) {
-            if (cancellationPending) {
-                // This registration was already cancelled but not removed from the map yet, just ignore.
+            if (cancellationPending || shuttingDown) {
+                // This registration was already cancelled but not removed from the map yet, or the handler is
+                // shutting down, just ignore.
                 return;
             }
             changeList.evSet(handle.ident(), filter, flags, fflags, data, id);

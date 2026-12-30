@@ -17,6 +17,7 @@ package io.netty.util.internal;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 
@@ -67,37 +68,35 @@ public final class StringUtil {
      * Lazily initialized hexadecimal digit to value table, kept separate from {@link Byte2Hex} so that decoding
      * (used for instance to parse the machine id) does not pay for the byte to string tables.
      * <p>
-     * The table stores {@code value + 1}: a zero entry means "not a hex digit", so the zero-filled array needs no
-     * {@code Arrays.fill} pass over its 64 KiB, which is costly when run by the interpreter at startup.
+     * Each entry holds the decoded value or {@code -1} for an invalid digit.
      */
     private static final class Hex2B {
-        // the size of the table is such that the JVM is capable of save any bounds-check
-        // if a char type is used as an index.
-        static final byte[] TABLE = new byte[Character.MAX_VALUE + 1];
+        static final byte[] TABLE = new byte[256];
 
         static {
-            TABLE['0'] = 1;
-            TABLE['1'] = 2;
-            TABLE['2'] = 3;
-            TABLE['3'] = 4;
-            TABLE['4'] = 5;
-            TABLE['5'] = 6;
-            TABLE['6'] = 7;
-            TABLE['7'] = 8;
-            TABLE['8'] = 9;
-            TABLE['9'] = 10;
-            TABLE['A'] = 11;
-            TABLE['B'] = 12;
-            TABLE['C'] = 13;
-            TABLE['D'] = 14;
-            TABLE['E'] = 15;
-            TABLE['F'] = 16;
-            TABLE['a'] = 11;
-            TABLE['b'] = 12;
-            TABLE['c'] = 13;
-            TABLE['d'] = 14;
-            TABLE['e'] = 15;
-            TABLE['f'] = 16;
+            Arrays.fill(TABLE, (byte) -1);
+            TABLE['0'] = 0;
+            TABLE['1'] = 1;
+            TABLE['2'] = 2;
+            TABLE['3'] = 3;
+            TABLE['4'] = 4;
+            TABLE['5'] = 5;
+            TABLE['6'] = 6;
+            TABLE['7'] = 7;
+            TABLE['8'] = 8;
+            TABLE['9'] = 9;
+            TABLE['A'] = 10;
+            TABLE['B'] = 11;
+            TABLE['C'] = 12;
+            TABLE['D'] = 13;
+            TABLE['E'] = 14;
+            TABLE['F'] = 15;
+            TABLE['a'] = 10;
+            TABLE['b'] = 11;
+            TABLE['c'] = 12;
+            TABLE['d'] = 13;
+            TABLE['e'] = 14;
+            TABLE['f'] = 15;
         }
     }
 
@@ -271,7 +270,12 @@ public final class StringUtil {
     public static int decodeHexNibble(final char c) {
         // Character.digit() is not used here, as it addresses a larger
         // set of characters (both ASCII and full-width latin letters).
-        return Hex2B.TABLE[c] - 1;
+        // Map characters above 0xFF to entry 0xFF (-1) and keep the lookup unconditional
+        // so C2 can emit a conditional move when the input profile is favorable.
+        // Guarding the lookup could introduce an unpredictable branch.
+        // Masking the index allows the JIT to eliminate the bounds check.
+        final int index = c <= 0xFF ? c : 0xFF;
+        return Hex2B.TABLE[index & 0xFF];
     }
 
     /**
@@ -284,7 +288,7 @@ public final class StringUtil {
     public static int decodeHexNibble(final byte b) {
         // Character.digit() is not used here, as it addresses a larger
         // set of characters (both ASCII and full-width latin letters).
-        return Hex2B.TABLE[b & 0xFF] - 1;
+        return Hex2B.TABLE[b & 0xFF];
     }
 
     /**

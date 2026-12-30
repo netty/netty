@@ -21,6 +21,7 @@ import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.collection.LongObjectHashMap;
 import io.netty.util.internal.ObjectUtil;
+import io.netty.util.internal.SystemPropertyUtil;
 
 import javax.annotation.Nullable;
 import java.util.ArrayDeque;
@@ -54,9 +55,24 @@ final class QpackEncoder {
     // Visible for tests
     static final int MAX_OUTSTANDING_SECTIONS = 10_000;
 
+    /**
+     * Default upper bound for the capacity of the encoder's dynamic table, independent of the
+     * {@code SETTINGS_QPACK_MAX_TABLE_CAPACITY} the remote peer advertises. The peer may advertise up to
+     * {@code 2^32 - 1} bytes, and without a local bound the encoder would retain every distinct field line it sends
+     * for the lifetime of the connection. An encoder may use any capacity up to the decoder's maximum, see
+     * <a href="https://www.rfc-editor.org/rfc/rfc9204.html#section-3.2.3">RFC 9204, section 3.2.3</a>. This matches
+     * the default HPACK table size. It can be changed with the
+     * {@code io.netty.handler.codec.http3.qpack.maxEncoderTableCapacity} system property.
+     */
+    static final long DEFAULT_MAX_ENCODER_TABLE_CAPACITY = 4096;
+    private static final long MAX_ENCODER_TABLE_CAPACITY = Math.min(QpackUtil.MAX_HEADER_TABLE_SIZE, Math.max(0,
+            SystemPropertyUtil.getLong("io.netty.handler.codec.http3.qpack.maxEncoderTableCapacity",
+                    DEFAULT_MAX_ENCODER_TABLE_CAPACITY)));
+
     private final QpackHuffmanEncoder huffmanEncoder;
     private final QpackEncoderDynamicTable dynamicTable;
     private final QpackSensitivityDetector sensitivityDetector;
+    private final long maxEncoderTableCapacity;
     private int maxBlockedStreams;
     private int blockedStreams;
     private LongObjectHashMap<Queue<Indices>> streamSectionTrackers;
@@ -67,8 +83,15 @@ final class QpackEncoder {
     }
 
     QpackEncoder(QpackEncoderDynamicTable dynamicTable, @Nullable QpackSensitivityDetector sensitivityDetector) {
+        this(dynamicTable, sensitivityDetector, MAX_ENCODER_TABLE_CAPACITY);
+    }
+
+    QpackEncoder(QpackEncoderDynamicTable dynamicTable, @Nullable QpackSensitivityDetector sensitivityDetector,
+                 long maxEncoderTableCapacity) {
         huffmanEncoder = new QpackHuffmanEncoder();
         this.dynamicTable = ObjectUtil.checkNotNull(dynamicTable, "dynamicTable");
+        this.maxEncoderTableCapacity = ObjectUtil.checkInRange(maxEncoderTableCapacity, 0,
+                QpackUtil.MAX_HEADER_TABLE_SIZE, "maxEncoderTableCapacity");
         this.sensitivityDetector = sensitivityDetector == null ?
                 QpackSensitivityDetector.NEVER_SENSITIVE : sensitivityDetector;
     }
@@ -143,17 +166,21 @@ final class QpackEncoder {
 
     void configureDynamicTable(QpackAttributes attributes, long maxTableCapacity, int blockedStreams)
             throws QpackException {
-        if (maxTableCapacity > 0) {
+        // Never use more than our local limit, regardless of what the remote peer allows, so the memory retained by
+        // the dynamic table stays bounded.
+        // https://www.rfc-editor.org/rfc/rfc9204.html#section-3.2.3
+        final long capacity = Math.min(maxTableCapacity, maxEncoderTableCapacity);
+        if (capacity > 0) {
             assert attributes.encoderStreamAvailable();
             final QuicStreamChannel encoderStream = attributes.encoderStream();
-            dynamicTable.maxTableCapacity(maxTableCapacity);
+            dynamicTable.maxTableCapacity(maxTableCapacity, capacity);
             final ByteBuf tableCapacity = encoderStream.alloc().buffer(8);
             // https://www.rfc-editor.org/rfc/rfc9204.html#name-set-dynamic-table-capacity
             //  0   1   2   3   4   5   6   7
             // +---+---+---+---+---+---+---+---+
             // | 0 | 0 | 1 |   Capacity (5+)   |
             // +---+---+---+-------------------+
-            encodePrefixedInteger(tableCapacity, (byte) 0b0010_0000, 5, maxTableCapacity);
+            encodePrefixedInteger(tableCapacity, (byte) 0b0010_0000, 5, capacity);
             closeOnFailure(encoderStream.writeAndFlush(tableCapacity));
 
             streamSectionTrackers = new LongObjectHashMap<>();
@@ -168,9 +195,9 @@ final class QpackEncoder {
      * @param streamId For which the header fields section is acknowledged.
      */
     void sectionAcknowledgment(long streamId) throws QpackException {
-        // If a configureDynamicTable(...) was called with a maxTableCapacity of 0 we will have not instanced
-        // streamSectionTrackers. The remote peer might still (incorrectly) send a section acknowledgment for a
-        // stream, so this must be treated as a protocol error instead of throwing an NPE.
+        // If the dynamic table capacity is 0 (because of the remote maxTableCapacity or our local limit) we will
+        // have not instanced streamSectionTrackers. The remote peer might still (incorrectly) send a section
+        // acknowledgment for a stream, so this must be treated as a protocol error instead of throwing an NPE.
         // See https://www.rfc-editor.org/rfc/rfc9204.html#section-4.4.1
         if (streamSectionTrackers == null) {
             throw INVALID_SECTION_ACKNOWLEDGMENT;
@@ -201,9 +228,9 @@ final class QpackEncoder {
      * @param streamId which is cancelled.
      */
     void streamCancellation(long streamId) throws QpackException {
-        // If a configureDynamicTable(...) was called with a maxTableCapacity of 0 we will have not instanced
-        // streamSectionTrackers. The remote peer might still send a stream cancellation for a stream, while it
-        // is optional. See https://www.rfc-editor.org/rfc/rfc9204.html#section-2.2.2.2
+        // If the dynamic table capacity is 0 (because of the remote maxTableCapacity or our local limit) we will
+        // have not instanced streamSectionTrackers. The remote peer might still send a stream cancellation for a
+        // stream, while it is optional. See https://www.rfc-editor.org/rfc/rfc9204.html#section-2.2.2.2
         if (streamSectionTrackers == null) {
             return;
         }
@@ -358,16 +385,25 @@ final class QpackEncoder {
         }
         if (idx >= 0) {
             if (dynamicTable.requiresDuplication(idx, sizeOf(name, value))) {
-                idx = dynamicTable.add(name, value, sizeOf(name, value));
-                assert idx >= 0;
+                if (!encoderStream.isWritable()) {
+                    // Do not queue up encoder instructions without bound if the peer does not read them.
+                    return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
+                }
+                // The index of the duplicated entry is relative to the insert count before the duplicate is added.
                 // https://www.rfc-editor.org/rfc/rfc9204.html#section-4.3.4
+                final int relativeIdx = dynamicTable.relativeIndexForEncoderInstructions(idx);
+                idx = dynamicTable.add(name, value, sizeOf(name, value));
+                if (idx < 0) {
+                    // The entry could not be added (e.g. the insert count is exhausted), so the decoder must not be
+                    // told to duplicate it either.
+                    return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
+                }
                 //  0   1   2   3   4   5   6   7
                 // +---+---+---+---+---+---+---+---+
                 // | 0 | 0 | 0 |    Index (5+)     |
                 // +---+---+---+-------------------+
                 ByteBuf duplicate = encoderStream.alloc().buffer(8);
-                encodePrefixedInteger(duplicate, (byte) 0b0000_0000, 5,
-                        dynamicTable.relativeIndexForEncoderInstructions(idx));
+                encodePrefixedInteger(duplicate, (byte) 0b0000_0000, 5, relativeIdx);
                 closeOnFailure(encoderStream.writeAndFlush(duplicate));
                 if (mayNotBlockStream()) {
                     // Add to the table but do not use the entry in the header block to avoid blocking.
@@ -423,6 +459,10 @@ final class QpackEncoder {
         }
         assert qpackAttributes.encoderStreamAvailable();
         final QuicStreamChannel encoderStream = qpackAttributes.encoderStream();
+        if (!encoderStream.isWritable()) {
+            // Do not queue up encoder instructions without bound if the peer does not read them.
+            return DYNAMIC_TABLE_ENCODE_NOT_POSSIBLE;
+        }
 
         int idx = dynamicTable.add(name, value, sizeOf(name, value));
         if (idx >= 0) {
@@ -606,15 +646,20 @@ final class QpackEncoder {
     }
 
     /**
-     * Whether the dynamic table must not be used to encode the next header field: either because it was disabled
-     * for this connection, or because we are already tracking {@link #MAX_OUTSTANDING_SECTIONS} field sections
-     * that are awaiting a Section Acknowledgment or Stream Cancellation instruction from the peer.
+     * Whether the dynamic table must not be used to encode the next header field: either because the encoder stream
+     * is not available (the dynamic table was disabled for this connection, or the encoder stream was not opened yet,
+     * for example when buffered writes are drained because the stream was closed), or because we are already tracking
+     * {@link #MAX_OUTSTANDING_SECTIONS} field sections that are awaiting a Section Acknowledgment or Stream
+     * Cancellation instruction from the peer.
      *
      * @param qpackAttributes  the attributes used.
      * @return {@code true} if the dynamic table can't be used, {@code false} otherwise.
      */
     private boolean isDynamicTableUnavailable(QpackAttributes qpackAttributes) {
-        return qpackAttributes.dynamicTableDisabled() || outstandingSections >= MAX_OUTSTANDING_SECTIONS;
+        // The dynamic table can only be used once the encoder stream is available. Headers may be encoded before that
+        // (for example when buffered writes are drained because the stream was closed), in which case we need to
+        // fall back to the static table and literals.
+        return !qpackAttributes.encoderStreamAvailable() || outstandingSections >= MAX_OUTSTANDING_SECTIONS;
     }
 
     // Visible for tests

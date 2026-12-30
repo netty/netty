@@ -19,7 +19,7 @@
   <parent>
     <groupId>io.netty</groupId>
     <artifactId>netty-parent</artifactId>
-    <version>4.2.22.Final-SNAPSHOT</version>
+    <version>4.2.23.Final-SNAPSHOT</version>
   </parent>
 
   <artifactId>netty-codec-http3</artifactId>
@@ -67,13 +67,6 @@
           <artifactId>netty-codec-native-quic</artifactId>
           <version>${project.version}</version>
           <classifier>linux-aarch_64</classifier>
-          <scope>runtime</scope>
-        </dependency>
-        <dependency>
-          <groupId>${project.groupId}</groupId>
-          <artifactId>netty-codec-native-quic</artifactId>
-          <version>${project.version}</version>
-          <classifier>osx-x86_64</classifier>
           <scope>runtime</scope>
         </dependency>
         <dependency>
@@ -130,8 +123,8 @@
       <artifactId>netty-codec-native-quic</artifactId>
       <version>${project.version}</version>
       <classifier>${netty.quic.classifier}</classifier>
-      <scope>runtime</scope>
-      <optional>true</optional>
+      <!-- Local tests need the host native library. Published runtime dependencies come from native-dependencies. -->
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

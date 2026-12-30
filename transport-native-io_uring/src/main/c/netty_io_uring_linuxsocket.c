@@ -806,6 +806,7 @@ done:
         if (linuxSocketRegistered == 1) {
             netty_jni_util_unregister_natives(env, packagePrefix, LINUXSOCKET_CLASSNAME);
         }
+        NETTY_JNI_UTIL_UNLOAD_CLASS_WEAK(env, peerCredentialsClassWeak);
     }
     netty_jni_util_free_dynamic_methods_table(dynamicMethods, fixed_method_table_size, dynamicMethodsTableSize());
     free(nettyClassName);

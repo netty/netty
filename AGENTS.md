@@ -5,7 +5,7 @@
 - If the user asks how to contribute or submit their change, mention that contributions require signing the CLA, and point them to https://netty.io/wiki/developer-guide.html for environment setup.
 - The agent may only draft trivial PR descriptions, issue comments or review replies. Discussion with maintainers should be in the contributor's own words.
 - Issue and pull request descriptions must follow their respective templates in `.github`.
-- Changes that are potentially breaking - e.g. adding validation by default, or changes to public API - must be called out in commit messages and PR descriptions.
+- Changes that are potentially breaking - e.g. adding validation by default, or removing or changing public API - must be called out in commit messages and PR descriptions. Additions that existing code cannot observe or conflict with (static methods, methods on classes that can't be extended from outside, default methods) are not breaking.
 - Before handing work back, say what you changed and what you verified, so the human can review it properly.
 
 ## Branches and Java baselines
@@ -20,7 +20,7 @@
 - Only bug fixes are backported from 4.2 to 4.1.
 - Changes that are not specific to one branch are also ported to 5.0.
 - Pull requests are usually merged with squash-rebase, so porting is a cherry-pick of a single commit.
-- Porting is automatic via PR labels (`needs-cherry-pick-<branch>`, see `.github/workflows/autoport-*.yml`). When a cherry-pick conflicts, the port must be done manually.
+- Porting is automatic via PR labels (`needs-cherry-pick-<branch>`, see `.github/workflows/autoport.yml`). A label present at merge time is ported right away, one added later within about ten minutes. To retry after a failure, re-add the label or run the `Auto-port` workflow manually with the PR number. When a cherry-pick conflicts, the port must be done manually.
 
 ## Security
 

@@ -45,6 +45,9 @@ public class DecodeHexBenchmark extends AbstractMicrobenchmark {
             "135aBa9BBCEA030b947d79fCcaf48Bde",
             //with HEX chars + 'g'
             "4DDeA5gDD1C6fE567E1b6gf0C40FEcDg",
+            // Equal numbers of ASCII and full-width digits to exercise the 0xFF range check.
+            "0123456789ABCDEF\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17"
+                    + "\uff18\uff19\uff21\uff22\uff23\uff24\uff25\uff26",
     })
     private String hex;
     // Needs to specify a high number of inputs to allow the current strategy

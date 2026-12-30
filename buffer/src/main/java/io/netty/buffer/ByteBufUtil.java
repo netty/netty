@@ -860,12 +860,19 @@ public final class ByteBufUtil {
      * Encode a {@link CharSequence} in <a href="https://en.wikipedia.org/wiki/UTF-8">UTF-8</a> and write
      * it into {@code reserveBytes} of a {@link ByteBuf}.
      * <p>
-     * The {@code reserveBytes} must be computed (ie eagerly using {@link #utf8MaxBytes(CharSequence)}
-     * or exactly with {@link #utf8Bytes(CharSequence)}) to ensure this method to not fail: for performance reasons
-     * the index checks will be performed using just {@code reserveBytes}.<br>
+     * The {@code reserveBytes} should be computed (ie eagerly using {@link #utf8MaxBytes(CharSequence)}
+     * or exactly with {@link #utf8Bytes(CharSequence)}): for performance reasons the buffer is made writable for
+     * {@code reserveBytes} first. If the encoded bytes may not fit, they are counted and the buffer is expanded
+     * further if {@code reserveBytes} is too small. The chars of {@code seq} must not change while it is written,
+     * otherwise more bytes than were counted may be written.<br>
      * This method returns the actual number of bytes written.
+     *
+     * @throws IllegalArgumentException if {@code reserveBytes} is negative
+     * @throws IndexOutOfBoundsException if the buffer can not be expanded to fit {@code reserveBytes} or the encoded
+     * bytes
      */
     public static int reserveAndWriteUtf8(ByteBuf buf, CharSequence seq, int reserveBytes) {
+        checkPositiveOrZero(reserveBytes, "reserveBytes");
         return reserveAndWriteUtf8Seq(buf, seq, 0, seq.length(), reserveBytes);
     }
 
@@ -875,8 +882,12 @@ public final class ByteBufUtil {
      * subsequence object allocation if possible.
      *
      * @return actual number of bytes written
+     * @throws IllegalArgumentException if {@code reserveBytes} is negative
+     * @throws IndexOutOfBoundsException if the buffer can not be expanded to fit {@code reserveBytes} or the encoded
+     * bytes
      */
     public static int reserveAndWriteUtf8(ByteBuf buf, CharSequence seq, int start, int end, int reserveBytes) {
+        checkPositiveOrZero(reserveBytes, "reserveBytes");
         return reserveAndWriteUtf8Seq(buf, checkCharSequenceBounds(seq, start, end), start, end, reserveBytes);
     }
 
@@ -888,7 +899,26 @@ public final class ByteBufUtil {
             } else if (buf instanceof AbstractByteBuf) {
                 AbstractByteBuf byteBuf = (AbstractByteBuf) buf;
                 byteBuf.ensureWritable0(reserveBytes);
-                int written = writeUtf8(byteBuf, byteBuf.writerIndex, reserveBytes, seq, start, end);
+                // The fast-path writers do not check bounds, so the encoded bytes must fit even if reserveBytes is
+                // too small. Only count the bytes if the worst case does not fit already.
+                int length = end - start;
+                if ((long) byteBuf.capacity() - byteBuf.writerIndex < (long) length * MAX_BYTES_PER_CHAR_UTF8) {
+                    if (length > Integer.MAX_VALUE / MAX_BYTES_PER_CHAR_UTF8 && !(seq instanceof AsciiString)) {
+                        // The count could overflow, so use the slow path, which checks the bounds. The count of an
+                        // AsciiString can not overflow, and the slow path would encode its bytes differently.
+                        byte[] bytes = seq.subSequence(start, end).toString().getBytes(CharsetUtil.UTF_8);
+                        byteBuf.writeBytes(bytes);
+                        return bytes.length;
+                    }
+                    int bytes = utf8ByteCount(seq, start, end);
+                    if (bytes > reserveBytes) {
+                        byteBuf.ensureWritable0(bytes);
+                    }
+                }
+                // The encoded bytes fit into the writable bytes now. Pass all of them as some writers use the
+                // reserved bytes as their limit.
+                int written = writeUtf8(byteBuf, byteBuf.writerIndex, byteBuf.capacity() - byteBuf.writerIndex,
+                        seq, start, end);
                 byteBuf.writerIndex += written;
                 return written;
             } else if (buf instanceof WrappedByteBuf) {
@@ -1145,9 +1175,18 @@ public final class ByteBufUtil {
 
     /**
      * Returns max bytes length of UTF8 character sequence of the given length.
+     * <p>
+     * The result overflows if {@code seqLength} is greater than {@code Integer.MAX_VALUE / 3}.
      */
     public static int utf8MaxBytes(final int seqLength) {
         return seqLength * MAX_BYTES_PER_CHAR_UTF8;
+    }
+
+    /**
+     * Returns {@code true} if {@link #utf8MaxBytes(CharSequence)} does not overflow for {@code seq}.
+     */
+    static boolean isUtf8MaxBytesInRange(CharSequence seq) {
+        return seq instanceof AsciiString || seq.length() <= Integer.MAX_VALUE / MAX_BYTES_PER_CHAR_UTF8;
     }
 
     /**

@@ -29,6 +29,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -525,17 +526,58 @@ public class HaProxyMessageEncoderTest {
         });
     }
 
-    @Test
-    public void testInvalidIpV6Address() {
-        final String invalidIpv6Address = "2001:0db8:85a3:0000:0000:8a2e:0370:73345";
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "2001:0db8:85a3:0000:0000:8a2e:0370:73345",
+            "fe80::1%eth0",
+            "::1%\r\nPROXY TCP4 10.0.0.1 10.0.0.2 1234 80",
+            "::1%a b"
+    })
+    public void testInvalidIpV6Address(String invalidIpv6Address) {
+        String fineIpv6Address = "1050:0:0:0:5:600:300c:326b";
         assertThrows(IllegalArgumentException.class, new Executable() {
             @Override
             public void execute() {
                 new HAProxyMessage(
                         HAProxyProtocolVersion.V1, HAProxyCommand.PROXY, HAProxyProxiedProtocol.TCP6,
-                        invalidIpv6Address, "1050:0:0:0:5:600:300c:326b", 56324, 443);
+                        invalidIpv6Address, fineIpv6Address, 56324, 443);
             }
         });
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new HAProxyMessage(
+                        HAProxyProtocolVersion.V1, HAProxyCommand.PROXY, HAProxyProxiedProtocol.TCP6,
+                        fineIpv6Address, invalidIpv6Address, 56324, 443);
+            }
+        });
+    }
+
+    @Test
+    public void testV1IpV6ZoneIdIsFineInV2() throws Exception {
+        String sourceAddress = "fe80::1";
+        String destinationAddress = "::1";
+        EmbeddedChannel ch = new EmbeddedChannel(INSTANCE);
+
+        HAProxyMessage message = new HAProxyMessage(
+                HAProxyProtocolVersion.V2, HAProxyCommand.PROXY, HAProxyProxiedProtocol.TCP6,
+                sourceAddress + "%eth0", destinationAddress + "%\r\nPROXY TCP4 10.0.0.1 10.0.0.2 1234 80",
+                56324, 443);
+        assertTrue(ch.writeOutbound(message));
+
+        ByteBuf byteBuf = ch.readOutbound();
+
+        // the zone ids are dropped, only the addresses are encoded
+        assertEquals(V2_HEADER_BYTES_LENGTH + IPv6_ADDRESS_BYTES_LENGTH, byteBuf.readableBytes());
+        assertEquals(IPv6_ADDRESS_BYTES_LENGTH, byteBuf.getUnsignedShort(14));
+        assertArrayEquals(InetAddress.getByName(sourceAddress).getAddress(), ByteBufUtil.getBytes(byteBuf, 16, 16));
+        assertArrayEquals(InetAddress.getByName(destinationAddress).getAddress(),
+                ByteBufUtil.getBytes(byteBuf, 32, 16));
+        assertEquals(56324, byteBuf.getUnsignedShort(48));
+        assertEquals(443, byteBuf.getUnsignedShort(50));
+
+        byteBuf.release();
+        assertFalse(ch.finish());
     }
 
     @Test

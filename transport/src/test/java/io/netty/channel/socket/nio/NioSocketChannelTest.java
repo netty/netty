@@ -61,6 +61,7 @@ import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -114,7 +115,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             } else {
                 channel.unsafe().closeForcibly();
             }
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -122,6 +123,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
      * Reproduces the issue #1600
      */
     @Test
+    @Timeout(30)
     public void testFlushCloseReentrance() throws Exception {
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
         try {
@@ -164,6 +166,9 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             ChannelFuture f2 = futures.poll();
             ChannelFuture f3 = futures.poll();
             assertTrue(f1.isSuccess());
+            // The socket is closed before the pending writes are failed on the EventLoop, so wait for the futures.
+            f2.awaitUninterruptibly();
+            f3.awaitUninterruptibly();
             assertTrue(f2.isDone());
             assertFalse(f2.isSuccess());
             assertInstanceOf(ClosedChannelException.class, f2.cause());
@@ -171,7 +176,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             assertFalse(f3.isSuccess());
             assertInstanceOf(ClosedChannelException.class, f3.cause());
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -210,7 +215,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
 
             s.close();
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -299,7 +304,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             bootstrap.handler(new ChannelInboundHandlerAdapter());
             cc = bootstrap.connect(sc.localAddress()).syncUninterruptibly().channel();
             cc.writeAndFlush(Unpooled.wrappedBuffer(bytes)).syncUninterruptibly();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             eventLoopCheck.sync();
         } finally {
             if (cc != null) {
@@ -308,7 +313,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             if (sc != null) {
                 sc.close();
             }
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
@@ -344,7 +349,7 @@ public class NioSocketChannelTest extends AbstractNioChannelTest<NioSocketChanne
             } catch (IOException ignore) {
                 // ignore
             }
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync();
         }
     }
 
