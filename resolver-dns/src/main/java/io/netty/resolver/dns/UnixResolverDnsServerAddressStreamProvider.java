@@ -187,6 +187,7 @@ public final class UnixResolverDnsServerAddressStreamProvider implements DnsServ
                                 throw new IllegalArgumentException("error parsing label " + NAMESERVER_ROW_LABEL +
                                         " in file " + etcResolverFile + ". value: " + line);
                             }
+                            int nameserverPort = port;
                             String maybeIP;
                             int x = indexOfWhiteSpace(line, i);
                             if (x == -1) {
@@ -208,10 +209,10 @@ public final class UnixResolverDnsServerAddressStreamProvider implements DnsServ
                                     throw new IllegalArgumentException("error parsing label " + NAMESERVER_ROW_LABEL +
                                             " in file " + etcResolverFile + ". invalid IP value: " + line);
                                 }
-                                port = Integer.parseInt(maybeIP.substring(i + 1));
+                                nameserverPort = Integer.parseInt(maybeIP.substring(i + 1));
                                 maybeIP = maybeIP.substring(0, i);
                             }
-                            InetSocketAddress addr = SocketUtils.socketAddress(maybeIP, port);
+                            InetSocketAddress addr = SocketUtils.socketAddress(maybeIP, nameserverPort);
                             // Check if the address is resolved and only if this is the case use it. Otherwise just
                             // ignore it. This is needed to filter out invalid entries, as if for example an ipv6
                             // address is used with a scope that represent a network interface that does not exists
