@@ -1606,6 +1606,22 @@
                   <classQualifiedName>io.netty.handler.codec.quic.QuicCodecBuilder</classQualifiedName>
                   <justification>QuicCodecBuilder can't be extended outside of its package, as all its constructors are package-private.</justification>
                 </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.class.nonFinalClassInheritsFromNewClass</code>
+                  <old>class io.netty.handler.codec.compression.Bzip2Encoder</old>
+                  <new>class io.netty.handler.codec.compression.Bzip2Encoder</new>
+                  <superClass>io.netty.handler.codec.compression.BufferingEncoder</superClass>
+                  <justification>BufferingEncoder is package-private and only an implementation detail of the encoder, the public API of Bzip2Encoder is unchanged.</justification>
+                </item>
+                <item>
+                  <ignore>true</ignore>
+                  <code>java.class.nonFinalClassInheritsFromNewClass</code>
+                  <old>class io.netty.handler.codec.compression.Lz4FrameEncoder</old>
+                  <new>class io.netty.handler.codec.compression.Lz4FrameEncoder</new>
+                  <superClass>io.netty.handler.codec.compression.BufferingEncoder</superClass>
+                  <justification>BufferingEncoder is package-private and only an implementation detail of the encoder, the public API of Lz4FrameEncoder is unchanged.</justification>
+                </item>
               </differences>
             </revapi.differences>
           </analysisConfiguration>
