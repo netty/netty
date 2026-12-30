@@ -154,7 +154,7 @@ public class SslHandlerTest {
                 failureRef.compareAndSet(null, future.cause());
                 writeCauseLatch.countDown();
             });
-            writeLatch.await();
+            assertTrue(writeLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for writeLatch");
 
             // Simulate failing the SslHandler non-application writes after there are applications writes queued.
             ChannelPromise promiseToFail;
@@ -162,7 +162,7 @@ public class SslHandlerTest {
                 promiseToFail.setFailure(new RuntimeException("fake exception"));
             }
 
-            writeCauseLatch.await();
+            assertTrue(writeCauseLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for writeCauseLatch");
             Throwable writeCause = failureRef.get();
             assertNotNull(writeCause);
             assertInstanceOf(SSLException.class, writeCause);
@@ -263,11 +263,11 @@ public class SslHandlerTest {
 
         EmbeddedChannel ch = new EmbeddedChannel(handler);
         try {
-            while (!handler.handshakeFuture().isDone()) {
-                Thread.sleep(10);
-                // We need to run all pending tasks as the handshake timeout is scheduled on the EventLoop.
-                ch.runPendingTasks();
-            }
+            // The handshake timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+            ch.freezeTime();
+            ch.advanceTimeBy(1, TimeUnit.MINUTES);
+            ch.runPendingTasks();
+            assertTrue(handler.handshakeFuture().isDone());
 
             handler.handshakeFuture().syncUninterruptibly();
         } finally {
@@ -299,12 +299,12 @@ public class SslHandlerTest {
         ch.pipeline().remove(handler);
 
         try {
-            while (!handler.handshakeFuture().isDone() || handshakeRef.get() == null
-                    || !handler.sslCloseFuture().isDone() || closeRef.get() == null) {
-                Thread.sleep(10);
-                // Continue running all pending tasks until we notified for everything.
-                ch.runPendingTasks();
-            }
+            // Run all pending tasks so we are notified for everything.
+            ch.runPendingTasks();
+            assertTrue(handler.handshakeFuture().isDone());
+            assertTrue(handler.sslCloseFuture().isDone());
+            assertNotNull(handshakeRef.get());
+            assertNotNull(closeRef.get());
 
             assertSame(handler.handshakeFuture().cause(), handshakeRef.get());
             assertSame(handler.sslCloseFuture().cause(), closeRef.get());
@@ -657,7 +657,7 @@ public class SslHandlerTest {
 
             serverChannel = sb.bind(new LocalAddress(SslHandlerTest.class)).sync().channel();
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
             SslCompletionEvent evt = (SslCompletionEvent) events.take();
             assertInstanceOf(SslHandshakeCompletionEvent.class, evt);
@@ -671,7 +671,7 @@ public class SslHandlerTest {
             clientChannel.close().sync();
             clientChannel = null;
 
-            latch2.await();
+            assertTrue(latch2.await(60, TimeUnit.SECONDS), "Timed out waiting for latch2");
             evt = (SslCompletionEvent) events.take();
             assertInstanceOf(SslCloseCompletionEvent.class, evt);
             assertInstanceOf(ClosedChannelException.class, evt.cause());

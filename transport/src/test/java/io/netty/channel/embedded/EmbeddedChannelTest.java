@@ -132,6 +132,7 @@ public class EmbeddedChannelTest {
     @Test
     public void testScheduling() throws Exception {
         EmbeddedChannel ch = new EmbeddedChannel(new ChannelInboundHandlerAdapter());
+        ch.freezeTime();
         final CountDownLatch latch = new CountDownLatch(2);
         Future future = ch.eventLoop().schedule(new Runnable() {
             @Override
@@ -142,11 +143,9 @@ public class EmbeddedChannelTest {
         future.addListener((FutureListener) future1 -> latch.countDown());
         long next = ch.runScheduledPendingTasks();
         assertTrue(next > 0);
-        // Sleep for the nanoseconds but also give extra 50ms as the clock my not be very precise and so fail the test
-        // otherwise.
-        Thread.sleep(TimeUnit.NANOSECONDS.toMillis(next) + 50);
+        ch.advanceTimeBy(next, TimeUnit.NANOSECONDS);
         assertEquals(-1, ch.runScheduledPendingTasks());
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
     }
 
     @Test
@@ -179,7 +178,7 @@ public class EmbeddedChannelTest {
         };
         EmbeddedChannel channel = new EmbeddedChannel(handler);
         assertFalse(channel.finish());
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         Throwable cause = error.get();
         if (cause != null) {
             throw cause;
@@ -262,7 +261,7 @@ public class EmbeddedChannelTest {
             }
         });
         action.doRun(channel).syncUninterruptibly();
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
     }
 
     private interface Action {
@@ -422,8 +421,9 @@ public class EmbeddedChannelTest {
         });
         Object msg = new Object();
 
+        channel.freezeTime();
         assertFalse(channel.writeOutbound(msg));
-        Thread.sleep(delay * 2);
+        channel.advanceTimeBy(delay * 2, TimeUnit.MILLISECONDS);
         assertTrue(channel.finish());
         assertSame(msg, channel.readOutbound());
         assertNull(channel.readOutbound());
