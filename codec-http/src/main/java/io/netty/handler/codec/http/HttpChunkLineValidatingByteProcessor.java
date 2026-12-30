@@ -50,16 +50,24 @@ import java.util.BitSet;
  *                  ; "bad" whitespace
  *   VCHAR          =  %x21-7E
  *                  ; visible (printing) characters
+ *   token          = 1*tchar
+ *   tchar          = "!" / "#" / "$" / "%" / "&" / "'" / "*"
+ *                  / "+" / "-" / "." / "^" / "_" / "`" / "|" / "~"
+ *                  / DIGIT / ALPHA
+ *                  ; any VCHAR, except delimiters
  * }</pre>
  */
 final class HttpChunkLineValidatingByteProcessor implements ByteProcessor {
     private static final int SIZE = 0;
-    private static final int CHUNK_EXT_NAME = 1;
-    private static final int CHUNK_EXT_VAL_START = 2;
-    private static final int CHUNK_EXT_VAL_QUOTED = 3;
-    private static final int CHUNK_EXT_VAL_QUOTED_ESCAPE = 4;
-    private static final int CHUNK_EXT_VAL_QUOTED_END = 5;
-    private static final int CHUNK_EXT_VAL_TOKEN = 6;
+    private static final int CHUNK_EXT_NAME_START = 1;
+    private static final int CHUNK_EXT_NAME = 2;
+    private static final int CHUNK_EXT_NAME_END = 3;
+    private static final int CHUNK_EXT_VAL_START = 4;
+    private static final int CHUNK_EXT_VAL_QUOTED = 5;
+    private static final int CHUNK_EXT_VAL_QUOTED_ESCAPE = 6;
+    private static final int CHUNK_EXT_VAL_QUOTED_END = 7;
+    private static final int CHUNK_EXT_VAL_TOKEN = 8;
+    private static final int CHUNK_EXT_VAL_END = 9;
 
     static final class Match extends BitSet {
         private static final long serialVersionUID = 49522994383099834L;
@@ -96,19 +104,29 @@ final class HttpChunkLineValidatingByteProcessor implements ByteProcessor {
     private enum State {
         Size(
                 new Match(SIZE).chars("0123456789abcdefABCDEF \t"),
-                new Match(CHUNK_EXT_NAME).chars(";")),
+                new Match(CHUNK_EXT_NAME_START).chars(";")),
+        ChunkExtNameStart(
+                new Match(CHUNK_EXT_NAME_START).chars(" \t"),
+                new Match(CHUNK_EXT_NAME)
+                        .range(0x21, 0x7E)
+                        .chars("\"(),/:;<=>?@[\\]{}", false)),
         ChunkExtName(
                 new Match(CHUNK_EXT_NAME)
                         .range(0x21, 0x7E)
-                        .chars(" \t")
-                        .chars("(),/:<=>?@[\\]{}", false),
-                new Match(CHUNK_EXT_VAL_START).chars("=")),
+                        .chars("\"(),/:;<=>?@[\\]{}", false),
+                new Match(CHUNK_EXT_NAME_END).chars(" \t"),
+                new Match(CHUNK_EXT_VAL_START).chars("="),
+                new Match(CHUNK_EXT_NAME_START).chars(";")),
+        ChunkExtNameEnd(
+                new Match(CHUNK_EXT_NAME_END).chars(" \t"),
+                new Match(CHUNK_EXT_VAL_START).chars("="),
+                new Match(CHUNK_EXT_NAME_START).chars(";")),
         ChunkExtValStart(
                 new Match(CHUNK_EXT_VAL_START).chars(" \t"),
                 new Match(CHUNK_EXT_VAL_QUOTED).chars("\""),
                 new Match(CHUNK_EXT_VAL_TOKEN)
                         .range(0x21, 0x7E)
-                        .chars("(),/:<=>?@[\\]{}\"", false)),
+                        .chars("\"(),/:;<=>?@[\\]{}", false)),
         ChunkExtValQuoted(
                 new Match(CHUNK_EXT_VAL_QUOTED_ESCAPE).chars("\\"),
                 new Match(CHUNK_EXT_VAL_QUOTED_END).chars("\""),
@@ -123,13 +141,17 @@ final class HttpChunkLineValidatingByteProcessor implements ByteProcessor {
                         .range(0x21, 0x7E)
                         .range(0x80, 0xFF)),
         ChunkExtValQuotedEnd(
-                new Match(CHUNK_EXT_VAL_QUOTED_END).chars("\t "),
-                new Match(CHUNK_EXT_NAME).chars(";")),
+                new Match(CHUNK_EXT_VAL_END).chars("\t "),
+                new Match(CHUNK_EXT_NAME_START).chars(";")),
         ChunkExtValToken(
                 new Match(CHUNK_EXT_VAL_TOKEN)
-                        .range(0x21, 0x7E, true)
-                        .chars("(),/:<=>?@[\\]{};", false),
-                new Match(CHUNK_EXT_NAME).chars(";")),
+                        .range(0x21, 0x7E)
+                        .chars("\"(),/:;<=>?@[\\]{}", false),
+                new Match(CHUNK_EXT_VAL_END).chars("\t "),
+                new Match(CHUNK_EXT_NAME_START).chars(";")),
+        ChunkExtValEnd(
+                new Match(CHUNK_EXT_VAL_END).chars("\t "),
+                new Match(CHUNK_EXT_NAME_START).chars(";")),
         ;
 
         private final Match[] matches;
@@ -164,9 +186,12 @@ final class HttpChunkLineValidatingByteProcessor implements ByteProcessor {
 
     public void finish() {
         switch (state) {
+            case ChunkExtNameStart:
+            case ChunkExtNameEnd:
+            case ChunkExtValStart:
             case ChunkExtValQuoted:
             case ChunkExtValQuotedEscape:
-            case ChunkExtValStart:
+            case ChunkExtValEnd:
                 throw new InvalidChunkExtensionException("Invalid chunk extension");
         }
         // Exhaustiveness check

@@ -1074,6 +1074,77 @@ public class HttpResponseDecoderTest {
         assertFalse(channel.finish()); // And there are no other chunks parsed.
     }
 
+    @ParameterizedTest(name = "[{index}] ''{arguments}''")
+    @ValueSource(strings = {
+            ";", "; ", ";=v", "; =v", ";;", ";a;;b", ";a;", ";a b", ";a\"b", ";a=;b", ";a=",
+            ";a ", ";a\t", ";a=b ", ";a=b\t", ";a=\"b\" ", ";a=b ;", ";a ;", ";a=\"b\" ;" })
+    void mustRejectMalformedChunkExtensions(String extension) {
+        String responseStr = "HTTP/1.1 200 OK\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n" +
+                "1" + extension + "\r\n" +
+                "Y\r\n" +
+                "0\r\n" +
+                "\r\n";
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpResponseDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(responseStr, CharsetUtil.US_ASCII)));
+        HttpResponse response = channel.readInbound();
+        assertFalse(response.decoderResult().isFailure());
+        HttpContent content = channel.readInbound();
+        DecoderResult decoderResult = content.decoderResult();
+        assertTrue(decoderResult.isFailure());
+        assertThat(decoderResult.cause()).isInstanceOf(InvalidChunkExtensionException.class);
+        content.release();
+        assertFalse(channel.finish());
+    }
+
+    @ParameterizedTest(name = "[{index}] ''{arguments}''")
+    @ValueSource(strings = {
+            ";a", "; a", ";a =b", ";a= b", ";a=b;c", "; a=b; c=\"d\" ; e", ";!#$%&'*+-.^_`|~=0",
+            ";a=b ;c", ";a=b ;c=d", ";a=b\t;c", ";a=\"b\" ;c", ";a ;c" })
+    void mustAcceptWellFormedChunkExtensions(String extension) {
+        String responseStr = "HTTP/1.1 200 OK\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n" +
+                "1" + extension + "\r\n" +
+                "Y\r\n" +
+                "0\r\n" +
+                "\r\n";
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpResponseDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(responseStr, CharsetUtil.US_ASCII)));
+        HttpResponse response = channel.readInbound();
+        assertFalse(response.decoderResult().isFailure());
+        HttpContent content = channel.readInbound();
+        assertFalse(content.decoderResult().isFailure());
+        content.release();
+        LastHttpContent last = channel.readInbound();
+        assertFalse(last.decoderResult().isFailure());
+        last.release();
+        assertFalse(channel.finish());
+    }
+
+    @ParameterizedTest(name = "[{index}] ''{arguments}''")
+    @ValueSource(strings = { "1 ", "1\t", "1 2", "1 2;a", " 1;a" })
+    void mustRejectWhitespaceInChunkSize(String sizeLine) {
+        String responseStr = "HTTP/1.1 200 OK\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "\r\n" +
+                sizeLine + "\r\n" +
+                "Y\r\n" +
+                "0\r\n" +
+                "\r\n";
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpResponseDecoder());
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer(responseStr, CharsetUtil.US_ASCII)));
+        HttpResponse response = channel.readInbound();
+        assertFalse(response.decoderResult().isFailure());
+        HttpContent content = channel.readInbound();
+        DecoderResult decoderResult = content.decoderResult();
+        assertTrue(decoderResult.isFailure());
+        assertThat(decoderResult.cause()).isInstanceOf(NumberFormatException.class);
+        content.release();
+        assertFalse(channel.finish());
+    }
+
     @Test
     void mustRejectChunkExtensionsWithLineBreaksInQuotedStrings() throws Exception {
         // See full explanation: https://w4ke.info/2025/10/29/funky-chunks-2.html
