@@ -2584,7 +2584,7 @@ final class AdaptivePoolingAllocator {
                 return rootParent.setBytes(idx(index), in, length);
             }
             byte[] tmp = ByteBufUtil.threadLocalTempArray(length);
-            int readBytes = in.read(tmp, 0, length);
+            int readBytes = ByteBufUtil.readBytes(in, tmp, 0, length);
             if (readBytes <= 0) {
                 return readBytes;
             }

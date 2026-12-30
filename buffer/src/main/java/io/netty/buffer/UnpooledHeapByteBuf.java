@@ -272,8 +272,8 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public int setBytes(int index, InputStream in, int length) throws IOException {
-        ensureAccessible();
-        return in.read(array, index, length);
+        checkIndex(index, length);
+        return ByteBufUtil.readBytes(in, array, index, length);
     }
 
     @Override
