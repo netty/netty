@@ -467,6 +467,13 @@ abstract class AbstractUnpooledSlicedByteBuf extends AbstractDerivedByteBuf {
         }
     }
 
+    @Override
+    void checkMemoryBounds(int index, int length) {
+        int i = idx(index);
+        checkUnwrappedIndex(unwrap(), i, length);
+        unwrap().checkMemoryBounds(i, length);
+    }
+
     /**
      * Returns the index with the needed adjustment.
      */

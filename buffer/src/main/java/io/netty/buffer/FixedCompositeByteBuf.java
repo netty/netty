@@ -660,6 +660,13 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
     }
 
     @Override
+    void checkMemoryBounds(int index, int length) {
+        if (buffers.length == 1) {
+            buffer(0).checkMemoryBounds(index, length);
+        }
+    }
+
+    @Override
     protected void deallocate() {
         for (int i = 0; i < buffers.length; i++) {
              buffer(i).release();

@@ -516,6 +516,7 @@ final class UnsafeByteBufUtil {
         if (isOutOfBounds(dstIndex, length, dst.capacity())) {
             throw new IndexOutOfBoundsException("dstIndex: " + dstIndex);
         }
+        dst.checkMemoryBounds(dstIndex, length);
 
         if (dst.hasMemoryAddress()) {
             PlatformDependent.copyMemory(addr, dst.memoryAddress() + dstIndex, length);
@@ -567,6 +568,7 @@ final class UnsafeByteBufUtil {
         if (isOutOfBounds(srcIndex, length, src.capacity())) {
             throw new IndexOutOfBoundsException("srcIndex: " + srcIndex);
         }
+        src.checkMemoryBounds(srcIndex, length);
 
         if (length != 0) {
             if (src.hasMemoryAddress()) {

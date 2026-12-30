@@ -21,6 +21,8 @@ import io.netty.util.CharsetUtil;
 import io.netty.util.IllegalReferenceCountException;
 import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.ThrowableUtil;
+import org.assertj.core.api.AbstractThrowableAssert;
+import org.assertj.core.api.ThrowableAssert;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -75,6 +77,7 @@ import static io.netty.buffer.Unpooled.unreleasableBuffer;
 import static io.netty.buffer.Unpooled.wrappedBuffer;
 import static io.netty.util.internal.EmptyArrays.EMPTY_BYTES;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -6786,4 +6789,339 @@ public abstract class AbstractByteBufTest {
         }
     }
 
+    @Test
+    public void derivedBufferMustBeBoundedByShrunkParent() {
+        ByteBuf buf = newBuffer(1024).setIndex(0, 1024).setZero(0, 1024);
+        List<ByteBuf> derived = new ArrayList<ByteBuf>();
+        List<ByteBuf> retained = new ArrayList<ByteBuf>();
+        ByteBuf retainedSlice = buf.retainedSlice(0, 1024);
+        ByteBuf retainedDuplicate = buf.retainedDuplicate();
+        retained.add(retainedSlice);
+        retained.add(retainedDuplicate);
+        derived.add(buf.slice(0, 1024));
+        derived.add(buf.slice(0, 1024).slice(0, 1024));
+        derived.add(retainedSlice);
+        derived.add(retainedSlice.slice(0, 1024));
+        derived.add(buf.duplicate());
+        derived.add(retainedDuplicate);
+        derived.add(retainedDuplicate.duplicate());
+        // A composite shares the memory of the unwrapped buffer of its components.
+        CompositeByteBuf composite = Unpooled.compositeBuffer().addComponent(true, buf.retainedSlice(0, 1024));
+        retained.add(composite);
+        derived.add(composite);
+        // A composite of the buffer itself, and a slice of it.
+        CompositeByteBuf compositeOfBuffer = Unpooled.compositeBuffer().addComponent(true, buf.retain());
+        retained.add(compositeOfBuffer);
+        derived.add(compositeOfBuffer);
+        derived.add(compositeOfBuffer.slice(0, 1024));
+        // Read-only buffers, which may fail writes with a ReadOnlyBufferException instead.
+        List<ByteBuf> readOnly = new ArrayList<ByteBuf>();
+        readOnly.add(buf.asReadOnly());
+        readOnly.add(buf.duplicate().asReadOnly());
+        readOnly.add(buf.slice(0, 1024).asReadOnly());
+        CompositeByteBuf compositeOfReadOnly = Unpooled.compositeBuffer()
+                .addComponent(true, buf.retainedSlice(0, 1024).asReadOnly());
+        retained.add(compositeOfReadOnly);
+        readOnly.add(compositeOfReadOnly);
+        try {
+            for (ByteBuf d : derived) {
+                d.setIndex(512, 1024);
+            }
+            for (ByteBuf d : readOnly) {
+                d.setIndex(512, 1024);
+            }
+            try {
+                buf.capacity(16);
+            } catch (UnsupportedOperationException e) {
+                // e.g. a slice can not change its capacity.
+                assumeTrue(false, "capacity(int) is not supported");
+            }
+            for (ByteBuf d : derived) {
+                assertDerivedBufferBoundedByShrunkParent(d, false);
+            }
+            for (ByteBuf d : readOnly) {
+                assertDerivedBufferBoundedByShrunkParent(d, true);
+            }
+        } finally {
+            for (ByteBuf r : retained) {
+                r.release();
+            }
+            buf.release();
+        }
+    }
+
+    private static void assertShrunkParentAccessFails(boolean readOnly, final Executable access) {
+        // An IndexOutOfBoundsException if the index is out of the bounds of the derived buffer, or an
+        // IllegalStateException if it is only out of the bounds of the shrunk parent.
+        AbstractThrowableAssert<?, ? extends Throwable> assertion =
+                assertThatThrownBy(new ThrowableAssert.ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                access.execute();
+            }
+        });
+        if (readOnly) {
+            assertion.isInstanceOfAny(IndexOutOfBoundsException.class, IllegalStateException.class,
+                    ReadOnlyBufferException.class);
+        } else {
+            assertion.isInstanceOfAny(IndexOutOfBoundsException.class, IllegalStateException.class);
+        }
+    }
+
+    private static void assertDerivedBufferBoundedByShrunkParent(final ByteBuf derived, boolean readOnly) {
+        // Within the bounds of the shrunk parent.
+        assertEquals(0, derived.getLong(8));
+        final int index = 512;
+        final Executable[] reads = {
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.getByte(index);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.getShortLE(index);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.getUnsignedMedium(index);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.getInt(index);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.getLongLE(index);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.readByte();
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.readShort();
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.readMediumLE();
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.readIntLE();
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.readLong();
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.indexOf(index, index + 64, (byte) 1);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.forEachByte(index, 64, ByteProcessor.FIND_NON_NUL);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.forEachByteDesc(index, 64, ByteProcessor.FIND_NON_NUL);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.setByte(index, 1);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.setShort(index, 1);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.setMediumLE(index, 1);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.setIntLE(index, 1);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.setLong(index, 1);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.setCharSequence(index, "netty", CharsetUtil.UTF_8);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.setCharSequence(index, "netty", CharsetUtil.US_ASCII);
+                    }
+                },
+                new Executable() {
+                    @Override
+                    public void execute() {
+                        derived.setCharSequence(index, new AsciiString("netty"), CharsetUtil.US_ASCII);
+                    }
+                },
+        };
+        for (Executable read : reads) {
+            assertShrunkParentAccessFails(readOnly, read);
+        }
+        assertEquals(index, derived.readerIndex());
+
+        // Copies between buffers may access the memory of the derived buffer directly.
+        List<ByteBuf> others = new ArrayList<ByteBuf>();
+        others.add(Unpooled.buffer(16));
+        others.add(Unpooled.directBuffer(16));
+        others.add(PooledByteBufAllocator.DEFAULT.heapBuffer(16));
+        others.add(PooledByteBufAllocator.DEFAULT.directBuffer(16));
+        others.add(Unpooled.wrappedBuffer(ByteBuffer.allocate(16).asReadOnlyBuffer()));
+        others.add(Unpooled.wrappedBuffer(ByteBuffer.allocateDirect(16).asReadOnlyBuffer()));
+        try {
+            for (final ByteBuf other : others) {
+                assertShrunkParentAccessFails(readOnly, new Executable() {
+                    @Override
+                    public void execute() {
+                        other.getBytes(0, derived, index, 8);
+                    }
+                });
+                if (!other.isReadOnly()) {
+                    assertShrunkParentAccessFails(readOnly, new Executable() {
+                        @Override
+                        public void execute() {
+                            other.setBytes(0, derived, index, 8);
+                        }
+                    });
+                }
+            }
+        } finally {
+            for (ByteBuf other : others) {
+                other.release();
+            }
+        }
+        assertShrunkParentAccessFails(readOnly, new Executable() {
+            @Override
+            public void execute() {
+                derived.toString(index, 8, CharsetUtil.UTF_8);
+            }
+        });
+        assertShrunkParentAccessFails(readOnly, new Executable() {
+            @Override
+            public void execute() {
+                ByteBufUtil.getBytes(derived, index, 8);
+            }
+        });
+
+        // A slice can not grow, so writes must fail too. A duplicate grows the parent instead.
+        if (derived.capacity() == 1024) {
+            final Executable[] writes = {
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeByte(1);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeShortLE(1);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeMedium(1);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeInt(1);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeLongLE(1);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeZero(8);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeCharSequence("netty", CharsetUtil.UTF_8);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeCharSequence("netty", CharsetUtil.US_ASCII);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            derived.writeCharSequence(new AsciiString("netty"), CharsetUtil.US_ASCII);
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            ByteBufUtil.writeUtf8(derived, "netty");
+                        }
+                    },
+                    new Executable() {
+                        @Override
+                        public void execute() {
+                            ByteBufUtil.writeAscii(derived, "netty");
+                        }
+                    },
+            };
+            for (Executable write : writes) {
+                derived.writerIndex(index);
+                assertShrunkParentAccessFails(readOnly, write);
+            }
+        }
+    }
 }

@@ -993,6 +993,11 @@ public class SwappedByteBuf extends ByteBuf {
     }
 
     @Override
+    void checkMemoryBounds(int index, int length) {
+        buf.checkMemoryBounds(index, length);
+    }
+
+    @Override
     public String toString(Charset charset) {
         return buf.toString(charset);
     }

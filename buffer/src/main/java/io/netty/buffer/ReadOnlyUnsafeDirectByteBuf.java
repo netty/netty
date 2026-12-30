@@ -67,6 +67,7 @@ final class ReadOnlyUnsafeDirectByteBuf extends ReadOnlyByteBufferBuf {
         if (dstIndex < 0 || dstIndex > dst.capacity() - length) {
             throw new IndexOutOfBoundsException("dstIndex: " + dstIndex);
         }
+        dst.checkMemoryBounds(dstIndex, length);
 
         if (dst.hasMemoryAddress()) {
             PlatformDependent.copyMemory(addr(index), dst.memoryAddress() + dstIndex, length);

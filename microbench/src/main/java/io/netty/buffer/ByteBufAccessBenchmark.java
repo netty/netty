@@ -112,6 +112,27 @@ public class ByteBufAccessBenchmark extends AbstractMicrobenchmark {
                 }
             }
         },
+        UNSAFE_DUPLICATE {
+            @Override
+            ByteBuf newBuffer() {
+                return markWriterIndexAtStart(UNSAFE.newBuffer().duplicate());
+            }
+        },
+        UNSAFE_RETAINED_DUPLICATE {
+            @Override
+            ByteBuf newBuffer() {
+                ByteBuf pooledBuffer = PooledByteBufAllocator.DEFAULT.directBuffer(64, 64)
+                        .setIndex(0, 64);
+                if (!(pooledBuffer instanceof PooledUnsafeDirectByteBuf)) {
+                    throw new IllegalStateException("Expected PooledUnsafeDirectByteBuf");
+                }
+                try {
+                    return markWriterIndexAtStart(pooledBuffer.retainedDuplicate());
+                } finally {
+                    pooledBuffer.release();
+                }
+            }
+        },
         HEAP {
             @Override
             ByteBuf newBuffer() {
@@ -137,6 +158,12 @@ public class ByteBufAccessBenchmark extends AbstractMicrobenchmark {
             }
         };
         abstract ByteBuf newBuffer();
+
+        // A duplicate copies the marks of the duplicated buffer, but the benchmarks reset the writerIndex to the start.
+        private static ByteBuf markWriterIndexAtStart(ByteBuf buffer) {
+            int writerIndex = buffer.writerIndex();
+            return buffer.writerIndex(0).markWriterIndex().writerIndex(writerIndex);
+        }
     }
 
     @Param

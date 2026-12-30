@@ -74,6 +74,11 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
     }
 
     @Override
+    void checkMemoryBounds(int index, int length) {
+        unwrap().checkMemoryBounds(index, length);
+    }
+
+    @Override
     public ByteBuffer nioBuffer(int index, int length) {
         return unwrap().nioBuffer(index, length);
     }
@@ -108,9 +113,13 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
         return unwrap().getByte(index);
     }
 
+    // The unchecked accessors of the unwrapped buffer are used, and it may have been shrunk after this duplicate was
+    // created. The readerIndex and writerIndex of this duplicate are not adjusted then, so reads must be checked
+    // against the capacity of the unwrapped buffer. Writes are always checked against the capacity of this
+    // duplicate, which is the capacity of the unwrapped buffer.
     @Override
     protected byte _getByte(int index) {
-        return unwrap()._getByte(index);
+        return unwrap()._getByte(checkUnwrappedIndex(unwrap(), index, 1));
     }
 
     @Override
@@ -120,7 +129,7 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
 
     @Override
     protected short _getShort(int index) {
-        return unwrap()._getShort(index);
+        return unwrap()._getShort(checkUnwrappedIndex(unwrap(), index, 2));
     }
 
     @Override
@@ -130,7 +139,7 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
 
     @Override
     protected short _getShortLE(int index) {
-        return unwrap()._getShortLE(index);
+        return unwrap()._getShortLE(checkUnwrappedIndex(unwrap(), index, 2));
     }
 
     @Override
@@ -140,7 +149,7 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
 
     @Override
     protected int _getUnsignedMedium(int index) {
-        return unwrap()._getUnsignedMedium(index);
+        return unwrap()._getUnsignedMedium(checkUnwrappedIndex(unwrap(), index, 3));
     }
 
     @Override
@@ -150,7 +159,7 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
 
     @Override
     protected int _getUnsignedMediumLE(int index) {
-        return unwrap()._getUnsignedMediumLE(index);
+        return unwrap()._getUnsignedMediumLE(checkUnwrappedIndex(unwrap(), index, 3));
     }
 
     @Override
@@ -160,7 +169,7 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
 
     @Override
     protected int _getInt(int index) {
-        return unwrap()._getInt(index);
+        return unwrap()._getInt(checkUnwrappedIndex(unwrap(), index, 4));
     }
 
     @Override
@@ -170,7 +179,7 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
 
     @Override
     protected int _getIntLE(int index) {
-        return unwrap()._getIntLE(index);
+        return unwrap()._getIntLE(checkUnwrappedIndex(unwrap(), index, 4));
     }
 
     @Override
@@ -180,7 +189,7 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
 
     @Override
     protected long _getLong(int index) {
-        return unwrap()._getLong(index);
+        return unwrap()._getLong(checkUnwrappedIndex(unwrap(), index, 8));
     }
 
     @Override
@@ -190,7 +199,7 @@ final class PooledDuplicatedByteBuf extends AbstractPooledDerivedByteBuf {
 
     @Override
     protected long _getLongLE(int index) {
-        return unwrap()._getLongLE(index);
+        return unwrap()._getLongLE(checkUnwrappedIndex(unwrap(), index, 8));
     }
 
     @Override

@@ -34,93 +34,102 @@ class UnpooledSlicedByteBuf extends AbstractUnpooledSlicedByteBuf {
         return (AbstractByteBuf) super.unwrap();
     }
 
+    /**
+     * Returns the index with the needed adjustment, after checking that it is still in the bounds of the unwrapped
+     * buffer. The unchecked accessors of the unwrapped buffer are used, and it may have been shrunk after this slice
+     * was created.
+     */
+    private int idx(int index, int fieldLength) {
+        return checkUnwrappedIndex(unwrap(), idx(index), fieldLength);
+    }
+
     @Override
     protected byte _getByte(int index) {
-        return unwrap()._getByte(idx(index));
+        return unwrap()._getByte(idx(index, 1));
     }
 
     @Override
     protected short _getShort(int index) {
-        return unwrap()._getShort(idx(index));
+        return unwrap()._getShort(idx(index, 2));
     }
 
     @Override
     protected short _getShortLE(int index) {
-        return unwrap()._getShortLE(idx(index));
+        return unwrap()._getShortLE(idx(index, 2));
     }
 
     @Override
     protected int _getUnsignedMedium(int index) {
-        return unwrap()._getUnsignedMedium(idx(index));
+        return unwrap()._getUnsignedMedium(idx(index, 3));
     }
 
     @Override
     protected int _getUnsignedMediumLE(int index) {
-        return unwrap()._getUnsignedMediumLE(idx(index));
+        return unwrap()._getUnsignedMediumLE(idx(index, 3));
     }
 
     @Override
     protected int _getInt(int index) {
-        return unwrap()._getInt(idx(index));
+        return unwrap()._getInt(idx(index, 4));
     }
 
     @Override
     protected int _getIntLE(int index) {
-        return unwrap()._getIntLE(idx(index));
+        return unwrap()._getIntLE(idx(index, 4));
     }
 
     @Override
     protected long _getLong(int index) {
-        return unwrap()._getLong(idx(index));
+        return unwrap()._getLong(idx(index, 8));
     }
 
     @Override
     protected long _getLongLE(int index) {
-        return unwrap()._getLongLE(idx(index));
+        return unwrap()._getLongLE(idx(index, 8));
     }
 
     @Override
     protected void _setByte(int index, int value) {
-        unwrap()._setByte(idx(index), value);
+        unwrap()._setByte(idx(index, 1), value);
     }
 
     @Override
     protected void _setShort(int index, int value) {
-        unwrap()._setShort(idx(index), value);
+        unwrap()._setShort(idx(index, 2), value);
     }
 
     @Override
     protected void _setShortLE(int index, int value) {
-        unwrap()._setShortLE(idx(index), value);
+        unwrap()._setShortLE(idx(index, 2), value);
     }
 
     @Override
     protected void _setMedium(int index, int value) {
-        unwrap()._setMedium(idx(index), value);
+        unwrap()._setMedium(idx(index, 3), value);
     }
 
     @Override
     protected void _setMediumLE(int index, int value) {
-        unwrap()._setMediumLE(idx(index), value);
+        unwrap()._setMediumLE(idx(index, 3), value);
     }
 
     @Override
     protected void _setInt(int index, int value) {
-        unwrap()._setInt(idx(index), value);
+        unwrap()._setInt(idx(index, 4), value);
     }
 
     @Override
     protected void _setIntLE(int index, int value) {
-        unwrap()._setIntLE(idx(index), value);
+        unwrap()._setIntLE(idx(index, 4), value);
     }
 
     @Override
     protected void _setLong(int index, long value) {
-        unwrap()._setLong(idx(index), value);
+        unwrap()._setLong(idx(index, 8), value);
     }
 
     @Override
     protected void _setLongLE(int index, long value) {
-        unwrap()._setLongLE(idx(index), value);
+        unwrap()._setLongLE(idx(index, 8), value);
     }
 }
