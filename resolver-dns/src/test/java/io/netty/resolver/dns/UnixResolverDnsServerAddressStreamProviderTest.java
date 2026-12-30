@@ -315,4 +315,29 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
     private static void assertHostNameEquals(String expectedHostname, InetSocketAddress next) {
         assertEquals(expectedHostname, next.getHostString(), "unexpected hostname: " + next);
     }
+
+    @Test
+    public void nameserverPortDoesNotAffectOtherNameservers(@TempDir Path tempDir) throws Exception {
+        File f = buildFile(tempDir, "nameserver 127.0.0.2.5353\n" +
+                "nameserver 127.0.0.3\n");
+        UnixResolverDnsServerAddressStreamProvider p =
+                new UnixResolverDnsServerAddressStreamProvider(f, null);
+
+        DnsServerAddressStream stream = p.nameServerAddressStream("somehost");
+        assertEquals(new InetSocketAddress("127.0.0.2", 5353), stream.next());
+        assertEquals(new InetSocketAddress("127.0.0.3", 53), stream.next());
+    }
+
+    @Test
+    public void nameserverPortOverridesPortRow(@TempDir Path tempDir) throws Exception {
+        File f = buildFile(tempDir, "port 5300\n" +
+                "nameserver 127.0.0.2.5353\n" +
+                "nameserver 127.0.0.3\n");
+        UnixResolverDnsServerAddressStreamProvider p =
+                new UnixResolverDnsServerAddressStreamProvider(f, null);
+
+        DnsServerAddressStream stream = p.nameServerAddressStream("somehost");
+        assertEquals(new InetSocketAddress("127.0.0.2", 5353), stream.next());
+        assertEquals(new InetSocketAddress("127.0.0.3", 5300), stream.next());
+    }
 }
