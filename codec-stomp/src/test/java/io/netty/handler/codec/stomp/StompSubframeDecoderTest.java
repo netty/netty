@@ -264,7 +264,7 @@ public class StompSubframeDecoderTest {
             "\uD800\uDC00\uDBFF\uDFFF", // U+10000 and U+10FFFF
             "a\u00E9\u2116\uD83D\uDE00\u2116\u00E9z" // 1 to 4 bytes per character
     })
-    void testFourByteUtf8InHeader(String text) {
+    void testFourByteUtf8InHeader(String text) throws Exception {
         EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(true));
         try {
             String frame = "SEND\n" + text + ':' + text + "\nnext:value\n\n\0";
@@ -280,7 +280,7 @@ public class StompSubframeDecoderTest {
     }
 
     @Test
-    void testInvalidFourByteUtf8InHeader() {
+    void testInvalidFourByteUtf8InHeader() throws Exception {
         EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(true));
         try {
             ByteBuf incoming = Unpooled.buffer();
@@ -302,7 +302,7 @@ public class StompSubframeDecoderTest {
 
     @ParameterizedTest
     @ValueSource(strings = { "C3", "E2", "E284", "F0", "F09F", "F09F98" })
-    void testTruncatedUtf8InHeader(String hex) {
+    void testTruncatedUtf8InHeader(String hex) throws Exception {
         byte[] truncated = StringUtil.decodeHexDump(hex);
         EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(true));
         try {
