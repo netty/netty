@@ -16,6 +16,7 @@
 package io.netty.channel.unix;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelOutboundBuffer.MessageProcessor;
 import io.netty.util.internal.CleanableDirectBuffer;
@@ -26,6 +27,7 @@ import java.nio.ByteOrder;
 
 import static io.netty.channel.unix.Limits.IOV_MAX;
 import static io.netty.channel.unix.Limits.SSIZE_MAX;
+import static io.netty.util.internal.ObjectUtil.checkInRange;
 import static io.netty.util.internal.ObjectUtil.checkPositive;
 import static java.lang.Math.min;
 
@@ -159,17 +161,46 @@ public final class IovArray implements MessageProcessor {
                 return add(memoryAddress, Buffer.memoryAddress(nioBuffer) + nioBuffer.position(), len);
             }
         } else {
-            ByteBuffer[] buffers = buf.nioBuffers(offset, len);
-            for (ByteBuffer nioBuffer : buffers) {
-                final int remaining = nioBuffer.remaining();
-                if (remaining != 0 &&
-                        (!add(memoryAddress, Buffer.memoryAddress(nioBuffer) + nioBuffer.position(), remaining)
-                                || count == IOV_MAX)) {
-                    return false;
-                }
+            if (buf.getClass() == CompositeByteBuf.class && offset == 0 && len == buf.capacity()) {
+                return addComposite((CompositeByteBuf) buf, len);
             }
-            return true;
+            return addBuffers(buf, offset, len);
         }
+    }
+
+    private boolean addComposite(CompositeByteBuf buf, int length) {
+        int offset = 0;
+        for (int i = 0, n = buf.numComponents(); i < n; i++) {
+            // The composite owns the range. Do not use or change the cached slice's reader/writer indices.
+            int end = i + 1 == n ? length : buf.toByteIndex(i + 1);
+            int bytes = end - offset;
+            if (bytes == 0) {
+                continue;
+            }
+            ByteBuf component = buf.internalComponent(i);
+            if (!component.hasMemoryAddress() || component.nioBufferCount() != 1 || component.capacity() < bytes) {
+                // A nested composite may contribute multiple buffers. Only expand the remaining range.
+                return addBuffers(buf, offset, length - offset);
+            }
+            if (!add(memoryAddress, component.memoryAddress(), bytes) || count == IOV_MAX) {
+                return false;
+            }
+            offset = end;
+        }
+        return true;
+    }
+
+    private boolean addBuffers(ByteBuf buf, int offset, int len) {
+        ByteBuffer[] buffers = buf.nioBuffers(offset, len);
+        for (ByteBuffer nioBuffer : buffers) {
+            final int remaining = nioBuffer.remaining();
+            if (remaining != 0 &&
+                    (!add(memoryAddress, Buffer.memoryAddress(nioBuffer) + nioBuffer.position(), remaining)
+                            || count == IOV_MAX)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -223,6 +254,35 @@ public final class IovArray implements MessageProcessor {
             }
         }
         return true;
+    }
+
+    /**
+     * Removes all entries that were added after the first {@code count} entries, so these can be added again in
+     * another way. This doesn't change {@link #maxBytes()} and {@link #maxCount()}.
+     *
+     * @param count the number of entries to keep, as returned by {@link #count()} before the entries were added.
+     */
+    public void truncate(int count) {
+        checkInRange(count, 0, this.count, "count");
+        for (int i = count; i < this.count; i++) {
+            size -= length(i);
+        }
+        this.count = count;
+    }
+
+    /**
+     * Returns the number of bytes of the entry at the given index.
+     */
+    public long length(int index) {
+        final int lengthOffset = idx(index) + ADDRESS_SIZE;
+        if (ADDRESS_SIZE == 8) {
+            // 64bit
+            return PlatformDependent.hasUnsafe() ?
+                    PlatformDependent.getLong(lengthOffset + memoryAddress) : memory.getLong(lengthOffset);
+        }
+        assert ADDRESS_SIZE == 4;
+        return PlatformDependent.hasUnsafe() ?
+                PlatformDependent.getInt(lengthOffset + memoryAddress) : memory.getInt(lengthOffset);
     }
 
     /**

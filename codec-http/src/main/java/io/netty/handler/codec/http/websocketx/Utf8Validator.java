@@ -65,22 +65,36 @@ final class Utf8Validator implements ByteProcessor {
 
     @SuppressWarnings("RedundantFieldInitialization")
     private int state = UTF8_ACCEPT;
-    private int codep;
     private boolean checking;
 
     public void check(ByteBuf buffer) {
-        checking = true;
-        buffer.forEachByte(this);
+        check(buffer, buffer.readerIndex(), buffer.readableBytes());
     }
 
     void check(ByteBuf buffer, int index, int length) {
         checking = true;
-        buffer.forEachByte(index, length, this);
+        final int end = index + length;
+        while (index < end) {
+            if (state == UTF8_ACCEPT) {
+                // We are between code points, so plain ASCII can be skipped 8 bytes at a time.
+                while (end - index >= 8 && (buffer.getLong(index) & 0x8080808080808080L) == 0) {
+                    index += 8;
+                }
+                if (index == end) {
+                    return;
+                }
+            }
+            // process() stops at the end of every multi-byte sequence, so we get back to the fast path above.
+            int stopped = buffer.forEachByte(index, end - index, this);
+            if (stopped == -1) {
+                return;
+            }
+            index = stopped + 1;
+        }
     }
 
     public void finish() {
         checking = false;
-        codep = 0;
         if (state != UTF8_ACCEPT) {
             state = UTF8_ACCEPT;
             throw new CorruptedWebSocketFrameException(
@@ -90,18 +104,14 @@ final class Utf8Validator implements ByteProcessor {
 
     @Override
     public boolean process(byte b) throws Exception {
-        byte type = TYPES[b & 0xFF];
-
-        codep = state != UTF8_ACCEPT ? b & 0x3f | codep << 6 : 0xff >> type & b;
-
-        state = STATES[state + type];
+        state = STATES[state + TYPES[b & 0xFF]];
 
         if (state == UTF8_REJECT) {
             checking = false;
             throw new CorruptedWebSocketFrameException(
                 WebSocketCloseStatus.INVALID_PAYLOAD_DATA, "bytes are not UTF-8");
         }
-        return true;
+        return state != UTF8_ACCEPT || b >= 0;
     }
 
     public boolean isChecking() {

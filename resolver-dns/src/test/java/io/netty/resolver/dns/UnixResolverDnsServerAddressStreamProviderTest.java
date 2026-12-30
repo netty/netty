@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static io.netty.resolver.dns.UnixResolverDnsServerAddressStreamProvider.parseEtcResolverOptions;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class UnixResolverDnsServerAddressStreamProviderTest {
@@ -197,6 +198,38 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
     }
 
     @Test
+    public void multipleOptionsRowsAreParsed(@TempDir Path tempDir) throws IOException {
+        File f = buildFile(tempDir, "nameserver 127.0.0.11\n" +
+                "options timeout:2 attempts:3\n" +
+                "options ndots:5 attempts:4\n");
+        UnixResolverOptions options = parseEtcResolverOptions(f);
+        assertEquals(2, options.timeout());
+        assertEquals(5, options.ndots());
+        assertEquals(4, options.attempts());
+    }
+
+    @Test
+    public void optionsSeparatedByTabAreParsed(@TempDir Path tempDir) throws IOException {
+        File f = buildFile(tempDir, "nameserver 127.0.0.11\n" +
+                "options\tndots:5\ttimeout:2\n");
+        UnixResolverOptions options = parseEtcResolverOptions(f);
+        assertEquals(5, options.ndots());
+        assertEquals(2, options.timeout());
+    }
+
+    @Test
+    public void rotateOptionSeparatedByTabIsParsed(@TempDir Path tempDir) throws Exception {
+        File f = buildFile(tempDir, "options\trotate\n" +
+                "nameserver 127.0.0.2\n" +
+                "nameserver 127.0.0.3\n");
+        UnixResolverDnsServerAddressStreamProvider p =
+                new UnixResolverDnsServerAddressStreamProvider(f, null);
+
+        assertHostNameEquals("127.0.0.2", p.nameServerAddressStream("").next());
+        assertHostNameEquals("127.0.0.3", p.nameServerAddressStream("").next());
+    }
+
+    @Test
     public void emptyEtcResolverDirectoryDoesNotThrow(@TempDir Path tempDir) throws IOException {
         File f = buildFile(tempDir, "domain linecorp.local\n" +
                            "nameserver 127.0.0.2\n" +
@@ -222,6 +255,17 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
                            "nameserver 127.0.0.2\n");
         List<String> domains = UnixResolverDnsServerAddressStreamProvider.parseEtcResolverSearchDomains(f);
         assertEquals(Collections.singletonList("linecorp.local"), domains);
+    }
+
+    @Test
+    public void searchDomainsWithRootDomain(@TempDir Path tempDir) throws IOException {
+        // systemd-resolved writes "search ." when it knows no search domains. "." must still take precedence over
+        // the domain line, DnsNameResolver drops it later.
+        File f = buildFile(tempDir, "domain linecorp.local\n" +
+                           "search .\n" +
+                           "nameserver 127.0.0.2\n");
+        List<String> domains = UnixResolverDnsServerAddressStreamProvider.parseEtcResolverSearchDomains(f);
+        assertThat(domains).containsExactly(".");
     }
 
     @Test
@@ -302,5 +346,30 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
 
     private static void assertHostNameEquals(String expectedHostname, InetSocketAddress next) {
         assertEquals(expectedHostname, next.getHostString(), "unexpected hostname: " + next);
+    }
+
+    @Test
+    public void nameserverPortDoesNotAffectOtherNameservers(@TempDir Path tempDir) throws Exception {
+        File f = buildFile(tempDir, "nameserver 127.0.0.2.5353\n" +
+                "nameserver 127.0.0.3\n");
+        UnixResolverDnsServerAddressStreamProvider p =
+                new UnixResolverDnsServerAddressStreamProvider(f, null);
+
+        DnsServerAddressStream stream = p.nameServerAddressStream("somehost");
+        assertEquals(new InetSocketAddress("127.0.0.2", 5353), stream.next());
+        assertEquals(new InetSocketAddress("127.0.0.3", 53), stream.next());
+    }
+
+    @Test
+    public void nameserverPortOverridesPortRow(@TempDir Path tempDir) throws Exception {
+        File f = buildFile(tempDir, "port 5300\n" +
+                "nameserver 127.0.0.2.5353\n" +
+                "nameserver 127.0.0.3\n");
+        UnixResolverDnsServerAddressStreamProvider p =
+                new UnixResolverDnsServerAddressStreamProvider(f, null);
+
+        DnsServerAddressStream stream = p.nameServerAddressStream("somehost");
+        assertEquals(new InetSocketAddress("127.0.0.2", 5353), stream.next());
+        assertEquals(new InetSocketAddress("127.0.0.3", 5300), stream.next());
     }
 }

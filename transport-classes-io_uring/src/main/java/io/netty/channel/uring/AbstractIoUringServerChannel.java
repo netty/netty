@@ -29,6 +29,7 @@ import io.netty.util.internal.CleanableDirectBuffer;
 
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.util.StringJoiner;
 
 import static io.netty.channel.unix.Errors.ERRNO_EAGAIN_NEGATIVE;
 import static io.netty.channel.unix.Errors.ERRNO_EWOULDBLOCK_NEGATIVE;
@@ -134,7 +135,28 @@ abstract class AbstractIoUringServerChannel extends AbstractIoUringChannel imple
     abstract Channel newChildChannel(
             int fd, ByteBuffer acceptedAddressMemory) throws Exception;
 
+    /**
+     * Returns {@code true} if the given (negative) result of an accept is not a failure of the server channel itself,
+     * and so must not be propagated through the pipeline:
+     * <ul>
+     *     <li>{@code EAGAIN} / {@code EWOULDBLOCK}: there was nothing to accept at the moment.</li>
+     *     <li>{@code ECONNABORTED}: the pending connection was aborted by the peer before we could accept it. This
+     *     only concerns that one connection, so we must not fail (and so pause) the server channel.</li>
+     * </ul>
+     */
+    static boolean isTransientAcceptError(int res) {
+        return res == ERRNO_EAGAIN_NEGATIVE || res == ERRNO_EWOULDBLOCK_NEGATIVE ||
+                res == Native.ERRNO_ECONNABORTED_NEGATIVE;
+    }
+
     private final class UringServerChannelUnsafe extends AbstractIoUringChannel.AbstractUringUnsafe {
+
+        @Override
+        void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled) {
+            if (readScheduled) {
+                pending.add(Native.opToStr(Native.IORING_OP_ACCEPT));
+            }
+        }
 
         @Override
         protected int scheduleWriteMultiple(ChannelOutboundBuffer in) {
@@ -199,7 +221,9 @@ abstract class AbstractIoUringServerChannel extends AbstractIoUringChannel imple
             }
 
             // See https://github.com/axboe/liburing/wiki/What's-new-with-io_uring-in-6.10#improvements-for-accept
-            IoUringIoOps ops = IoUringIoOps.newAccept(fd, (byte) 0, 0, ioPrio,
+            // Use SOCK_CLOEXEC like accept4(...) in the other transports, so accepted sockets are not inherited by
+            // child processes. We don't use SOCK_NONBLOCK, as io_uring works with blocking sockets.
+            IoUringIoOps ops = IoUringIoOps.newAccept(fd, (byte) 0, Native.SOCK_CLOEXEC, ioPrio,
                     acceptedAddressMemoryAddress, acceptedAddressLengthMemoryAddress, nextOpsId());
             acceptId = registration.submit(ops);
             if (acceptId == 0) {
@@ -267,8 +291,7 @@ abstract class AbstractIoUringServerChannel extends AbstractIoUringChannel imple
             } else {
                 allocHandle.readComplete();
                 pipeline.fireChannelReadComplete();
-                // Check if we did fail because there was nothing to accept atm.
-                if (res != ERRNO_EAGAIN_NEGATIVE && res != ERRNO_EWOULDBLOCK_NEGATIVE) {
+                if (!isTransientAcceptError(res)) {
                     // Something bad happened. Convert to an exception.
                     pipeline.fireExceptionCaught(Errors.newIOException("io_uring accept", res));
                 }

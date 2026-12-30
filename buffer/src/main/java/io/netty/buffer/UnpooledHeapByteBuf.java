@@ -166,6 +166,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
     @Override
     public ByteBuf getBytes(int index, ByteBuf dst, int dstIndex, int length) {
         checkDstIndex(index, length, dstIndex, dst.capacity());
+        ByteBufUtil.checkNotReadOnly(dst);
         if (dst.hasMemoryAddress() && PlatformDependent.hasUnsafe()) {
             PlatformDependent.copyMemory(array, index, dst.memoryAddress() + dstIndex, length);
         } else if (dst.hasArray()) {
@@ -248,7 +249,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
         if (src.hasMemoryAddress() && PlatformDependent.hasUnsafe()) {
             PlatformDependent.copyMemory(src.memoryAddress() + srcIndex, array, index, length);
         } else  if (src.hasArray()) {
-            setBytes(index, src.array(), src.arrayOffset() + srcIndex, length);
+            System.arraycopy(src.array(), src.arrayOffset() + srcIndex, array, index, length);
         } else {
             src.getBytes(srcIndex, array, index, length);
         }
@@ -271,8 +272,8 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public int setBytes(int index, InputStream in, int length) throws IOException {
-        ensureAccessible();
-        return in.read(array, index, length);
+        checkIndex(index, length);
+        return ByteBufUtil.readBytes(in, array, index, length);
     }
 
     @Override
@@ -335,7 +336,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public short getShort(int index) {
-        ensureAccessible();
+        checkIndex(index, 2);
         return _getShort(index);
     }
 
@@ -346,7 +347,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public short getShortLE(int index) {
-        ensureAccessible();
+        checkIndex(index, 2);
         return _getShortLE(index);
     }
 
@@ -357,7 +358,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public int getUnsignedMedium(int index) {
-        ensureAccessible();
+        checkIndex(index, 3);
         return _getUnsignedMedium(index);
     }
 
@@ -368,7 +369,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public int getUnsignedMediumLE(int index) {
-        ensureAccessible();
+        checkIndex(index, 3);
         return _getUnsignedMediumLE(index);
     }
 
@@ -379,7 +380,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public int getInt(int index) {
-        ensureAccessible();
+        checkIndex(index, 4);
         return _getInt(index);
     }
 
@@ -390,7 +391,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public int getIntLE(int index) {
-        ensureAccessible();
+        checkIndex(index, 4);
         return _getIntLE(index);
     }
 
@@ -401,7 +402,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public long getLong(int index) {
-        ensureAccessible();
+        checkIndex(index, 8);
         return _getLong(index);
     }
 
@@ -412,7 +413,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public long getLongLE(int index) {
-        ensureAccessible();
+        checkIndex(index, 8);
         return _getLongLE(index);
     }
 
@@ -435,7 +436,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public ByteBuf setShort(int index, int value) {
-        ensureAccessible();
+        checkIndex(index, 2);
         _setShort(index, value);
         return this;
     }
@@ -447,7 +448,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public ByteBuf setShortLE(int index, int value) {
-        ensureAccessible();
+        checkIndex(index, 2);
         _setShortLE(index, value);
         return this;
     }
@@ -459,7 +460,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public ByteBuf setMedium(int index, int   value) {
-        ensureAccessible();
+        checkIndex(index, 3);
         _setMedium(index, value);
         return this;
     }
@@ -471,7 +472,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public ByteBuf setMediumLE(int index, int   value) {
-        ensureAccessible();
+        checkIndex(index, 3);
         _setMediumLE(index, value);
         return this;
     }
@@ -483,7 +484,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public ByteBuf setInt(int index, int   value) {
-        ensureAccessible();
+        checkIndex(index, 4);
         _setInt(index, value);
         return this;
     }
@@ -495,7 +496,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public ByteBuf setIntLE(int index, int   value) {
-        ensureAccessible();
+        checkIndex(index, 4);
         _setIntLE(index, value);
         return this;
     }
@@ -507,7 +508,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public ByteBuf setLong(int index, long  value) {
-        ensureAccessible();
+        checkIndex(index, 8);
         _setLong(index, value);
         return this;
     }
@@ -519,7 +520,7 @@ public class UnpooledHeapByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public ByteBuf setLongLE(int index, long  value) {
-        ensureAccessible();
+        checkIndex(index, 8);
         _setLongLE(index, value);
         return this;
     }

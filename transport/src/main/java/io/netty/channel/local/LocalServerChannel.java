@@ -194,6 +194,10 @@ public class LocalServerChannel extends AbstractServerChannel {
                 break;
             }
             handle.incMessagesRead(1);
+            // Accepting reads no bytes. Report one per accepted channel, like the native transports do,
+            // so a user-supplied RecvByteBufAllocator keeps accepting.
+            handle.attemptedBytesRead(1);
+            handle.lastBytesRead(1);
             pipeline.fireChannelRead(m);
         } while (handle.continueReading());
         handle.readComplete();

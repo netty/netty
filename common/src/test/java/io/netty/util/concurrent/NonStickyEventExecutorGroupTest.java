@@ -15,7 +15,6 @@
  */
 package io.netty.util.concurrent;
 
-import io.netty.util.NettyRuntime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
@@ -33,6 +32,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -70,7 +71,8 @@ public class NonStickyEventExecutorGroupTest {
     @MethodSource("data")
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
     public void testOrdering(int maxTaskExecutePerRun) throws Throwable {
-        final int threads = NettyRuntime.availableProcessors() * 2;
+        // Use a fixed number of threads so the test does not behave differently depending on the machine it runs on.
+        final int threads = 8;
         final EventExecutorGroup group = new UnorderedThreadPoolEventExecutor(threads);
         final NonStickyEventExecutorGroup nonStickyGroup = new NonStickyEventExecutorGroup(group, maxTaskExecutePerRun);
         try {
@@ -281,6 +283,87 @@ public class NonStickyEventExecutorGroupTest {
         }
     }
 
+    @Test
+    @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
+    public void testExecuteAfterRejectedSubmission() throws Exception {
+        final UnorderedThreadPoolEventExecutor underlying = new UnorderedThreadPoolEventExecutor(1);
+        try {
+            // Rejects only the first submission, like a bounded executor whose queue is full for a moment.
+            final EventExecutor executor = new NonStickyEventExecutorGroup(
+                    new RejectFirstExecuteEventExecutor(underlying)).next();
+            assertThatThrownBy(() -> executor.execute(() -> { }))
+                    .isInstanceOf(RejectedExecutionException.class);
+
+            final CountDownLatch latch = new CountDownLatch(10);
+            for (int i = 0; i < 10; i++) {
+                executor.execute(latch::countDown);
+            }
+            assertThat(latch.await(5, TimeUnit.SECONDS))
+                    .as("tasks executed after a rejected submission must run")
+                    .isTrue();
+        } finally {
+            underlying.shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+    }
+
+    private static final class RejectFirstExecuteEventExecutor extends AbstractEventExecutor {
+        private final EventExecutor delegate;
+        private final AtomicInteger executeCount = new AtomicInteger();
+
+        RejectFirstExecuteEventExecutor(EventExecutor delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            if (executeCount.incrementAndGet() == 1) {
+                throw new RejectedExecutionException("Simulated queue full");
+            }
+            delegate.execute(command);
+        }
+
+        @Override
+        public boolean inEventLoop(Thread thread) {
+            return delegate.inEventLoop(thread);
+        }
+
+        @Override
+        public boolean isShuttingDown() {
+            return delegate.isShuttingDown();
+        }
+
+        @Override
+        public Future<?> shutdownGracefully(long quietPeriod, long timeout, TimeUnit unit) {
+            return delegate.shutdownGracefully(quietPeriod, timeout, unit);
+        }
+
+        @Override
+        public Future<?> terminationFuture() {
+            return delegate.terminationFuture();
+        }
+
+        @Override
+        @Deprecated
+        public void shutdown() {
+            delegate.shutdown();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return delegate.isShutdown();
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return delegate.isTerminated();
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
+            return delegate.awaitTermination(timeout, unit);
+        }
+    }
+
     private static void execute(EventExecutorGroup group, CountDownLatch startLatch) throws Throwable {
         final EventExecutor executor = group.next();
         assertInstanceOf(OrderedEventExecutor.class, executor);
@@ -289,7 +372,7 @@ public class NonStickyEventExecutorGroupTest {
         int tasks = 10000;
         List<Future<?>> futures = new ArrayList<Future<?>>(tasks);
         final CountDownLatch latch = new CountDownLatch(tasks);
-        startLatch.await();
+        assertTrue(startLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startLatch");
 
         for (int i = 1 ; i <= tasks; i++) {
             final int id = i;
@@ -318,7 +401,7 @@ public class NonStickyEventExecutorGroupTest {
                 }
             }));
         }
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         for (Future<?> future: futures) {
             future.syncUninterruptibly();
         }

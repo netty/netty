@@ -50,6 +50,7 @@ import static io.netty.handler.codec.http2.Http2Stream.State.HALF_CLOSED_REMOTE;
 import static io.netty.handler.codec.http2.Http2Stream.State.RESERVED_LOCAL;
 import static io.netty.handler.codec.http2.Http2TestUtil.newVoidPromise;
 import static io.netty.util.CharsetUtil.UTF_8;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -148,6 +149,12 @@ public class DefaultHttp2ConnectionEncoderTest {
                 return ((ChannelPromise) in.getArguments()[4]).setSuccess();
             }
         }).when(writer).writeGoAway(eq(ctx), anyInt(), anyInt(), any(ByteBuf.class), any(ChannelPromise.class));
+        doAnswer(new Answer<ChannelFuture>() {
+            @Override
+            public ChannelFuture answer(InvocationOnMock in) throws Throwable {
+                return ((ChannelPromise) in.getArguments()[1]).setSuccess();
+            }
+        }).when(writer).writeSettingsAck(eq(ctx), any(ChannelPromise.class));
         writtenData = new ArrayList<String>();
         writtenPadding = new ArrayList<Integer>();
         when(writer.writeData(eq(ctx), anyInt(), any(ByteBuf.class), anyInt(), anyBoolean(),
@@ -277,6 +284,101 @@ public class DefaultHttp2ConnectionEncoderTest {
     }
 
     @Test
+    public void emptyEndStreamShouldNotBeBlockedByOtherStreams() throws Exception {
+        Http2RemoteFlowController flowController = new DefaultHttp2RemoteFlowController(
+                connection, new UniformStreamByteDistributor(connection));
+        connection.remote().flowController(flowController);
+        when(ctx.executor()).thenReturn(ImmediateEventExecutor.INSTANCE);
+        when(channel.isWritable()).thenReturn(true);
+        when(channel.bytesBeforeUnwritable()).thenReturn(Long.MAX_VALUE);
+        flowController.channelHandlerContext(ctx);
+
+        Http2Stream blockedStream = createStream(STREAM_ID, false);
+        Http2Stream endingStream = createStream(PUSH_STREAM_ID, false);
+        Http2Stream paddedStream = createStream(6, false);
+        int initialStreamWindow = flowController.windowSize(endingStream);
+        flowController.incrementWindowSize(connection.connectionStream(),
+                -flowController.windowSize(connection.connectionStream()));
+
+        ByteBuf data = dummyData();
+        ChannelPromise dataPromise = newPromise();
+        ChannelPromise paddedPromise = newPromise();
+        ChannelPromise endPromise = newPromise();
+        try {
+            encoder.writeData(ctx, blockedStream.id(), data, 0, false, dataPromise);
+            encoder.writeData(ctx, paddedStream.id(), EMPTY_BUFFER, 1, true, paddedPromise);
+            encoder.writeData(ctx, endingStream.id(), EMPTY_BUFFER, 0, true, endPromise);
+
+            flowController.writePendingBytes();
+
+            assertThat(endPromise.isSuccess()).isTrue();
+            assertThat(dataPromise.isDone()).isFalse();
+            assertThat(paddedPromise.isDone()).isFalse();
+            assertThat(flowController.windowSize(connection.connectionStream())).isZero();
+            assertThat(flowController.windowSize(endingStream)).isEqualTo(initialStreamWindow);
+            verify(writer).writeData(eq(ctx), eq(endingStream.id()), any(ByteBuf.class), eq(0), eq(true),
+                    any(ChannelPromise.class));
+            verify(lifecycleManager).closeStreamLocal(endingStream, endPromise);
+        } finally {
+            blockedStream.close();
+            paddedStream.close();
+            endingStream.close();
+        }
+        assertThat(data.refCnt()).isZero();
+    }
+
+    @Test
+    public void reentrantEmptyEndStreamShouldNotBeBlockedByOtherStreams() throws Exception {
+        final Http2RemoteFlowController flowController = new DefaultHttp2RemoteFlowController(
+                connection, new UniformStreamByteDistributor(connection));
+        connection.remote().flowController(flowController);
+        writer = Http2TestUtil.mockedFrameWriter();
+        encoder = new DefaultHttp2ConnectionEncoder(connection, writer);
+        encoder.lifecycleManager(lifecycleManager);
+        when(ctx.executor()).thenReturn(ImmediateEventExecutor.INSTANCE);
+        when(channel.isWritable()).thenReturn(true);
+        when(channel.bytesBeforeUnwritable()).thenReturn(Long.MAX_VALUE);
+        flowController.channelHandlerContext(ctx);
+
+        Http2Stream blockedStream = createStream(STREAM_ID, false);
+        Http2Stream endingStream = createStream(PUSH_STREAM_ID, false);
+        final Http2Stream addedStream = createStream(6, false);
+        flowController.incrementWindowSize(connection.connectionStream(),
+                -flowController.windowSize(connection.connectionStream()));
+
+        ByteBuf data = dummyData();
+        ChannelPromise dataPromise = newPromise();
+        ChannelPromise endPromise = newPromise();
+        final ChannelPromise addedPromise = newPromise();
+        endPromise.addListener(future -> {
+            if (future.isSuccess()) {
+                encoder.writeData(ctx, addedStream.id(), EMPTY_BUFFER, 0, true, addedPromise);
+                flowController.writePendingBytes();
+            }
+        });
+        try {
+            encoder.writeData(ctx, blockedStream.id(), data, 0, false, dataPromise);
+            encoder.writeData(ctx, endingStream.id(), EMPTY_BUFFER, 0, true, endPromise);
+
+            flowController.writePendingBytes();
+
+            assertThat(endPromise.isSuccess()).isTrue();
+            assertThat(addedPromise.isSuccess()).isTrue();
+            assertThat(dataPromise.isDone()).isFalse();
+            assertThat(flowController.windowSize(connection.connectionStream())).isZero();
+            verify(writer).writeData(eq(ctx), eq(addedStream.id()), any(ByteBuf.class), eq(0), eq(true),
+                    any(ChannelPromise.class));
+            verify(lifecycleManager).closeStreamLocal(addedStream, addedPromise);
+        } finally {
+            blockedStream.close();
+            endingStream.close();
+            addedStream.close();
+            writer.close();
+        }
+        assertThat(data.refCnt()).isZero();
+    }
+
+    @Test
     public void dataFramesShouldMerge() throws Exception {
         createStream(STREAM_ID, false);
         final ByteBuf data = dummyData().retain();
@@ -301,6 +403,28 @@ public class DefaultHttp2ConnectionEncoderTest {
         assertEquals(0, data.refCnt());
         assertTrue(promise1.isSuccess());
         assertTrue(promise2.isSuccess());
+    }
+
+    @Test
+    public void mergedDataFramesShouldCloseStreamOnceTheLastFrameIsWritten() throws Exception {
+        Http2Stream stream = createStream(STREAM_ID, false);
+
+        ChannelPromise promise1 = newPromise();
+        encoder.writeData(ctx, STREAM_ID, dummyData(), 0, false, promise1);
+        ChannelPromise promise2 = newPromise();
+        encoder.writeData(ctx, STREAM_ID, dummyData(), 0, true, promise2);
+
+        List<FlowControlled> capturedWrites = payloadCaptor.getAllValues();
+        FlowControlled mergedPayload = capturedWrites.get(0);
+        assertTrue(mergedPayload.merge(ctx, capturedWrites.get(1)));
+        mergedPayload.write(ctx, 16);
+        assertEquals(0, mergedPayload.size());
+        mergedPayload.writeComplete();
+
+        // The stream must be closed with the promise of the frame that ended it, not with the promise of the first
+        // frame, which may have completed long before the rest of the data was written.
+        verify(lifecycleManager).closeStreamLocal(stream, promise2);
+        verify(lifecycleManager, never()).closeStreamLocal(stream, promise1);
     }
 
     @Test
@@ -1069,5 +1193,34 @@ public class DefaultHttp2ConnectionEncoderTest {
     private static ByteBuf dummyData() {
         // The buffer is purposely 8 bytes so it will even work for a ping frame.
         return wrappedBuffer("abcdefgh".getBytes(UTF_8));
+    }
+
+    @Test
+    public void tooManyOutstandingRemoteSettingsClosesConnection() {
+        when(remoteFlow.channelHandlerContext()).thenReturn(ctx);
+        when(ctx.executor()).thenReturn(ImmediateEventExecutor.INSTANCE);
+
+        for (int i = 0; i < DefaultHttp2ConnectionEncoder.MAX_OUTSTANDING_REMOTE_SETTINGS; i++) {
+            encoder.consumeReceivedSettings(new Http2Settings());
+        }
+        verify(lifecycleManager, never()).onError(any(ChannelHandlerContext.class), anyBoolean(), any(Throwable.class));
+        verify(ctx, never()).close();
+
+        // One more than the configured maximum should be treated as a connection error rather than being queued
+        // without bound.
+        encoder.consumeReceivedSettings(new Http2Settings());
+
+        ArgumentCaptor<Throwable> causeCaptor = ArgumentCaptor.forClass(Throwable.class);
+        verify(lifecycleManager).onError(eq(ctx), eq(false), causeCaptor.capture());
+        verify(ctx).close();
+        assertInstanceOf(Http2Exception.class, causeCaptor.getValue());
+        assertEquals(Http2Error.ENHANCE_YOUR_CALM, ((Http2Exception) causeCaptor.getValue()).error());
+
+        // The queue must not have grown past the configured maximum: draining it should yield exactly that many
+        // acks and no more.
+        for (int i = 0; i < DefaultHttp2ConnectionEncoder.MAX_OUTSTANDING_REMOTE_SETTINGS; i++) {
+            assertTrue(encoder.writeSettingsAck(ctx, newPromise()).isSuccess());
+        }
+        assertFalse(encoder.writeSettingsAck(ctx, newPromise()).isSuccess());
     }
 }

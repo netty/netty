@@ -44,7 +44,7 @@ RUN set -x && \
 
 
 # Downloading and installing SDKMAN!
-RUN curl -s "https://beta.sdkman.io?ci=true" | bash
+RUN curl -fsSL "https://beta.sdkman.io?ci=true" | bash
 
 ARG java_version="8.0.302-zulu"
 ENV JAVA_VERSION=$java_version

@@ -17,7 +17,9 @@ package io.netty.buffer;
 
 import io.netty.util.NettyRuntime;
 import io.netty.util.concurrent.FastThreadLocalThread;
+import io.netty.util.internal.PlatformDependent;
 import io.netty.util.test.DisabledForSlowLeakDetection;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.RepetitionInfo;
 import org.junit.jupiter.api.Test;
@@ -44,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import io.netty.buffer.AbstractByteBufTest.TestGatheringByteChannel;
 
 public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<AdaptiveByteBufAllocator> {
@@ -80,6 +83,45 @@ public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<A
         assertInstanceOf(heapBuffer, AdaptivePoolingAllocator.AdaptiveByteBuf.class);
         assertFalse(heapBuffer.isDirect());
         heapBuffer.release();
+    }
+
+    @Test
+    public void testDirectBufferMemoryAddressFollowsItsSegment() {
+        AdaptiveByteBufAllocator allocator = newAllocator(true);
+        // A direct buffer's address is the chunk's address plus the buffer's offset in the chunk. The second buffer
+        // is likely at an offset above zero.
+        ByteBuf first = allocator.directBuffer(16, 1 << 20);
+        ByteBuf second = allocator.directBuffer(16, 1 << 20);
+        AbstractByteBuf unwrappedSecond = unwrapToAbstractByteBuf(second);
+        try {
+            assumeTrue(first.hasMemoryAddress());
+            assumeTrue(PlatformDependent.hasDirectByteBufferAddress(first.nioBuffer(0, first.capacity())));
+            assertMemoryAddressMatchesTheNioBuffer(first);
+            assertMemoryAddressMatchesTheNioBuffer(second);
+            // growing beyond its segment moves the buffer to another segment, with another address
+            second.ensureWritable(128 * 1024);
+            assertMemoryAddressMatchesTheNioBuffer(second);
+        } finally {
+            first.release();
+            second.release();
+        }
+        // a released buffer has no address
+        assertEquals(0L, unwrappedSecond._memoryAddress());
+    }
+
+    // The NIO buffer's address is computed from the chunk's buffer separately from memoryAddress(), and comparing the
+    // addresses avoids reading memory through a wrong one.
+    private static void assertMemoryAddressMatchesTheNioBuffer(ByteBuf buf) {
+        assertEquals(PlatformDependent.directBufferAddress(buf.nioBuffer(0, buf.capacity())), buf.memoryAddress());
+    }
+
+    // with leak detection, the allocator wraps the AdaptiveByteBuf
+    private static AbstractByteBuf unwrapToAbstractByteBuf(ByteBuf buf) {
+        ByteBuf unwrapped = buf;
+        while (!(unwrapped instanceof AbstractByteBuf)) {
+            unwrapped = unwrapped.unwrap();
+        }
+        return (AbstractByteBuf) unwrapped;
     }
 
     @Override
@@ -249,7 +291,7 @@ public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<A
                 }
             }).start();
         }
-        countDownLatch.await();
+        assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
         Throwable throwable = throwableAtomicReference.get();
         if (throwable != null) {
             fail("Expected no exception, but got", throwable);
@@ -312,6 +354,8 @@ public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<A
         }
     }
 
+    // Allocates about a million buffers, each of which is tracked by the slow leak detector.
+    @DisabledForSlowLeakDetection
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void purgeScanShouldEvictIdleChunks(boolean threadLocal) throws Exception {

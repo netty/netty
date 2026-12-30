@@ -120,18 +120,55 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
     /**
      * Decodes a version 2, binary proxy protocol header.
      *
+     * <p>The header starts at the current reader index and must contain the full
+     * {@code 16 + address information length} bytes. The binary prefix is validated.
+     * On success the reader index is advanced to the end of the header, so trailing
+     * bytes (for example a payload) are left unread. The returned message is
+     * reference-counted and must be released by the caller.
+     *
      * @param header                     a version 2 proxy protocol header
      * @return                           {@link HAProxyMessage} instance
      * @throws HAProxyProtocolException  if any portion of the header is invalid
      */
-    static HAProxyMessage decodeHeader(ByteBuf header) {
+    public static HAProxyMessage decodeHeader(ByteBuf header) {
         ObjectUtil.checkNotNull(header, "header");
 
-        if (header.readableBytes() < 16) {
+        final int start = header.readerIndex();
+        final int readable = header.readableBytes();
+        if (readable < 16) {
             throw new HAProxyProtocolException(
-                    "incomplete header: " + header.readableBytes() + " bytes (expected: 16+ bytes)");
+                    "incomplete header: " + readable + " bytes (expected: 16+ bytes)");
+        }
+        if (!hasBinaryPrefix(header, start)) {
+            throw new HAProxyProtocolException("invalid binary prefix");
         }
 
+        // Per spec, the 15th and 16th bytes contain the address information length.
+        final int headerLength = 16 + header.getUnsignedShort(start + 14);
+        if (readable < headerLength) {
+            throw new HAProxyProtocolException(
+                    "incomplete header: " + readable + " bytes (expected: " + headerLength + " bytes)");
+        }
+
+        final HAProxyMessage message = decodeHeaderFrame(header.slice(start, headerLength));
+        header.readerIndex(start + headerLength);
+        return message;
+    }
+
+    private static boolean hasBinaryPrefix(ByteBuf header, int index) {
+        for (int i = 0; i < HAProxyConstants.BINARY_PREFIX.length; i++) {
+            if (header.getByte(index + i) != HAProxyConstants.BINARY_PREFIX[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Decodes a frame that starts at the binary prefix and contains exactly the header.
+     * The caller is responsible for validating the prefix and bounding the frame.
+     */
+    static HAProxyMessage decodeHeaderFrame(ByteBuf header) {
         // Per spec, the 13th byte is the protocol version and command byte
         header.skipBytes(12);
         final byte verCmdByte = header.readByte();
@@ -299,8 +336,8 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
             throw new HAProxyProtocolException(
                     "Maximum TLV nesting level reached: " + nestingLevel + " (expected: < " + MAX_NESTING_LEVEL + ')');
         }
-        // We need at least 4 bytes for a TLV
-        if (header.readableBytes() < 4) {
+        // We need at least 3 bytes for a TLV: the type and the length, the value may be empty
+        if (header.readableBytes() < 3) {
             return null;
         }
 
@@ -308,14 +345,14 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
         final HAProxyTLV.Type type = HAProxyTLV.Type.typeForByteValue(typeAsByte);
 
         final int length = header.readUnsignedShort();
+        if (length > header.readableBytes()) {
+            throw new HAProxyProtocolException("TLV length must be smaller or equal the readable bytes (" +
+                    header.readableBytes() + ") but was: " + length);
+        }
         switch (type) {
         case PP2_TYPE_SSL:
             if (length < 5) {
                 throw new HAProxyProtocolException("TLV length must be at least 5 but was: " + length);
-            }
-            if (length > header.readableBytes()) {
-                throw new HAProxyProtocolException("TLV length must be smaller or equal the readable bytes (" +
-                        header.readableBytes() + ") but was: " + length);
             }
             // Slice the rawContent but only retain it if we didn't see an error as otherwise we might
             // leak.
@@ -324,7 +361,7 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
             final byte client = byteBuf.readByte();
             final int verify = byteBuf.readInt();
 
-            if (byteBuf.readableBytes() >= 4) {
+            if (byteBuf.readableBytes() >= 3) {
 
                 final List<HAProxyTLV> encapsulatedTlvs = new ArrayList<HAProxyTLV>(4);
                 try {
@@ -334,7 +371,7 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
                             break;
                         }
                         encapsulatedTlvs.add(haProxyTLV);
-                    } while (byteBuf.readableBytes() >= 4);
+                    } while (byteBuf.readableBytes() >= 3);
                 }  catch (Throwable t) {
                     // Release all previously read TLVs before rethrowing as otherwise we would leak.
                     releaseDeep(encapsulatedTlvs);
@@ -360,11 +397,14 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
     /**
      * Decodes a version 1, human-readable proxy protocol header.
      *
+     * <p>The header must not include a trailing CRLF. The returned message is
+     * reference-counted and must be released by the caller.
+     *
      * @param header                     a version 1 proxy protocol header
      * @return                           {@link HAProxyMessage} instance
      * @throws HAProxyProtocolException  if any portion of the header is invalid
      */
-    static HAProxyMessage decodeHeader(String header) {
+    public static HAProxyMessage decodeHeader(String header) {
         if (header == null) {
             throw new HAProxyProtocolException("header");
         }
@@ -460,8 +500,8 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
             throw new IllegalArgumentException("invalid port: " + value, e);
         }
 
-        if (port <= 0 || port > 65535) {
-            throw new IllegalArgumentException("invalid port: " + value + " (expected: 1 ~ 65535)");
+        if (port < 0 || port > 65535) {
+            throw new IllegalArgumentException("invalid port: " + value + " (expected: 0 ~ 65535)");
         }
 
         return port;
@@ -510,7 +550,9 @@ public final class HAProxyMessage extends AbstractReferenceCounted {
                 }
                 break;
             case AF_IPv6:
-                if (!NetUtil.isValidIpV6Address(address)) {
+                // V1 is text-based and its IPv6 addresses cannot carry a zone id.
+                if (!NetUtil.isValidIpV6Address(address) ||
+                        version == HAProxyProtocolVersion.V1 && address.indexOf('%') >= 0) {
                     throw new IllegalArgumentException("invalid IPv6 address: " + address);
                 }
                 break;

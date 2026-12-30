@@ -30,6 +30,7 @@ import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DelimiterBasedFrameDecoderTest {
@@ -131,6 +132,65 @@ public class DelimiterBasedFrameDecoderTest {
         buf2.release();
     }
 
+    @Test
+    public void testMaxLengthFrameWithDelimiterSplitAcrossReads() {
+        EmbeddedChannel ch = new EmbeddedChannel(new DelimiterBasedFrameDecoder(4, ascii("##")));
+        // The frame has maxFrameLength bytes, the first delimiter byte is in the same read.
+        ch.writeInbound(ascii("ABCD#"));
+        ch.writeInbound(ascii("#ok##"));
+        assertFrame(ch, "ABCD");
+        assertFrame(ch, "ok");
+        assertNull(ch.readInbound());
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testDelimiterSplitAcrossReadsWhileDiscarding() {
+        final EmbeddedChannel ch = new EmbeddedChannel(new DelimiterBasedFrameDecoder(4, ascii("##")));
+        // failFast: the exception is raised as soon as the frame is known to be too long.
+        assertThrows(TooLongFrameException.class, () -> ch.writeInbound(ascii("AAAAAAAAAA#")));
+        // The rest of the delimiter ends the discarded frame, the next frame must not be lost.
+        ch.writeInbound(ascii("#ok##"));
+        assertFrame(ch, "ok");
+        assertNull(ch.readInbound());
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testDelimiterSplitAcrossReadsWhileDiscardingNoFailFast() {
+        final EmbeddedChannel ch = new EmbeddedChannel(
+                new DelimiterBasedFrameDecoder(4, true, false, ascii("##")));
+        ch.writeInbound(ascii("AAAAAAAAAA#"));
+        // The exception is raised once the delimiter that ends the too long frame was read.
+        assertThrows(TooLongFrameException.class, () -> ch.writeInbound(ascii("#ok##")));
+        ch.writeInbound(ascii("next##"));
+        assertFrame(ch, "ok");
+        assertFrame(ch, "next");
+        assertNull(ch.readInbound());
+        assertFalse(ch.finish());
+    }
+
+    @Test
+    public void testMaxFrameLengthEnforcedWithDelimiterSplitAcrossReads() {
+        final EmbeddedChannel ch = new EmbeddedChannel(new DelimiterBasedFrameDecoder(4, ascii("##")));
+        // One byte more than maxFrameLength.
+        assertThrows(TooLongFrameException.class, () -> ch.writeInbound(ascii("ABCDE#")));
+        ch.writeInbound(ascii("#ok##"));
+        assertFrame(ch, "ok");
+        assertNull(ch.readInbound());
+        assertFalse(ch.finish());
+    }
+
+    private static ByteBuf ascii(String s) {
+        return Unpooled.copiedBuffer(s, CharsetUtil.US_ASCII);
+    }
+
+    private static void assertFrame(EmbeddedChannel ch, String expected) {
+        ByteBuf frame = ch.readInbound();
+        assertEquals(expected, frame.toString(CharsetUtil.US_ASCII));
+        frame.release();
+    }
+
     /**
      * A multi-byte, non-line delimiter that straddles the resumed-scan boundary must still be
      * found. This guards the scan-offset optimization added to fix the quadratic rescanning of
@@ -177,10 +237,16 @@ public class DelimiterBasedFrameDecoderTest {
     @Timeout(60)
     public void testDripFeedWithoutDelimiterDoesNotScaleQuadratically() {
         // Warm up the JIT so timing isn't dominated by interpretation/compilation.
-        dripFeedNulDelimited(5_000);
+        dripFeedNulDelimited(5000);
 
-        long smallElapsedNanos = dripFeedNulDelimited(25_000);
-        long largeElapsedNanos = dripFeedNulDelimited(200_000);
+        long[] elapsed = measureInterleaved(25000, 200000, new Measurement() {
+            @Override
+            public long run(int size) {
+                return dripFeedNulDelimited(size);
+            }
+        });
+        long smallElapsedNanos = elapsed[0];
+        long largeElapsedNanos = elapsed[1];
 
         double ratio = (double) largeElapsedNanos / Math.max(1, smallElapsedNanos);
         // Linear scaling predicts ~8x for 8x more input; quadratic scaling predicts ~64x.
@@ -198,16 +264,41 @@ public class DelimiterBasedFrameDecoderTest {
     @Timeout(60)
     public void testManyFramesInOneBufferWithMultipleDelimitersDoesNotScaleQuadratically() {
         // Warm up the JIT so timing isn't dominated by interpretation/compilation.
-        decodeAllEmptyFrames(5_000);
+        decodeAllEmptyFrames(5000);
 
-        long smallElapsedNanos = decodeAllEmptyFrames(20_000);
-        long largeElapsedNanos = decodeAllEmptyFrames(160_000);
+        long[] elapsed = measureInterleaved(20000, 160000, new Measurement() {
+            @Override
+            public long run(int size) {
+                return decodeAllEmptyFrames(size);
+            }
+        });
+        long smallElapsedNanos = elapsed[0];
+        long largeElapsedNanos = elapsed[1];
 
         double ratio = (double) largeElapsedNanos / Math.max(1, smallElapsedNanos);
         // Linear scaling predicts ~8x for 8x more input; quadratic scaling predicts ~64x.
         assertTrue(ratio < 24,
                 "runtime scaled by " + ratio + "x for 8x the input; expected roughly linear growth "
                         + "(small=" + smallElapsedNanos + "ns, large=" + largeElapsedNanos + "ns)");
+    }
+
+    private interface Measurement {
+        long run(int size);
+    }
+
+    /**
+     * Runs the small and the large size interleaved for a few rounds and returns the best (minimum) time of each.
+     * Noise such as GC pauses, safepoints, JIT compilation or CPU throttling can only add time, so the minimum is
+     * the most robust estimate, while a quadratic implementation is slow in every round.
+     */
+    private static long[] measureInterleaved(int smallSize, int largeSize, Measurement measurement) {
+        long small = Long.MAX_VALUE;
+        long large = Long.MAX_VALUE;
+        for (int i = 0; i < 5; i++) {
+            small = Math.min(small, measurement.run(smallSize));
+            large = Math.min(large, measurement.run(largeSize));
+        }
+        return new long[] { small, large };
     }
 
     private static long decodeAllEmptyFrames(int byteCount) {

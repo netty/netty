@@ -16,9 +16,6 @@
 name: Build project on RiscV 64
 
 on:
-  push:
-    branches: [ "4.2"]
-
   schedule:
     - cron: '30 1 * * *'  # At 01:30 every day.
 
@@ -26,13 +23,11 @@ on:
   workflow_dispatch:
 
 env:
-  MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Dmaven.wagon.http.pool=false -Dmaven.wagon.http.retryhandler.count=5 -Dmaven.wagon.httpconnectionManager.ttlSeconds=240
+  MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.connectionMaxTtl=240
 
 permissions:
   contents: read
 
-# Cancel running jobs when a new push happens to the same branch as otherwise it will
-# tie up too many resources without providing much value.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -41,50 +36,59 @@ jobs:
   build-riscv64:
     # The host should always be Linux
     runs-on: ubuntu-latest
+    timeout-minutes: 240
 
     name: linux-riscv64-verify-native
     permissions:
       contents: read  # for actions/checkout to fetch code
-      packages: write  # for uraimo/run-on-arch-action to cache docker images
+      packages: read  # for uraimo/run-on-arch-action to pull the cached docker image, it must not be able to push
+    # This job only restores the Maven cache.
+    cache-mode: read
     steps:
       # Pinned to v5.1.0
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
-      # Cache .m2/repository
+      # Resolve dependencies through the Google Maven Central mirror, Central rate-limits the runners.
+      - name: Use Google Maven Central mirror
+        shell: bash
+        run: mkdir -p ~/.m2 && cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+
+      # Restore .m2/repository, it is seeded by ci-maven-cache.yml and never written by this job
       # Pinned to v5.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Restore local Maven repository
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         continue-on-error: true
         with:
           path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
           restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
+            cache-maven-linux-
 
-      - uses: uraimo/run-on-arch-action@v3
+      # Pinned to v3.2.1
+      - uses: uraimo/run-on-arch-action@fa1f3e7de95534497266c7265950b5188355fbfb
         name: Run commands
         id: runcmd
         with:
           arch: riscv64
-          distro: ubuntu20.04
+          distro: ubuntu24.04
 
-          # Not required, but speeds up builds by storing container images in
-          # a GitHub package registry.
+          # Not required, but speeds up builds by using the container image cached in
+          # a GitHub package registry. The token is read-only, so the image is not updated.
           githubToken: ${{ github.token }}
 
           # Mount the .m2/repository
           dockerRunArgs: |
             --volume "/home/runner/.m2/repository/:/root/.m2/repository"
+            --volume "/home/runner/.m2/settings.xml:/root/.m2/settings.xml:ro"
 
           # Install dependencies
           install: |
             apt-get update -q -y
-            apt-get install -q -y openjdk-11-jdk autoconf automake libtool make tar maven git
+            apt-get install -q -y openjdk-25-jdk autoconf automake libtool make tar maven git
 
           # Compile native code and the modules it depend on and run NativeLoadingTest. This is enough to ensure
           # we can load the native module on riscv64
           #
           # Use tcnative.classifier that is empty as we don't support using the shared lib version on ubuntu.
           run: |
-            JAVA_HOME=/usr/lib/jvm/java-11-openjdk-riscv64 ./mvnw -V -B -ntp -pl testsuite-native -am clean package -DskipTests=true -Dcheckstyle.skip=true -DskipNativeTestsuite=false -Dtcnative.classifier=
+            JAVA_HOME=/usr/lib/jvm/java-25-openjdk-riscv64 ./mvnw -V -B -ntp -pl testsuite-native -am clean package -DskipTests=true -Dcheckstyle.skip=true -DskipNativeTestsuite=false -Dtcnative.classifier=

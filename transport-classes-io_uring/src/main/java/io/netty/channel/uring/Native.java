@@ -143,7 +143,11 @@ final class Native {
     static final int POLLIN = NativeStaticallyReferencedJniMethods.pollin();
     static final int POLLOUT = NativeStaticallyReferencedJniMethods.pollout();
     static final int POLLRDHUP = NativeStaticallyReferencedJniMethods.pollrdhup();
+    // POLLERR is always reported by poll, it can't be requested. The value is part of the stable Linux ABI.
+    static final int POLLERR = 0x0008;
+    static final int POLLHUP = 0x0010;
     static final int ERRNO_ECANCELED_NEGATIVE = -NativeStaticallyReferencedJniMethods.ecanceled();
+    static final int ERRNO_ECONNABORTED_NEGATIVE = -NativeStaticallyReferencedJniMethods.econnaborted();
     static final int ERRNO_ETIME_NEGATIVE = -NativeStaticallyReferencedJniMethods.etime();
     static final int ERRNO_NOBUFS_NEGATIVE = -NativeStaticallyReferencedJniMethods.enobufs();
 
@@ -253,7 +257,9 @@ final class Native {
 
     static final int IORING_FEAT_NODROP = 1 << 1;
     static final int IORING_FEAT_SUBMIT_STABLE = 1 << 2;
+    static final int IORING_FEAT_EXT_ARG = 1 << 8;
     static final int IORING_FEAT_RECVSEND_BUNDLE = 1 << 14;
+    static final int IORING_FEAT_MIN_TIMEOUT = 1 << 15;
     static final int IORING_FEAT_NO_IOWAIT = 1 << 17;
 
     static final int IORING_SQ_NEED_WAKEUP = 1 << 0;
@@ -316,7 +322,21 @@ final class Native {
         }
     }
 
+    static String cqeFlagToStr(int flag) {
+        switch (flag) {
+            case IORING_CQE_F_BUFFER: return "IORING_CQE_F_BUFFER";
+            case IORING_CQE_F_MORE: return "IORING_CQE_F_MORE";
+            case IORING_CQE_F_SOCK_NONEMPTY: return "IORING_CQE_F_SOCK_NONEMPTY";
+            case IORING_CQE_F_NOTIF: return "IORING_CQE_F_NOTIF";
+            case IORING_CQE_F_BUF_MORE: return "IORING_CQE_F_BUF_MORE";
+            case IORING_CQE_F_SKIP: return "IORING_CQE_F_SKIP";
+            case IORING_CQE_F_32: return "IORING_CQE_F_32";
+            default: return "[CQE FLAG " + flag + ']';
+        }
+    }
+
     static final int IORING_ENTER_GETEVENTS = NativeStaticallyReferencedJniMethods.ioringEnterGetevents();
+    static final int IORING_ENTER_EXT_ARG = 1 << 3;
     static final int IORING_ENTER_REGISTERED_RING = 1 << 4;
     static final int IORING_ENTER_NO_IOWAIT = 1 << 7;
     static final int IOSQE_ASYNC = NativeStaticallyReferencedJniMethods.iosqeAsync();
@@ -417,6 +437,13 @@ final class Native {
         int cqringFd = (int) values[8];
         int cqringCapacity = (int) values[9];
         int cqeLength = (setupFlags & IORING_SETUP_CQE32) == 0 ? CQE_SIZE : CQE32_SIZE;
+        if (cqArrayAddress - cqringAddress + (long) cqringEntries * cqeLength > cqringSize) {
+            // The mapped completion queue ring does not cover all CQEs, this should never happen.
+            // Fail fast instead of accessing memory outside of the mapping later on.
+            ioUringExit(values[15], (int) values[13], values[17], (int) values[16],
+                    cqringAddress, cqringSize, cqringFd, cqringFd);
+            throw new IllegalStateException("completion queue ring too small: " + cqringSize);
+        }
         boolean extraCqeDataNeeded = (setupFlags & (IORING_SETUP_CQE32 | IORING_SETUP_CQE_MIXED)) != 0;
         CompletionQueue completionQueue = new CompletionQueue(
                 Buffer.wrapMemoryAddressWithNativeOrder(cqkhead, Integer.BYTES),
@@ -490,7 +517,7 @@ final class Native {
     }
 
     static boolean isSendmsgZcSupported(IoUringProbe probe) {
-        // IORING_OP_SENDMSG_ZC Available since 6.0
+        // IORING_OP_SENDMSG_ZC Available since 6.1
         return ioUringProbe(probe, new int[] { Native.IORING_OP_SENDMSG_ZC });
     }
 
@@ -627,7 +654,23 @@ final class Native {
     static native int ioUringBufRingSize(int entries);
     static native int ioUringEnter(int ringFd, int toSubmit, int minComplete, int flags);
 
+    /**
+     * Calls {@code io_uring_enter(...)} with {@code IORING_ENTER_EXT_ARG} and a relative timeout, so the kernel stops
+     * waiting for completions once the timeout expires. {@code IORING_ENTER_EXT_ARG} must be part of the
+     * {@code flags}. Returns {@code 0} instead of {@code -ETIME} if the timeout expired before anything was submitted
+     * or completed. If {@code minWaitUsec} is not {@code 0} it is passed as {@code min_wait_usec}, which is only
+     * supported if {@code IORING_FEAT_MIN_TIMEOUT} is supported.
+     */
+    static native int ioUringEnterWithTimeout(int ringFd, int toSubmit, int minComplete, int flags,
+                                              long timeoutNanos, int minWaitUsec);
+
     static native void eventFdWrite(int fd, long value);
+
+    /**
+     * Reads (and so resets) the counter of the eventfd. Returns {@code 0} on success and {@code -errno} on failure,
+     * which is {@code -EAGAIN} for a non-blocking eventfd if the counter is {@code 0}.
+     */
+    static native int eventFdRead(int fd);
 
     /**
      * Close the given fd, returning {@code 0} on success or the negated {@code errno} on failure. {@code EINTR}
@@ -641,8 +684,14 @@ final class Native {
 
     private static native int getFd0(Object fileChannel);
 
+    static native int duplicateFd(int fd);
+
     static FileDescriptor newBlockingEventFd() {
         return new FileDescriptor(blockingEventFd());
+    }
+
+    static FileDescriptor newNonBlockingEventFd() {
+        return new FileDescriptor(nonBlockingEventFd());
     }
 
     static native void ioUringExit(long submissionQueueArrayAddress, int submissionQueueRingEntries,
@@ -651,6 +700,8 @@ final class Native {
                                           int ringFd, int enterRingFd);
 
     private static native int blockingEventFd();
+
+    private static native int nonBlockingEventFd();
 
     // for testing only!
     static native int createFile(String name);

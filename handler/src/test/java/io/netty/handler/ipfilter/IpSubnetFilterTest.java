@@ -115,7 +115,7 @@ public class IpSubnetFilterTest {
         IpFilterRule filter0 = new IpFilterRule() {
             @Override
             public boolean matches(InetSocketAddress remoteAddress) {
-                return "192.168.57.1".equals(remoteAddress.getHostName());
+                return "192.168.57.1".equals(remoteAddress.getHostString());
             }
 
             @Override
@@ -131,7 +131,7 @@ public class IpSubnetFilterTest {
             protected ChannelFuture channelRejected(ChannelHandlerContext ctx, InetSocketAddress remoteAddress) {
                 assertTrue(ctx.channel().isActive());
                 assertTrue(ctx.channel().isWritable());
-                assertEquals("192.168.57.1", remoteAddress.getHostName());
+                assertEquals("192.168.57.1", remoteAddress.getHostString());
 
                 return ctx.writeAndFlush(Unpooled.wrappedBuffer(message));
             }
@@ -220,6 +220,31 @@ public class IpSubnetFilterTest {
                 new IpSubnetFilter(ipSubnetFilterRuleList));
         assertFalse(ch7.isActive());
         assertTrue(ch7.close().isSuccess());
+    }
+
+    @Test
+    public void testWiderRuleIsKeptForSameNetworkAddress() {
+        // Both rules share the same network address and the narrower one is added first.
+        IpSubnetFilter ipv4Filter = new IpSubnetFilter(buildRejectIP("10.0.0.0", 24), buildRejectIP("10.0.0.0", 8));
+        assertFalse(ipv4Filter.accept(null, newSockAddress("10.0.0.1")));
+        assertFalse(ipv4Filter.accept(null, newSockAddress("10.1.1.2")));
+        assertTrue(ipv4Filter.accept(null, newSockAddress("11.0.0.1")));
+
+        IpSubnetFilter ipv6Filter = new IpSubnetFilter(
+                buildRejectIP("2001:db8::", 64), buildRejectIP("2001:db8::", 32));
+        assertFalse(ipv6Filter.accept(null, newSockAddress("2001:db8::1")));
+        assertFalse(ipv6Filter.accept(null, newSockAddress("2001:db8:1::1")));
+        assertTrue(ipv6Filter.accept(null, newSockAddress("2001:db9::1")));
+    }
+
+    @Test
+    public void testIpv4DefaultRouteIsKeptWithRuleAboveSignBit() {
+        // 192.168.0.0 is negative when stored as an int, 0.0.0.0/0 still has to be ordered before it.
+        IpSubnetFilter filter = new IpSubnetFilter(buildRejectIP("0.0.0.0", 0), buildRejectIP("192.168.0.0", 16));
+        assertFalse(filter.accept(null, newSockAddress("10.1.1.2")));
+        assertFalse(filter.accept(null, newSockAddress("150.1.1.1")));
+        assertFalse(filter.accept(null, newSockAddress("192.168.1.1")));
+        assertFalse(filter.accept(null, newSockAddress("250.1.1.1")));
     }
 
     @Test

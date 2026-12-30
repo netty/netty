@@ -78,6 +78,10 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
     private int alreadyReadChunkSize;
     private LastStompContentSubframe lastContent;
     private long contentLength = -1;
+    // The frame whose command and complete header lines were already consumed, while its header block is still
+    // incomplete. It allows resuming at the first unparsed header line instead of parsing the whole block again
+    // every time ReplayingDecoder replays decode() because more bytes are needed.
+    private StompHeadersSubframe pendingHeaders;
 
     public StompSubframeDecoder() {
         this(DEFAULT_MAX_LINE_LENGTH, DEFAULT_CHUNK_SIZE);
@@ -115,13 +119,22 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                 // Fall through.
             case READ_HEADERS:
                 StompCommand command = StompCommand.UNKNOWN;
-                StompHeadersSubframe frame = null;
+                StompHeadersSubframe frame = pendingHeaders;
                 try {
-                    command = readCommand(in);
-                    frame = new DefaultStompHeadersSubframe(command);
-                    checkpoint(readHeaders(in, frame));
+                    if (frame == null) {
+                        command = readCommand(in);
+                        frame = new DefaultStompHeadersSubframe(command);
+                        headerParser.resetNumHeaders();
+                        pendingHeaders = frame;
+                        // The command line is complete, don't read it again if the headers are incomplete.
+                        checkpoint();
+                    }
+                    State nextState = readHeaders(in, frame);
+                    pendingHeaders = null;
+                    checkpoint(nextState);
                     out.add(frame);
                 } catch (Exception e) {
+                    pendingHeaders = null;
                     if (frame == null) {
                         frame = new DefaultStompHeadersSubframe(command);
                     }
@@ -225,9 +238,6 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
 
     private State readHeaders(ByteBuf buffer, StompHeadersSubframe headersSubframe) {
         StompHeaders headers = headersSubframe.headers();
-        // If the headers were not complete before, ReplayingDecoder parses all of them again,
-        // so count them from zero.
-        headerParser.resetNumHeaders();
         for (;;) {
             boolean headerRead = headerParser.parseHeader(headersSubframe, buffer);
             if (!headerRead) {
@@ -239,6 +249,8 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                 }
                 return State.READ_CONTENT;
             }
+            // The header line is complete: if a later line is incomplete, ReplayingDecoder resumes after this one.
+            checkpoint();
         }
     }
 
@@ -261,7 +273,7 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
         }
     }
 
-    private static void skipControlCharacters(ByteBuf buffer) {
+    private void skipControlCharacters(ByteBuf buffer) {
         byte b;
         for (;;) {
             if (!buffer.isReadable()) {
@@ -272,6 +284,8 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                 buffer.readerIndex(buffer.readerIndex() - 1);
                 break;
             }
+            // Don't skip the already consumed CR / LF again if more bytes are needed.
+            checkpoint();
         }
     }
 
@@ -290,6 +304,8 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
         private int lineLength;
         private char interim;
         private boolean nextRead;
+        private int supplementary;
+        private int supplementaryBytesLeft;
 
         Utf8LineParser(AppendableCharSequence charSeq, int maxLineLength) {
             this.charSeq = checkNotNull(charSeq, "charSeq");
@@ -313,25 +329,34 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
 
         @Override
         public boolean process(byte nextByte) throws Exception {
-            if (nextByte == StompConstants.CR) {
-                interim = 0;
-                nextRead = false;
-                ++lineLength;
-                return true;
-            }
-
             if (nextByte == StompConstants.LF) {
                 return false;
             }
 
+            // Also count CR so a line that only consists of CR bytes can't bypass the limit.
             if (++lineLength > maxLineLength) {
                 throw new TooLongFrameException("An STOMP line is larger than " + maxLineLength + " bytes.");
+            }
+
+            if (nextByte == StompConstants.CR) {
+                clearSequence();
+                return true;
+            }
+
+            if ((nextByte & 0xC0) != 0x80) {
+                replaceIncompleteSequence();
             }
 
             // 1 byte   -   0xxxxxxx                    -  7 bits
             // 2 byte   -   110xxxxx 10xxxxxx           -  11 bits
             // 3 byte   -   1110xxxx 10xxxxxx 10xxxxxx  -  16 bits
-            if (nextRead) {
+            // 4 byte   -   11110xxx 10xxxxxx 10xxxxxx 10xxxxxx  -  21 bits
+            if (supplementaryBytesLeft > 0) {
+                supplementary = supplementary << 6 | nextByte & 0x3F;
+                if (--supplementaryBytesLeft == 0) {
+                    appendSupplementary();
+                }
+            } else if (nextRead) {
                 interim |= (nextByte & 0x3F) << 6;
                 nextRead = false;
             } else if (interim != 0) { // flush 2 or 3 byte
@@ -344,6 +369,10 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                 // The next 1920 characters need two bytes and we can define
                 // a first byte by mask 110xxxxx.
                 interim = (char) ((nextByte & 0x1F) << 6);
+            } else if ((nextByte & 0xF8) == 0xF0) {
+                // Supplementary characters need four bytes and a surrogate pair.
+                supplementary = nextByte & 0x07;
+                supplementaryBytesLeft = 3;
             } else {
                 // The rest of characters need three bytes.
                 interim = (char) ((nextByte & 0x0F) << 12);
@@ -353,6 +382,29 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
             return true;
         }
 
+        protected final void replaceIncompleteSequence() {
+            if (supplementaryBytesLeft > 0 || nextRead || interim != 0) {
+                clearSequence();
+                appendTo(charSeq, '\uFFFD');
+            }
+        }
+
+        private void clearSequence() {
+            interim = 0;
+            nextRead = false;
+            supplementaryBytesLeft = 0;
+        }
+
+        private void appendSupplementary() {
+            if (Character.isSupplementaryCodePoint(supplementary)) {
+                appendTo(charSeq, Character.highSurrogate(supplementary));
+                appendTo(charSeq, Character.lowSurrogate(supplementary));
+            } else {
+                // Overlong encoding or above U+10FFFF.
+                appendTo(charSeq, '\uFFFD');
+            }
+        }
+
         protected void appendTo(AppendableCharSequence charSeq, char chr) {
             charSeq.append(chr);
         }
@@ -360,8 +412,7 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
         protected void reset() {
             charSeq.reset();
             lineLength = 0;
-            interim = 0;
-            nextRead = false;
+            clearSequence();
         }
     }
 
@@ -415,6 +466,7 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
         public boolean process(byte nextByte) throws Exception {
             if (nextByte == StompConstants.COLON) {
                 if (name == null) {
+                    replaceIncompleteSequence();
                     AppendableCharSequence charSeq = charSequence();
                     if (charSeq.length() != 0) {
                         name = charSeq.substring(0, charSeq.length());
@@ -424,7 +476,8 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                     } else {
                         name = StringUtil.EMPTY_STRING;
                     }
-                } else {
+                } else if (shouldUnescape) {
+                    // CONNECT and CONNECTED header values do not escape colons (STOMP 1.2, Value Encoding).
                     valid = false;
                 }
             }

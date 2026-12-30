@@ -81,12 +81,18 @@ public final class SmtpResponseDecoder extends LineBasedFrameDecoder {
         try {
             final int readable = frame.readableBytes();
             final int readerIndex = frame.readerIndex();
-            if (readable < 4) {
+            if (readable < 3) {
                 reset();
                 throw newDecoderException(buffer, readerIndex, readable);
             }
             final int code = parseCode(frame);
-            final int separator = frame.readByte();
+            if (code < 0) {
+                reset();
+                throw newDecoderException(buffer, readerIndex, readable);
+            }
+            // Clients must be prepared for the space to be omitted if no text follows the code.
+            // See https://www.rfc-editor.org/rfc/rfc5321#section-4.2.1
+            final int separator = frame.isReadable() ? frame.readByte() : ' ';
             final CharSequence detail = frame.isReadable() ? frame.toString(CharsetUtil.US_ASCII) : null;
 
             List<CharSequence> details = this.details;
@@ -145,12 +151,17 @@ public final class SmtpResponseDecoder extends LineBasedFrameDecoder {
 
     /**
      * Parses the io.netty.handler.codec.smtp code without any allocation, which is three digits.
+     *
+     * @return the code, or {@code -1} if one of the three bytes is not a digit.
      */
     private static int parseCode(ByteBuf buffer) {
-        final int first = parseNumber(buffer.readByte()) * 100;
-        final int second = parseNumber(buffer.readByte()) * 10;
+        final int first = parseNumber(buffer.readByte());
+        final int second = parseNumber(buffer.readByte());
         final int third = parseNumber(buffer.readByte());
-        return first + second + third;
+        if (first < 0 || second < 0 || third < 0) {
+            return -1;
+        }
+        return first * 100 + second * 10 + third;
     }
 
     private static int parseNumber(byte b) {

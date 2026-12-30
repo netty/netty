@@ -89,8 +89,8 @@ public class BootstrapTest {
 
     @AfterAll
     public static void destroy() {
-        groupA.shutdownGracefully();
-        groupB.shutdownGracefully();
+        groupA.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+        groupB.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
         groupA.terminationFuture().syncUninterruptibly();
         groupB.terminationFuture().syncUninterruptibly();
     }
@@ -256,7 +256,7 @@ public class BootstrapTest {
             assertTrue(queue.take());
             assertTrue(queue.take());
         } finally {
-            group.shutdownGracefully();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
             group.terminationFuture().sync();
         }
     }
@@ -305,7 +305,7 @@ public class BootstrapTest {
             assertTrue(queue.take());
             assertFalse(queue.take());
         } finally {
-            group.shutdownGracefully();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
             group.terminationFuture().sync();
         }
     }
@@ -427,7 +427,7 @@ public class BootstrapTest {
                 connectFuture.channel().close().syncUninterruptibly();
             }
             resolverGroup.close();
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -472,7 +472,7 @@ public class BootstrapTest {
                 connectFuture.channel().close().syncUninterruptibly();
             }
             resolverGroup.close();
-            group.shutdownGracefully().syncUninterruptibly();
+            group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).syncUninterruptibly();
         }
     }
 
@@ -574,7 +574,7 @@ public class BootstrapTest {
 
         bootstrap.register().syncUninterruptibly();
 
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
         // Check the order is the same as what we defined before.
         assertSame(ChannelOption.WRITE_BUFFER_LOW_WATER_MARK, options.take());

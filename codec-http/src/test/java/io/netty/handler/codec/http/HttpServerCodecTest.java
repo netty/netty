@@ -24,12 +24,12 @@ import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class HttpServerCodecTest {
@@ -594,7 +594,13 @@ public class HttpServerCodecTest {
             content = ch.readInbound();
             content.release();
 
-            assertThrows(DecoderException.class, () -> ch.writeInbound(request.retainedDuplicate()));
+            assertThatThrownBy(() -> ch.writeInbound(request.retainedDuplicate()))
+                    .isInstanceOf(DecoderException.class)
+                    .cause()
+                    .isInstanceOf(HttpPipelineDepthExceededException.class)
+                    // the type thrown before the dedicated exception was added
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("maxPipelineDepth exceeded: 2");
 
             // This one will be just discarded
             assertFalse(ch.writeInbound(

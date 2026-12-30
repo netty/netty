@@ -32,7 +32,7 @@ final class IoUringFileRegion implements FileRegion {
 
     final DefaultFileRegion fileRegion;
     private FileDescriptor[] pipe;
-    private int transferred;
+    private long transferred;
     private int pipeLen = -1;
 
     IoUringFileRegion(DefaultFileRegion fileRegion) {
@@ -55,8 +55,8 @@ final class IoUringFileRegion implements FileRegion {
 
     IoUringIoOps spliceToPipe() {
         int fileRegionFd = Native.getFd(fileRegion);
-        int len = (int) (count() - transferred());
-        int offset =  (int) (position() + transferred());
+        int len = (int) Math.min(count() - transferred(), Integer.MAX_VALUE);
+        long offset = position() + transferred();
         return IoUringIoOps.newSplice(
                 fileRegionFd, offset,
                 pipe[1].intValue(), -1L,
@@ -68,6 +68,18 @@ final class IoUringFileRegion implements FileRegion {
                 pipe[0].intValue(), -1L,
                 socket, -1L,
                 len, Native.SPLICE_F_MOVE, SPLICE_TO_SOCKET);
+    }
+
+    String describeSplice() {
+        String stage = pipeLen == -1 ? "file-to-pipe" : "pipe-to-socket";
+        String file = "";
+        try {
+            file = ", fileFd=" + Native.getFd(fileRegion);
+        } catch (RuntimeException ignore) {
+            // The application may have closed the file while the splice was in flight.
+        }
+        return Native.opToStr(Native.IORING_OP_SPLICE) + '(' + stage + file +
+                ", pipeReadFd=" + pipe[0].intValue() + ", pipeWriteFd=" + pipe[1].intValue() + ')';
     }
 
     /**

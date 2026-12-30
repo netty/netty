@@ -38,11 +38,14 @@ open module io.netty.testsuite_jpms.test {
     requires io.netty.transport.classes.epoll;
     requires io.netty.transport.classes.io_uring;
     requires io.netty.resolver.dns.classes.macos;
+    requires io.netty.resolver.dns.classes.windows;
     requires io.netty.resolver.dns;
     requires io.netty.codec.http;
     requires io.netty.codec.http2;
     requires io.netty.codec.http3;
     requires io.netty.codec.classes.quic;
+    requires org.bouncycastle.pkix;
+    requires org.bouncycastle.provider;
     requires org.jboss.marshalling;
 
     requires static org.slf4j;

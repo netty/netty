@@ -2,10 +2,8 @@ FROM --platform=linux/amd64 amazonlinux:2023
 
 ARG java_version=11.0.30-amzn
 ARG aws_lc_version=v1.54.0
-ARG maven_version=3.9.10
 ENV JAVA_VERSION $java_version
 ENV AWS_LC_VERSION $aws_lc_version
-ENV MAVEN_VERSION $maven_version
 
 # install dependencies
 RUN dnf install -yq \
@@ -39,23 +37,33 @@ RUN dnf install -yq \
  zip
 
 # Downloading and installing SDKMAN!
-RUN curl -s "https://beta.sdkman.io?ci=true" | bash
+RUN curl -fsSL "https://beta.sdkman.io?ci=true" | bash
 
-# Installing Java removing some unnecessary SDKMAN files
+# Install Java and remove temporary SDKMAN files
 RUN bash -c "source $HOME/.sdkman/bin/sdkman-init.sh && \
     yes | sdk install java $JAVA_VERSION && \
-    yes | sdk install maven $MAVEN_VERSION && \
     rm -rf $HOME/.sdkman/archives/* && \
     rm -rf $HOME/.sdkman/tmp/*"
 
 RUN echo 'export JAVA_HOME="/root/.sdkman/candidates/java/current"' >> ~/.bashrc
 RUN echo 'export PATH=$JAVA_HOME/bin:$PATH' >> ~/.bashrc
 
-ENV PATH /root/.sdkman/candidates/java/current/bin:/root/.sdkman/candidates/maven/current/bin:$PATH
+ENV PATH=/root/.sdkman/candidates/java/current/bin:$PATH
 ENV JAVA_HOME=/root/.sdkman/candidates/java/current
 
+ARG rustup_version=1.29.1
+ARG rustup_sha256=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71
+ENV RUSTUP_VERSION=$rustup_version
+ENV RUSTUP_SHA256=$rustup_sha256
+ARG rust_version=1.100.0
+ENV RUST_VERSION=$rust_version
+
 # install rust and setup PATH
-RUN curl https://sh.rustup.rs -sSf | sh -s -- -y
+RUN curl -fsSL -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init && \
+    echo "$RUSTUP_SHA256  /tmp/rustup-init" | sha256sum -c - && \
+    chmod +x /tmp/rustup-init && \
+    /tmp/rustup-init -y --default-toolchain $RUST_VERSION && \
+    rm -f /tmp/rustup-init
 RUN echo 'PATH=$PATH:$HOME/.cargo/bin' >> ~/.bashrc
 
 RUN mkdir "$HOME/sources" && \

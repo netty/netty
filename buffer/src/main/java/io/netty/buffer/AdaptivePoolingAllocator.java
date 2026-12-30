@@ -221,6 +221,9 @@ final class AdaptivePoolingAllocator {
     private final FastThreadLocal<MagazineGroup[]> threadLocalGroup;
 
     AdaptivePoolingAllocator(ChunkAllocator chunkAllocator, boolean useCacheForNonEventLoopThreads) {
+        if (PlatformDependent.isJfrEnabled()) {
+            JfrEventRegistration.init();
+        }
         this.chunkAllocator = ObjectUtil.checkNotNull(chunkAllocator, "chunkAllocator");
         chunkRegistry = new ChunkRegistry();
         sizeClassedMagazineGroups = createMagazineGroupSizeClasses(this, false);
@@ -1528,7 +1531,7 @@ final class AdaptivePoolingAllocator {
 
             Chunk nextChunk = NEXT_IN_LINE.get(this);
             if (nextChunk != null && nextChunk != MAGAZINE_FREED
-                    && chunk.remainingCapacity() > nextChunk.remainingCapacity()) {
+                    && chunk.remainingCapacity() > nextChunk.peekRemainingCapacity()) {
                 if (NEXT_IN_LINE.compareAndSet(this, nextChunk, chunk)) {
                     nextChunk.releaseFromMagazine();
                     return;
@@ -1588,6 +1591,8 @@ final class AdaptivePoolingAllocator {
 
     static class Chunk implements ChunkInfo {
         protected final AbstractByteBuf delegate;
+        // the delegate's memory address, or 0 when it has none: it doesn't change while the chunk is in use
+        final long delegateMemoryAddress;
         protected Magazine magazine;
         private final AdaptivePoolingAllocator allocator;
         // Always populate the refCnt field, so HotSpot doesn't emit `null` checks.
@@ -1600,6 +1605,7 @@ final class AdaptivePoolingAllocator {
         Chunk() {
             // Constructor only used by the MAGAZINE_FREED sentinel.
             delegate = null;
+            delegateMemoryAddress = 0L;
             magazine = null;
             allocator = null;
             capacity = 0;
@@ -1608,6 +1614,7 @@ final class AdaptivePoolingAllocator {
 
         Chunk(AbstractByteBuf delegate, Magazine magazine, boolean pooled) {
             this.delegate = delegate;
+            delegateMemoryAddress = delegate.hasMemoryAddress() ? delegate.memoryAddress() : 0L;
             this.pooled = pooled;
             capacity = delegate.capacity();
             attachToMagazine(magazine);
@@ -1646,7 +1653,7 @@ final class AdaptivePoolingAllocator {
          */
         void releaseFromMagazine() {
             // Chunks can be reused before they become empty.
-            // We can therefor put them in the shared queue as soon as the magazine is done with this chunk.
+            // We can therefore put them in the shared queue as soon as the magazine is done with this chunk.
             Magazine mag = magazine;
             detachFromMagazine();
             if (!mag.offerToQueue(this)) {
@@ -1716,6 +1723,11 @@ final class AdaptivePoolingAllocator {
 
         public int remainingCapacity() {
             return capacity - allocatedBytes;
+        }
+
+        /** Like {@link #remainingCapacity()}, but never modifies this chunk: safe without exclusive access. */
+        public int peekRemainingCapacity() {
+            return remainingCapacity();
         }
 
         public boolean hasUnprocessedFreelistEntries() {
@@ -1833,7 +1845,7 @@ final class AdaptivePoolingAllocator {
             }
             allocatedBytes += segmentSize;
             try {
-                buf.init(delegate, this, 0, 0, startIndex, size, startingCapacity, maxCapacity);
+                buf.init(delegate, this, 0, 0, startIndex, size, Math.min(startingCapacity, segmentSize), maxCapacity);
             } catch (Throwable t) {
                 allocatedBytes -= segmentSize;
                 releaseSegmentOffsetIntoFreeList(startIndex);
@@ -1881,23 +1893,37 @@ final class AdaptivePoolingAllocator {
             return free == segments;
         }
 
+        /**
+         * May update {@code allocatedBytes} from the free lists, so only the thread that holds this chunk may call
+         * it. Other threads use {@link #peekRemainingCapacity()}.
+         */
         @Override
         public int remainingCapacity() {
             int remaining = super.remainingCapacity();
             return remaining > segmentSize ? remaining : updateRemainingCapacity(remaining);
         }
 
+        @Override
+        public int peekRemainingCapacity() {
+            int remaining = super.remainingCapacity();
+            return remaining > segmentSize ? remaining : freeSegments() * segmentSize;
+        }
+
         private int updateRemainingCapacity(int snapshotted) {
+            int updated = freeSegments() * segmentSize;
+            if (updated != snapshotted) {
+                allocatedBytes = capacity() - updated;
+            }
+            return updated;
+        }
+
+        private int freeSegments() {
             int freeSegments = externalFreeList.size();
             IntStack localFreeList = this.localFreeList;
             if (localFreeList != null) {
                 freeSegments += localFreeList.size();
             }
-            int updated = freeSegments * segmentSize;
-            if (updated != snapshotted) {
-                allocatedBytes = capacity() - updated;
-            }
-            return updated;
+            return freeSegments;
         }
 
         private void releaseSegmentOffsetIntoFreeList(int startIndex) {
@@ -2116,7 +2142,7 @@ final class AdaptivePoolingAllocator {
                 claims = unreserveMatchingBuddy(index << 1, size, offset, currOffset);
                 siblingIndex = (index << 1) + 1;
             } else {
-                // Must be down the rigth path.
+                // Must be down the right path.
                 claims = unreserveMatchingBuddy((index << 1) + 1, size, offset, currOffset + (currSize >> 1));
                 siblingIndex = index << 1;
             }
@@ -2149,6 +2175,9 @@ final class AdaptivePoolingAllocator {
         // this both act as adjustment and the start index for a free list segment allocation
         private int startIndex;
         private AbstractByteBuf rootParent;
+        // this buffer's memory address, from the root buffer's address that its chunk computed, or 0 when the root
+        // buffer has none, see _memoryAddress()
+        private long memoryAddress;
         Chunk chunk;
         private int length;
         private int maxFastCapacity;
@@ -2171,6 +2200,8 @@ final class AdaptivePoolingAllocator {
             setIndex0(readerIndex, writerIndex);
             hasArray = unwrapped.hasArray();
             hasMemoryAddress = unwrapped.hasMemoryAddress();
+            // the chunk's delegate is the root buffer
+            memoryAddress = hasMemoryAddress ? wrapped.delegateMemoryAddress + startIndex : 0L;
             rootParent = unwrapped;
             tmpNioBuf = null;
 
@@ -2279,13 +2310,18 @@ final class AdaptivePoolingAllocator {
         @Override
         public long memoryAddress() {
             ensureAccessible();
+            if (!hasMemoryAddress) {
+                throw new UnsupportedOperationException();
+            }
             return _memoryAddress();
         }
 
         @Override
         long _memoryAddress() {
-            AbstractByteBuf root = rootParent;
-            return root != null ? root._memoryAddress() + startIndex : 0L;
+            // Use the address kept at init() instead of asking the root buffer, which would check its accessibility
+            // on every call. The root stays accessible while this buffer holds a segment of its chunk. The address is
+            // 0 when the root buffer has none, and after deallocation.
+            return memoryAddress;
         }
 
         @Override
@@ -2467,6 +2503,15 @@ final class AdaptivePoolingAllocator {
 
         @Override
         public ByteBuf setBytes(int index, ByteBuf src, int srcIndex, int length) {
+            if (PlatformDependent.hasUnsafe() && hasMemoryAddress) {
+                // Copies from a source with a memory address or an array without an NIO buffer view of the source,
+                // which src.nioBuffer(...) below would allocate for each copy from a buffer of another kind, such
+                // as a slice or a buffer of another allocator. Without Unsafe, a direct buffer can still have a
+                // memory address (Java 25+), but the copy needs Unsafe; checking hasUnsafe() first lets the JIT
+                // drop this branch then.
+                UnsafeByteBufUtil.setBytes(this, _memoryAddress() + index, index, src, srcIndex, length);
+                return this;
+            }
             checkIndex(index, length);
             if (src instanceof AdaptiveByteBuf && PlatformDependent.javaVersion() >= 16) {
                 AdaptiveByteBuf srcBuf = (AdaptiveByteBuf) src;
@@ -2474,6 +2519,11 @@ final class AdaptivePoolingAllocator {
                 ByteBuffer dstBuffer = rootParent()._internalNioBuffer();
                 ByteBuffer srcBuffer = srcBuf.rootParent()._internalNioBuffer();
                 PlatformDependent.absolutePut(dstBuffer, idx(index), srcBuffer, srcBuf.idx(srcIndex), length);
+            } else if (hasArray) {
+                // The heap buffer of the chunk copies from the source's memory address or array, or lets the source
+                // copy itself into its array, without the NIO buffer view of the source that the fallback below
+                // allocates for each copy, and that a CompositeByteBuf even merges its components into.
+                rootParent().setBytes(idx(index), src, srcIndex, length);
             } else {
                 ByteBuffer tmp = internalNioBuffer();
                 tmp.position(index);
@@ -2539,7 +2589,7 @@ final class AdaptivePoolingAllocator {
                 return rootParent.setBytes(idx(index), in, length);
             }
             byte[] tmp = ByteBufUtil.threadLocalTempArray(length);
-            int readBytes = in.read(tmp, 0, length);
+            int readBytes = ByteBufUtil.readBytes(in, tmp, 0, length);
             if (readBytes <= 0) {
                 return readBytes;
             }
@@ -2573,7 +2623,9 @@ final class AdaptivePoolingAllocator {
         }
 
         private int setCharSequence0(int index, CharSequence sequence, Charset charset, boolean expand) {
-            if (charset.equals(CharsetUtil.UTF_8)) {
+            // utf8MaxBytes(...) overflows for very long sequences, so these use the slow path below which checks the
+            // bounds of the encoded bytes.
+            if (charset.equals(CharsetUtil.UTF_8) && ByteBufUtil.isUtf8MaxBytesInRange(sequence)) {
                 int length = ByteBufUtil.utf8MaxBytes(sequence);
                 if (expand) {
                     ensureWritable0(length);
@@ -2670,6 +2722,8 @@ final class AdaptivePoolingAllocator {
             tmpNioBuf = null;
             chunk = null;
             rootParent = null;
+            memoryAddress = 0L;
+            hasMemoryAddress = false;
             handle.unguardedRecycle(this);
         }
     }

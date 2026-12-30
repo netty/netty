@@ -1308,14 +1308,32 @@ public abstract class SSLEngineTest {
         final ByteBuf clientMessage = Unpooled.copiedBuffer("I am a client".getBytes());
         final ByteBuf serverMessage = Unpooled.copiedBuffer("I am a server".getBytes());
         try {
-            writeAndVerifyReceived(clientMessage.retain(), clientChannel, serverLatch, serverReceiver);
-            writeAndVerifyReceived(serverMessage.retain(), serverConnectedChannel, clientLatch, clientReceiver);
+            writeAndVerifyReceived(clientMessage.retain(), clientChannel, serverReceiver);
+            writeAndVerifyReceived(serverMessage.retain(), serverConnectedChannel, clientReceiver);
             verifyApplicationLevelProtocol(clientChannel, expectedApplicationProtocol);
             verifyApplicationLevelProtocol(serverConnectedChannel, expectedApplicationProtocol);
         } finally {
             clientMessage.release();
             serverMessage.release();
         }
+    }
+
+    /**
+     * Invalidates the {@link SSLSession} and asserts that it is not valid anymore.
+     * <p>
+     * Conscrypt implements {@code invalidate()} by setting the session timeout to {@code 0}, which makes
+     * {@code isValid()} evaluate {@code System.currentTimeMillis() < getCreationTime()}. The creation time is taken
+     * from the native clock, which can be slightly ahead of {@code System.currentTimeMillis()} (for example because of
+     * the coarse clock used by the JVM on Windows). Right after the handshake the session may therefore still look
+     * valid, so wait for the Java clock to catch up with the creation time before invalidating.
+     */
+    private static void invalidateAndAssertInvalid(SSLSession session) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+        while (System.currentTimeMillis() < session.getCreationTime() && System.nanoTime() - deadline < 0) {
+            Thread.yield();
+        }
+        session.invalidate();
+        assertFalse(session.isValid(), () -> "session should be invalid: " + session);
     }
 
     private static void verifyApplicationLevelProtocol(Channel channel, String expectedApplicationProtocol) {
@@ -1333,22 +1351,21 @@ public abstract class SSLEngineTest {
         }
     }
 
-    private static void writeAndVerifyReceived(ByteBuf message, Channel sendChannel, CountDownLatch receiverLatch,
+    private static void writeAndVerifyReceived(ByteBuf message, Channel sendChannel,
                                                MessageReceiver receiver) throws Exception {
         ByteBuf buf = null;
         try {
             assertTrue(sendChannel.writeAndFlush(message.duplicate())
                     .await(10, TimeUnit.SECONDS));
-            receiverLatch.await(10, TimeUnit.SECONDS);
-            assertFalse(receiver.messages.isEmpty());
 
             buf = Unpooled.buffer();
-            ByteBuf buffer = receiver.messages.take();
+            ByteBuf buffer = receiver.messages.poll(10, TimeUnit.SECONDS);
+            assertNotNull(buffer, "no message received");
             for (;;) {
                 buf.writeBytes(buffer);
                 buffer.release();
                 if (buf.readableBytes() < message.readableBytes()) {
-                    buffer = receiver.messages.poll(1, TimeUnit.SECONDS);
+                    buffer = receiver.messages.poll(10, TimeUnit.SECONDS);
                     if (buffer == null) {
                         break;
                     }
@@ -1409,8 +1426,7 @@ public abstract class SSLEngineTest {
 
             SSLSession session = serverEngine.getSession();
             assertTrue(session.isValid(), () -> "session should be valid: " + session);
-            session.invalidate();
-            assertFalse(session.isValid(), () -> "session should be invalid: " + session);
+            invalidateAndAssertInvalid(session);
         } finally {
             cleanupClientSslEngine(clientEngine);
             cleanupServerSslEngine(serverEngine);
@@ -1596,7 +1612,7 @@ public abstract class SSLEngineTest {
                                 clientSslCtx.newHandler(ch.alloc(), delegatingExecutor);
 
                         // The renegotiate is not expected to succeed, so we should stop trying in a timely manner so
-                        // the unit test can terminate relativley quicly.
+                        // the unit test can terminate relativley quickly.
                         sslHandler.setHandshakeTimeout(1, TimeUnit.SECONDS);
                         p.addLast(sslHandler);
                         p.addLast(new ChannelInboundHandlerAdapter() {
@@ -1635,7 +1651,7 @@ public abstract class SSLEngineTest {
         assertTrue(ccf.syncUninterruptibly().isSuccess());
         clientChannel = ccf.channel();
 
-        serverLatch.await();
+        assertTrue(serverLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverLatch");
     }
 
     protected void testEnablingAnAlreadyDisabledSslProtocol(SSLEngineTestParam param,
@@ -3287,8 +3303,7 @@ public abstract class SSLEngineTest {
             byte[] id = ids.nextElement();
             SSLSession session = context.getSession(id);
             if (session != null) {
-                session.invalidate();
-                assertFalse(session.isValid());
+                invalidateAndAssertInvalid(session);
                 assertNull(context.getSession(id));
             }
         }
@@ -3390,10 +3405,16 @@ public abstract class SSLEngineTest {
                     }
                 }
             } else {
-                // Ensure we sleep 1ms in between as getLastAccessedTime() abd getCreationTime() are in milliseconds.
-                // If we don't sleep and execution is very fast we will see test-failures once we go into the
-                // reuse branch.
-                Thread.sleep(1);
+                // getLastAccessedTime() and getCreationTime() are in milliseconds. Always sleep at least 1ms and then
+                // wait until the clock has moved past the creation time. We can't rely on the creation time alone as
+                // with TLSv1.3 getSession() may still return the handshake session while the session that ends up in
+                // the cache (and is later resumed) is created slightly later. Without this we will see test-failures
+                // once we go into the reuse branch.
+                long creationTime = clientEngine.getSession().getCreationTime();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                do {
+                    Thread.sleep(1);
+                } while (System.currentTimeMillis() <= creationTime && System.nanoTime() - deadline < 0);
 
                 clientEngine.getSession().putValue(key, Boolean.TRUE);
             }

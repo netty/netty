@@ -16,12 +16,16 @@
 package io.netty.handler.codec.http3;
 
 import io.netty.handler.codec.http.HttpHeaderNames;
+import io.netty.handler.codec.http.HttpHeaderValidationUtil;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpScheme;
 import io.netty.util.AsciiString;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.function.BiConsumer;
 
+import static io.netty.handler.codec.http3.Http3CodecUtils.isHttpOrHttpsScheme;
 import static io.netty.handler.codec.http3.Http3Headers.PseudoHeaderName.AUTHORITY;
 import static io.netty.handler.codec.http3.Http3Headers.PseudoHeaderName.METHOD;
 import static io.netty.handler.codec.http3.Http3Headers.PseudoHeaderName.PATH;
@@ -130,6 +134,21 @@ final class Http3HeadersSink implements BiConsumer<CharSequence, CharSequence> {
                         throw new Http3HeadersValidationException("Not all mandatory pseudo-headers included.");
                     }
                 }
+
+                // The :authority pseudo-header must not carry the deprecated "userinfo" subcomponent for
+                // http and https requests.
+                // See https://www.rfc-editor.org/rfc/rfc9114#section-4.3.1 and
+                // https://www.rfc-editor.org/rfc/rfc9110#section-4.2.4.
+                CharSequence authority = headers.authority();
+                if (authority == null || !isHttpOrHttpsScheme(headers.scheme())) {
+                    return;
+                }
+                for (int i = 0; i < authority.length(); i++) {
+                    if (authority.charAt(i) == '@') {
+                        throw new Http3HeadersValidationException(
+                            String.format("authority: '%s' contains a forbidden userinfo component.", authority));
+                    }
+                }
             } else {
                 // For responses we must include:
                 // - :status
@@ -166,8 +185,7 @@ final class Http3HeadersSink implements BiConsumer<CharSequence, CharSequence> {
 
     /**
      * Find host header field in case the :authority pseudo header is not specified.
-     * See:
-     * https://www.rfc-editor.org/rfc/rfc9110#section-7.2
+     * See <a href="https://www.rfc-editor.org/rfc/rfc9110#section-7.2">RFC9110 7.2</a>.
      */
     private boolean authorityOrHostHeaderReceived() {
         return (receivedPseudoHeaders & AUTHORITY.getFlag()) == AUTHORITY.getFlag() ||
@@ -186,7 +204,7 @@ final class Http3HeadersSink implements BiConsumer<CharSequence, CharSequence> {
 
         if (validate) {
             try {
-                 validate(headers, name);
+                 validate(headers, name, value);
             } catch (Http3HeadersValidationException ex) {
                 validationException = ex;
                 return;
@@ -196,7 +214,7 @@ final class Http3HeadersSink implements BiConsumer<CharSequence, CharSequence> {
         headers.add(name, value);
     }
 
-    private void validate(Http3Headers headers, CharSequence name) {
+    private void validate(Http3Headers headers, CharSequence name, CharSequence value) {
         if (hasPseudoHeaderFormat(name)) {
             if (previousType == HeaderType.REGULAR_HEADER) {
                 throw new Http3HeadersValidationException(
@@ -220,7 +238,27 @@ final class Http3HeadersSink implements BiConsumer<CharSequence, CharSequence> {
             request = pseudoHeader.isRequestOnly();
             previousType = currentHeaderType;
         } else {
+            // https://www.rfc-editor.org/rfc/rfc9114.html#section-4.2
+            if (HttpHeaderValidationUtil.validateToken(name) != -1) {
+                throw new Http3HeadersValidationException(String.format("Invalid header name '%s'.", name));
+            }
+            if (HttpHeaderValidationUtil.isConnectionHeader(name, true)) {
+                throw new Http3HeadersValidationException(
+                        String.format("Illegal connection-specific header '%s' encountered.", name));
+            }
+            if (HttpHeaderValidationUtil.isTeNotTrailers(name, value)) {
+                throw new Http3HeadersValidationException(
+                        "Illegal value specified for the 'TE' header (only 'trailers' is allowed).");
+            }
             previousType = HeaderType.REGULAR_HEADER;
+        }
+
+        // https://www.rfc-editor.org/rfc/rfc9114.html#section-10.3
+        int index = HttpHeaderValidationUtil.validateValidHeaderValue(value);
+        if (index != -1) {
+            throw new Http3HeadersValidationException(String.format(
+                    "Value of header '%s' contains prohibited character 0x%02X at index %d.",
+                    name, (int) value.charAt(index), index));
         }
     }
 

@@ -48,10 +48,12 @@ import static io.netty.handler.codec.http2.Http2Error.STREAM_CLOSED;
 import static io.netty.handler.codec.http2.Http2PromisedRequestVerifier.ALWAYS_VERIFY;
 import static io.netty.handler.codec.http2.Http2Stream.State.IDLE;
 import static io.netty.handler.codec.http2.Http2Stream.State.OPEN;
+import static io.netty.handler.codec.http2.Http2Stream.State.RESERVED_LOCAL;
 import static io.netty.handler.codec.http2.Http2Stream.State.RESERVED_REMOTE;
 import static io.netty.util.CharsetUtil.UTF_8;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -403,6 +405,36 @@ public class DefaultHttp2ConnectionDecoderTest {
     }
 
     @Test
+    public void dataReadForReservedRemoteStreamShouldThrowConnectionError() throws Exception {
+        dataReadForReservedStreamShouldThrowConnectionError(RESERVED_REMOTE);
+    }
+
+    @Test
+    public void dataReadForReservedLocalStreamShouldThrowConnectionError() throws Exception {
+        dataReadForReservedStreamShouldThrowConnectionError(RESERVED_LOCAL);
+    }
+
+    private void dataReadForReservedStreamShouldThrowConnectionError(Http2Stream.State state) throws Exception {
+        when(stream.state()).thenReturn(state);
+        final ByteBuf data = dummyData();
+        try {
+            Http2Exception ex = assertThrows(Http2Exception.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    decode().onDataRead(ctx, STREAM_ID, data, 10, true);
+                }
+            });
+            assertThat(ex).isNotInstanceOf(Http2Exception.StreamException.class);
+            assertEquals(PROTOCOL_ERROR, ex.error());
+            verify(localFlow).receiveFlowControlledFrame(eq(stream), eq(data), eq(10), eq(true));
+            verify(localFlow).consumeBytes(eq(stream), eq(data.readableBytes() + 10));
+            verify(listener, never()).onDataRead(eq(ctx), anyInt(), any(ByteBuf.class), anyInt(), anyBoolean());
+        } finally {
+            data.release();
+        }
+    }
+
+    @Test
     public void dataReadAfterGoAwaySentForStreamInInvalidStateShouldIgnore() throws Exception {
         // Throw an exception when checking stream state.
         when(stream.state()).thenReturn(Http2Stream.State.CLOSED);
@@ -455,6 +487,34 @@ public class DefaultHttp2ConnectionDecoderTest {
             verify(localFlow).receiveFlowControlledFrame(eq(stream), eq(data), eq(10), eq(true));
             verify(lifecycleManager).closeStreamRemote(eq(stream), eq(future));
             verify(listener).onDataRead(eq(ctx), eq(STREAM_ID), eq(data), eq(10), eq(true));
+        } finally {
+            data.release();
+        }
+    }
+
+    @Test
+    public void errorAfterReturningBytesOfEarlierFramesShouldNotReturnNegativeBytes() throws Exception {
+        final ByteBuf data = dummyData();
+        final int padding = 10;
+        // The application still holds 100 bytes of earlier frames.
+        final AtomicInteger unconsumed = new AtomicInteger(100 + data.readableBytes() + padding);
+        when(localFlow.unconsumedBytes(eq(stream))).thenAnswer(in -> unconsumed.get());
+        when(localFlow.consumeBytes(eq(stream), anyInt())).thenAnswer(in -> {
+            int numBytes = in.getArgument(1);
+            assertThat(numBytes).isNotNegative();
+            unconsumed.addAndGet(-numBytes);
+            return false;
+        });
+        final Http2Exception error = Http2Exception.streamError(STREAM_ID, Http2Error.INTERNAL_ERROR, "corrupt");
+        when(listener.onDataRead(eq(ctx), eq(STREAM_ID), any(ByteBuf.class), eq(padding), eq(false)))
+                .thenAnswer(in -> {
+                    // Return everything, including the bytes of the earlier frames, and then fail.
+                    localFlow.consumeBytes(stream, unconsumed.get());
+                    throw error;
+                });
+        try {
+            assertThatThrownBy(() -> decode().onDataRead(ctx, STREAM_ID, data, padding, false)).isSameAs(error);
+            assertThat(unconsumed).hasValue(0);
         } finally {
             data.release();
         }
@@ -964,6 +1024,24 @@ public class DefaultHttp2ConnectionDecoderTest {
         verify(listener).onPushPromiseRead(eq(ctx), eq(STREAM_ID), eq(PUSH_STREAM_ID), eq(headers), eq(0));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"abc", "1,2", "99999999999999999999"})
+    public void testPromiseWithInvalidContentLength(String contentLength) throws Exception {
+        final Http2FrameListener dec = decode();
+        final Http2Headers headers = new DefaultHttp2Headers(false)
+                .method("GET").scheme("https").authority("example.org").path("/")
+                .set(HttpHeaderNames.CONTENT_LENGTH, contentLength);
+        Http2Exception ex = assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                dec.onPushPromiseRead(ctx, STREAM_ID, PUSH_STREAM_ID, headers, 0);
+            }
+        });
+        assertEquals(PROTOCOL_ERROR, ex.error());
+        assertEquals(PUSH_STREAM_ID, Http2Exception.streamId(ex));
+        verify(listener, never()).onPushPromiseRead(eq(ctx), anyInt(), anyInt(), any(Http2Headers.class), anyInt());
+    }
+
     @Test
     public void priorityReadAfterGoAwaySentShouldAllowFramesForStreamCreatedByLocalEndpoint() throws Exception {
         mockGoAwaySentShouldAllowFramesForStreamCreatedByLocalEndpoint();
@@ -1272,6 +1350,65 @@ public class DefaultHttp2ConnectionDecoderTest {
             verify(listener, never()).onHeadersRead(eq(ctx), anyInt(),
                     any(Http2Headers.class), anyInt(), anyShort(), anyBoolean(), anyInt(), anyBoolean());
         }
+    }
+
+    @Test
+    public void serverRejectsResponsePseudoHeaderInRequestContext() throws Exception {
+        when(connection.isServer()).thenReturn(true);
+        Http2Headers headers = new DefaultHttp2Headers().status("200");
+        Http2Exception exception =
+                assertThrows(Http2Exception.class, () -> decode().onHeadersRead(ctx, STREAM_ID, headers, 0, true));
+        assertEquals(PROTOCOL_ERROR, exception.error());
+        verify(listener, never()).onHeadersRead(eq(ctx), anyInt(), any(Http2Headers.class), anyInt(), anyShort(),
+                                                anyBoolean(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void clientRejectsRequestPseudoHeadersInResponseContext() throws Exception {
+        when(connection.isServer()).thenReturn(false);
+        Http2Headers headers = request();
+        Http2Exception exception =
+                assertThrows(Http2Exception.class, () -> decode().onHeadersRead(ctx, STREAM_ID, headers, 0, true));
+        assertEquals(PROTOCOL_ERROR, exception.error());
+        verify(listener, never()).onHeadersRead(eq(ctx), anyInt(), any(Http2Headers.class), anyInt(), anyShort(),
+                                                anyBoolean(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void clientRejectsSingleRequestPseudoHeaderInResponseContext() throws Exception {
+        when(connection.isServer()).thenReturn(false);
+        //response containing valid :status along with an illegal :method
+        Http2Headers headers = new DefaultHttp2Headers().status("200").method("GET");
+        Http2Exception exception =
+                assertThrows(Http2Exception.class, () -> decode().onHeadersRead(ctx, STREAM_ID, headers, 0, true));
+        assertEquals(PROTOCOL_ERROR, exception.error());
+        assertTrue(Http2Exception.isStreamError(exception));
+        verify(listener, never()).onHeadersRead(eq(ctx), anyInt(), any(Http2Headers.class), anyInt(), anyShort(),
+                                                anyBoolean(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void clientRejectsProtocolPseudoHeaderInResponseContext() throws Exception {
+        when(connection.isServer()).thenReturn(false);
+        // RFC 8441 :protocol is request-only
+        Http2Headers headers = new DefaultHttp2Headers().status("200").set(":protocol", "websocket");
+        Http2Exception exception =
+                assertThrows(Http2Exception.class, () -> decode().onHeadersRead(ctx, STREAM_ID, headers, 0, true));
+        assertEquals(PROTOCOL_ERROR, exception.error());
+        assertTrue(Http2Exception.isStreamError(exception));
+        verify(listener, never()).onHeadersRead(eq(ctx), anyInt(), any(Http2Headers.class), anyInt(), anyShort(),
+                                                anyBoolean(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void clientAcceptsValidResponsePseudoHeaders() throws Exception {
+        when(connection.isServer()).thenReturn(false);
+        Http2Headers headers = new DefaultHttp2Headers().status("200");
+
+        decode().onHeadersRead(ctx, STREAM_ID, headers, 0, true);
+
+        verify(listener).onHeadersRead(eq(ctx), eq(STREAM_ID), eq(headers), eq(0),
+                                       eq(DEFAULT_PRIORITY_WEIGHT), eq(false), eq(0), eq(true));
     }
 
     private static ByteBuf dummyData() {

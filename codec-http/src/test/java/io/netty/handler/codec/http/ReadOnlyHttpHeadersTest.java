@@ -30,6 +30,8 @@ import static io.netty.handler.codec.http.HttpHeaderNames.CONTENT_LENGTH;
 import static io.netty.handler.codec.http.HttpHeaderValues.APPLICATION_JSON;
 import static io.netty.handler.codec.http.HttpHeaderValues.APPLICATION_OCTET_STREAM;
 import static io.netty.handler.codec.http.HttpHeaderValues.CLOSE;
+import static io.netty.handler.codec.http.HttpHeaderValues.KEEP_ALIVE;
+import static io.netty.handler.codec.http.HttpHeaderValues.UPGRADE;
 import static io.netty.handler.codec.http.HttpHeaderValues.ZERO;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,6 +50,40 @@ public class ReadOnlyHttpHeadersTest {
         assertTrue(headers.contains(ACCEPT));
         assertNull(headers.get(CONTENT_LENGTH));
         assertFalse(headers.contains(CONTENT_LENGTH));
+    }
+
+    @Test
+    public void getNotConvertible() {
+        ReadOnlyHttpHeaders headers = new ReadOnlyHttpHeaders(false, CONTENT_LENGTH, "not a number");
+        assertNull(headers.getInt(CONTENT_LENGTH));
+        assertEquals(-1, headers.getInt(CONTENT_LENGTH, -1));
+        assertNull(headers.getShort(CONTENT_LENGTH));
+        assertEquals((short) -1, headers.getShort(CONTENT_LENGTH, (short) -1));
+    }
+
+    @Test
+    public void containsValueMatchesCommaSeparatedToken() {
+        ReadOnlyHttpHeaders headers = new ReadOnlyHttpHeaders(true,
+                CONNECTION, "keep-alive, upgrade");
+        assertTrue(headers.containsValue(CONNECTION, KEEP_ALIVE, true));
+        assertTrue(headers.containsValue(CONNECTION, UPGRADE, true));
+        assertFalse(headers.containsValue(CONNECTION, CLOSE, true));
+    }
+
+    @Test
+    public void containsValueRespectsCase() {
+        ReadOnlyHttpHeaders headers = new ReadOnlyHttpHeaders(true,
+                CONNECTION, "Keep-Alive, Upgrade");
+        assertTrue(headers.containsValue(CONNECTION, KEEP_ALIVE, true));
+        assertFalse(headers.containsValue(CONNECTION, KEEP_ALIVE, false));
+    }
+
+    @Test
+    public void containsDoesNotSplitOnComma() {
+        ReadOnlyHttpHeaders headers = new ReadOnlyHttpHeaders(true,
+                CONNECTION, "keep-alive, upgrade");
+        assertFalse(headers.contains(CONNECTION.toString(), KEEP_ALIVE.toString(), true));
+        assertTrue(headers.contains(CONNECTION.toString(), "keep-alive, upgrade", true));
     }
 
     @Test
@@ -116,6 +152,30 @@ public class ReadOnlyHttpHeadersTest {
     }
 
     @Test
+    public void valueStringIterator() {
+        ReadOnlyHttpHeaders headers = new ReadOnlyHttpHeaders(false,
+                ACCEPT, APPLICATION_JSON, CONTENT_LENGTH, ZERO, ACCEPT, APPLICATION_OCTET_STREAM);
+        Iterator<String> itr = headers.valueStringIterator(ACCEPT);
+        assertTrue(itr.hasNext());
+        assertTrue(APPLICATION_JSON.contentEqualsIgnoreCase(itr.next()));
+        assertTrue(itr.hasNext());
+        assertTrue(APPLICATION_OCTET_STREAM.contentEqualsIgnoreCase(itr.next()));
+        assertFalse(itr.hasNext());
+    }
+
+    @Test
+    public void valueCharSequenceIterator() {
+        ReadOnlyHttpHeaders headers = new ReadOnlyHttpHeaders(false,
+                ACCEPT, APPLICATION_JSON, CONTENT_LENGTH, ZERO, ACCEPT, APPLICATION_OCTET_STREAM);
+        Iterator<CharSequence> itr = headers.valueCharSequenceIterator(ACCEPT);
+        assertTrue(itr.hasNext());
+        assertTrue(APPLICATION_JSON.contentEqualsIgnoreCase(itr.next()));
+        assertTrue(itr.hasNext());
+        assertTrue(APPLICATION_OCTET_STREAM.contentEqualsIgnoreCase(itr.next()));
+        assertFalse(itr.hasNext());
+    }
+
+    @Test
     public void validateNamesFail() {
         assertThrows(IllegalArgumentException.class, new Executable() {
             @Override
@@ -124,6 +184,17 @@ public class ReadOnlyHttpHeadersTest {
                         ACCEPT, APPLICATION_JSON, AsciiString.cached(" "));
             }
         });
+    }
+
+    @Test
+    public void validateValuesFail() {
+        assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new ReadOnlyHttpHeaders(true, "x", "a\r\nInjected: 1");
+            }
+        });
+        new ReadOnlyHttpHeaders(false, "x", "a\r\nInjected: 1");
     }
 
     @Test
