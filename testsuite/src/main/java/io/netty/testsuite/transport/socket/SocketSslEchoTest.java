@@ -315,7 +315,8 @@ public class SocketSslEchoTest extends AbstractSocketTest {
 
         // Wait for the handshake to complete before we flush anything. SslHandler should flush non-application data.
         clientHandshakeFuture.sync();
-        clientHandshakeEventLatch.await();
+        assertTrue(clientHandshakeEventLatch.await(60, TimeUnit.SECONDS),
+                "Timed out waiting for clientHandshakeEventLatch");
 
         clientChannel.writeAndFlush(randomBufferType(clientChannel.alloc(), data, 0, FIRST_MESSAGE_SIZE));
         clientSendCounter.set(FIRST_MESSAGE_SIZE);

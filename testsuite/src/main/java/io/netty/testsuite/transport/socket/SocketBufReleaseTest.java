@@ -33,8 +33,10 @@ import org.junit.jupiter.api.TestInfo;
 
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class SocketBufReleaseTest extends AbstractSocketTest {
 
@@ -110,7 +112,7 @@ public class SocketBufReleaseTest extends AbstractSocketTest {
         }
 
         public void check() throws InterruptedException {
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             assertEquals(1, buf.refCnt());
         }
 
