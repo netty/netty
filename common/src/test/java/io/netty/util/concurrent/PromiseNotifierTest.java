@@ -51,6 +51,24 @@ public class PromiseNotifierTest {
     }
 
     @Test
+    public void testCascadeSuccessWhenInterrupted() {
+        Future<String> future = ImmediateEventExecutor.INSTANCE.newSucceededFuture("result");
+        Promise<String> promise = ImmediateEventExecutor.INSTANCE.newPromise();
+
+        boolean interrupted;
+        Thread.currentThread().interrupt();
+        try {
+            PromiseNotifier.cascade(future, promise);
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+
+        assertThat(promise.isSuccess()).isTrue();
+        assertThat(promise.getNow()).isEqualTo("result");
+        assertThat(interrupted).isTrue();
+    }
+
+    @Test
     public void testListenerFailure() throws Exception {
         Promise<Void> p1 = ImmediateEventExecutor.INSTANCE.newPromise();
         Promise<Void> p2 = ImmediateEventExecutor.INSTANCE.newPromise();

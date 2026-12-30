@@ -60,7 +60,7 @@ public class UnorderedThreadPoolEventExecutorTest {
                 }
             }).addListener((FutureListener<Object>) f -> latch.countDown());
             exchanger.exchange(null);
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             future.syncUninterruptibly();
 
             // Now just check if the queue stays empty multiple times. This is needed as the submit to execute(...)
@@ -85,7 +85,7 @@ public class UnorderedThreadPoolEventExecutorTest {
             }
         }, 1, 1, TimeUnit.MILLISECONDS);
         try {
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             future.cancel(true);
             executor.shutdownGracefully();

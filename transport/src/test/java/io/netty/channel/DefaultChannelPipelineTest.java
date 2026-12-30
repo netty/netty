@@ -386,7 +386,7 @@ public class DefaultChannelPipelineTest {
             });
 
             channel.pipeline().fireChannelReadComplete();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             assertEquals(1, counter.get());
         } finally {
             channel.close().syncUninterruptibly();
@@ -430,7 +430,7 @@ public class DefaultChannelPipelineTest {
             });
 
             channel.pipeline().fireExceptionCaught(new Exception());
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             assertEquals(1, counter.get());
         } finally {
             channel.close().syncUninterruptibly();
@@ -710,7 +710,7 @@ public class DefaultChannelPipelineTest {
                 }
             });
         }
-        addLatch.await();
+        assertTrue(addLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for addLatch");
 
         // Change the order of remove operations over all handlers in the pipeline.
         Collections.shuffle(handlers);
@@ -729,7 +729,7 @@ public class DefaultChannelPipelineTest {
                 }
             });
         }
-        removeLatch.await();
+        assertTrue(removeLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for removeLatch");
     }
 
     @Test
@@ -1156,7 +1156,7 @@ public class DefaultChannelPipelineTest {
                 latch.countDown();
             }
         });
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         assertFalse(channel.isActive());
         assertSame(exception, error.get());
     }
@@ -1226,7 +1226,7 @@ public class DefaultChannelPipelineTest {
             }
         });
         handler.removedPromise.syncUninterruptibly();
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
     }
 
     @Test
@@ -1381,7 +1381,7 @@ public class DefaultChannelPipelineTest {
                 }
             });
             group.register(pipeline.channel()).syncUninterruptibly();
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             assertNull(pipeline.context(handlerName));
             promise.syncUninterruptibly();
         } finally {
@@ -1465,7 +1465,7 @@ public class DefaultChannelPipelineTest {
                 eventLoop1.execute(new TestTask(pipeline2, latch));
                 eventLoop2.execute(new TestTask(pipeline1, latch));
             }
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             defaultGroup.shutdownGracefully();
         }
@@ -1567,7 +1567,7 @@ public class DefaultChannelPipelineTest {
             // Trigger an event, as we use UnorderedEventExecutor userEventTriggered should be called even when
             // handlerAdded(...) blocks.
             pipeline1.fireUserEventTriggered("");
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             defaultGroup.shutdownGracefully(0, 0, TimeUnit.SECONDS).syncUninterruptibly();
             eventExecutors.shutdownGracefully(0, 0, TimeUnit.SECONDS).syncUninterruptibly();
@@ -2154,7 +2154,7 @@ public class DefaultChannelPipelineTest {
 
             for (int i = 0; i < numHandlers; i++) {
                 // Wait until the latch was countDown which means handlerRemoved(...) was called.
-                latchList.get(i).await();
+                assertTrue(latchList.get(i).await(60, TimeUnit.SECONDS), "Timed out waiting for get(i)");
                 assertNull(channel.pipeline().get("h" + i));
             }
         } finally {
@@ -2237,7 +2237,7 @@ public class DefaultChannelPipelineTest {
             r.run();
         }
 
-        doneLatch.await();
+        assertTrue(doneLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for doneLatch");
     }
 
     @Test

@@ -122,7 +122,7 @@ public class SingleThreadEventLoopTest {
         });
 
         // Wait for the event loop thread to start.
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
         // Request the event loop thread to stop.
         loopA.shutdown();
@@ -203,7 +203,7 @@ public class SingleThreadEventLoopTest {
             }
         }, 100, 100, TimeUnit.MILLISECONDS);
         try {
-            allTimeStampsLatch.await();
+            assertTrue(allTimeStampsLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for allTimeStampsLatch");
             assertTrue(f.cancel(true));
         } finally {
             cancelledLatch.countDown();
@@ -227,7 +227,7 @@ public class SingleThreadEventLoopTest {
     private static void awaitCancelAfterLastRun(CountDownLatch allTimeStampsLatch, CountDownLatch cancelledLatch) {
         while (allTimeStampsLatch.getCount() == 0 && cancelledLatch.getCount() > 0) {
             try {
-                cancelledLatch.await();
+                assertTrue(cancelledLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for cancelledLatch");
             } catch (InterruptedException e) {
                 // Ignore
             }
@@ -295,7 +295,7 @@ public class SingleThreadEventLoopTest {
             }
         }, 100, 100, TimeUnit.MILLISECONDS);
         try {
-            allTimeStampsLatch.await();
+            assertTrue(allTimeStampsLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for allTimeStampsLatch");
             assertTrue(f.cancel(true));
         } finally {
             cancelledLatch.countDown();
@@ -342,7 +342,7 @@ public class SingleThreadEventLoopTest {
             }
         }, 100, 100, TimeUnit.MILLISECONDS);
         try {
-            allTimeStampsLatch.await();
+            assertTrue(allTimeStampsLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for allTimeStampsLatch");
             assertTrue(f.cancel(true));
         } finally {
             cancelledLatch.countDown();
@@ -376,7 +376,7 @@ public class SingleThreadEventLoopTest {
                 ranTasks.incrementAndGet();
                 while (latch.getCount() > 0) {
                     try {
-                        latch.await();
+                        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
                     } catch (InterruptedException e) {
                         // Ignored
                     }

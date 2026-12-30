@@ -42,6 +42,8 @@ public final class UniformStreamByteDistributor implements StreamByteDistributor
      */
     private int minAllocationChunk = DEFAULT_MIN_ALLOCATION_CHUNK;
     private long totalStreamableBytes;
+    // Counts queued states that may need a zero-byte write, including streams with a zero window.
+    private int zeroByteStreamCount;
 
     public UniformStreamByteDistributor(Http2Connection connection) {
         // Add a state for the connection.
@@ -95,28 +97,47 @@ public final class UniformStreamByteDistributor implements StreamByteDistributor
 
         final int chunkSize = max(minAllocationChunk, maxBytes / size);
 
+        Deque<State> blocked = null;
         State state = queue.pollFirst();
-        do {
-            state.enqueued = false;
-            if (state.windowNegative) {
-                continue;
-            }
-            if (maxBytes == 0 && state.streamableBytes > 0) {
-                // Stop at the first state that can't send. Add this state back to the head of the queue. Note
-                // that empty frames at the head of the queue will always be written, assuming the stream window
-                // is not negative.
-                queue.addFirst(state);
-                state.enqueued = true;
-                break;
-            }
+        try {
+            do {
+                state.dequeued();
+                if (state.windowNegative) {
+                    continue;
+                }
+                if (maxBytes == 0 && state.streamableBytes > 0) {
+                    if (zeroByteStreamCount == 0) {
+                        queue.addFirst(state);
+                        state.enqueued = true;
+                        break;
+                    }
+                    if (blocked == null) {
+                        blocked = new ArrayDeque<State>();
+                    }
+                    // Defer blocked streams without preventing write callbacks from adding more empty frames.
+                    state.enqueued = true;
+                    blocked.addLast(state);
+                    continue;
+                }
 
-            // Allocate as much data as we can for this stream.
-            int chunk = min(chunkSize, min(maxBytes, state.streamableBytes));
-            maxBytes -= chunk;
+                // Allocate as much data as we can for this stream.
+                int chunk = min(chunkSize, min(maxBytes, state.streamableBytes));
+                maxBytes -= chunk;
 
-            // Write the allocated bytes and enqueue as necessary.
-            state.write(chunk, writer);
-        } while ((state = queue.pollFirst()) != null);
+                // Write the allocated bytes and enqueue as necessary.
+                state.write(chunk, writer);
+            } while ((state = queue.pollFirst()) != null);
+        } finally {
+            if (blocked != null) {
+                State blockedState;
+                while ((blockedState = blocked.pollLast()) != null) {
+                    // A write callback may have closed a deferred stream and cleared its enqueued flag.
+                    if (blockedState.enqueued) {
+                        queue.addFirst(blockedState);
+                    }
+                }
+            }
+        }
 
         return totalStreamableBytes > 0;
     }
@@ -143,6 +164,7 @@ public final class UniformStreamByteDistributor implements StreamByteDistributor
             assert hasFrame || newStreamableBytes == 0 :
                 "hasFrame: " + hasFrame + " newStreamableBytes: " + newStreamableBytes;
 
+            boolean wasZeroByteWriteCandidate = isZeroByteWriteCandidate();
             int delta = newStreamableBytes - streamableBytes;
             if (delta != 0) {
                 streamableBytes = newStreamableBytes;
@@ -156,9 +178,18 @@ public final class UniformStreamByteDistributor implements StreamByteDistributor
             //    we gave the state a chance to write zero length frames. We wait until updateStreamableBytes is
             //    called again before this state is allowed to write.
             windowNegative = windowSize < 0;
+            boolean zeroByteWriteCandidate = isZeroByteWriteCandidate();
+            if (wasZeroByteWriteCandidate != zeroByteWriteCandidate) {
+                zeroByteStreamCount += zeroByteWriteCandidate ? 1 : -1;
+                assert zeroByteStreamCount >= 0;
+            }
             if (hasFrame && (windowSize > 0 || windowSize == 0 && !writing)) {
                 addToQueue();
             }
+        }
+
+        private boolean isZeroByteWriteCandidate() {
+            return enqueued && streamableBytes == 0 && !windowNegative;
         }
 
         /**
@@ -180,13 +211,24 @@ public final class UniformStreamByteDistributor implements StreamByteDistributor
         void addToQueue() {
             if (!enqueued) {
                 enqueued = true;
+                if (isZeroByteWriteCandidate()) {
+                    ++zeroByteStreamCount;
+                }
                 queue.addLast(this);
             }
         }
 
+        void dequeued() {
+            if (isZeroByteWriteCandidate()) {
+                --zeroByteStreamCount;
+                assert zeroByteStreamCount >= 0;
+            }
+            enqueued = false;
+        }
+
         void removeFromQueue() {
             if (enqueued) {
-                enqueued = false;
+                dequeued();
                 queue.remove(this);
             }
         }

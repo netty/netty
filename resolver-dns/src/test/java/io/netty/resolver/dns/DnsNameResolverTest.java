@@ -3041,8 +3041,8 @@ public class DnsNameResolverTest {
         }).build();
 
         resolver.close();
-        resolveLatch.await();
-        authoritativeLatch.await();
+        assertTrue(resolveLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for resolveLatch");
+        assertTrue(authoritativeLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for authoritativeLatch");
     }
 
     @ParameterizedTest
@@ -4858,7 +4858,7 @@ public class DnsNameResolverTest {
             public Set<ResourceRecord> getRecords(QuestionRecord question) {
                 called.incrementAndGet();
                 try {
-                    latch.await();
+                    assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
                     ResourceRecordModifier rm = new ResourceRecordModifier();
                     rm.setDnsClass(RecordClass.IN);
                     rm.setDnsName(question.getDomainName());

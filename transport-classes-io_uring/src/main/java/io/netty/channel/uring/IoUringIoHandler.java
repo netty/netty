@@ -67,6 +67,10 @@ public final class IoUringIoHandler implements IoHandler {
     private final ByteBuffer eventfdReadBuf;
     private final long eventfdReadBufAddress;
     private final IoUringSharedIovArray iovArray;
+    // See IoUringIoHandlerConfig.setMinWaitTimeout(...). 0 if disabled.
+    private final int minWaitTimeoutMicros;
+    private final long minWaitTimeoutNanos;
+    private final int minWaitBatchSize;
     private long eventfdReadSubmitted;
     private boolean eventFdClosing;
     private volatile boolean shuttingDown;
@@ -79,6 +83,13 @@ public final class IoUringIoHandler implements IoHandler {
 
     private static final long INVALID_ID = 0;
     private static final long EVENTFD_TOKEN = PendingOpMap.token(1);
+    // Used for the IORING_OP_TIMEOUT that we link to the eventfd read if the minimum wait time is used.
+    private static final long WAKEUP_TIMEOUT_TOKEN = PendingOpMap.token(3);
+    // The tokens above must not be handed out by PendingOpMap.nextToken(), see PendingOpMap.FIRST_SEQUENCE. If you add
+    // another one, update this as well.
+    static final long MAX_INTERNAL_TOKEN_SEQUENCE = PendingOpMap.tokenSequence(WAKEUP_TIMEOUT_TOKEN);
+    // A __kernel_timespec is two 64-bit fields.
+    private static final int KERNEL_TIMESPEC_SIZE = 16;
 
     private final ThreadAwareExecutor executor;
 
@@ -136,10 +147,17 @@ public final class IoUringIoHandler implements IoHandler {
         registrations = new IntObjectHashMap<>();
         pendingOps = new PendingOpMap(IoUring.DEFAULT_PENDING_OPS_INITIAL_CAPACITY);
         eventfd = Native.newBlockingEventFd();
-        eventfdReadBufCleanable = Buffer.allocateDirectBufferWithNativeOrder(Long.BYTES);
+        // The 8 bytes for the eventfd read are followed by a zeroed __kernel_timespec for the IORING_OP_TIMEOUT that
+        // we link to the read if the minimum wait time is used, see submitEventFdRead().
+        eventfdReadBufCleanable = Buffer.allocateDirectBufferWithNativeOrder(Long.BYTES + KERNEL_TIMESPEC_SIZE);
         eventfdReadBuf = eventfdReadBufCleanable.buffer();
+        // The memory may not be zeroed, so set tv_sec and tv_nsec of the __kernel_timespec explicitly.
+        eventfdReadBuf.putLong(Long.BYTES, 0).putLong(Long.BYTES * 2, 0);
         eventfdReadBufAddress = Buffer.memoryAddress(eventfdReadBuf);
         iovArray = new IoUringSharedIovArray(IoUring.NUM_ELEMENTS_IOVEC);
+        minWaitTimeoutMicros = config.minWaitTimeoutMicros();
+        minWaitTimeoutNanos = TimeUnit.MICROSECONDS.toNanos(minWaitTimeoutMicros);
+        minWaitBatchSize = config.getMinWaitBatchSize();
     }
 
     @Override
@@ -166,7 +184,7 @@ public final class IoUringIoHandler implements IoHandler {
                 submitEventFdRead();
             }
             long timeoutNanos = context.deadlineNanos() == -1 ? -1 : context.delayNanos(System.nanoTime());
-            submitAndWaitWithTimeout(submissionQueue, timeoutNanos);
+            submitAndWait(submissionQueue, timeoutNanos);
         } else {
             // Even if we have some completions already pending we can still try to even fetch more.
             submitAndClearNow(submissionQueue);
@@ -291,6 +309,13 @@ public final class IoUringIoHandler implements IoHandler {
                 handleEventFdRead();
                 return false;
             }
+            if (udata == WAKEUP_TIMEOUT_TOKEN) {
+                // Only there to wake us up, see submitEventFdRead(). It expires with -ETIME, or is cancelled with
+                // -ECANCELED if the read it is linked to failed. Anything else means we submitted an invalid request.
+                assert res == Native.ERRNO_ETIME_NEGATIVE || res == Native.ERRNO_ECANCELED_NEGATIVE :
+                        "Unexpected result for wakeup timeout: " + res;
+                return false;
+            }
             if (udata >= 0) {
                 handleFastPath(res, flags, udata, extraCqeData);
                 return true;
@@ -378,8 +403,45 @@ public final class IoUringIoHandler implements IoHandler {
 
     private void submitEventFdRead() {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
-        eventfdReadSubmitted = submissionQueue.addEventFdRead(
-                eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN);
+        if (minWaitTimeoutMicros > 0) {
+            // While we wait for a batch of completions, the completion of the eventfd read alone does not wake us up
+            // before the minimum wait time expired. As wakeup() must make us return as soon as possible, for example
+            // because a task was scheduled from another thread that needs to run before the minimum wait time expired,
+            // we link an IORING_OP_TIMEOUT with a timeout of 0 to the read. It is only started once the read completed,
+            // and the expiry of a timeout always wakes up the waiter, no matter how many completions it waits for
+            // (see io_should_wake(...) in the kernel). As the read is linked, the kernel also doesn't use a lazy wakeup
+            // for it, so it completes and starts the timeout right away.
+            //
+            // Linking batchSize - 1 NOPs to the read would also work, but would need batchSize - 1 submissions and
+            // completions for every wakeup, and may not even fit in the submission queue. The timeout needs just one.
+            //
+            // If the eventfd was written to just before we block, the kernel may start the timeout before it begins
+            // to wait, and it may expire before the kernel remembers how many timeouts expired so far. We then only
+            // wake up once the minimum wait time expired, like without the timeout. This needs a very small window,
+            // and is still bounded by the minimum wait time.
+            eventfdReadSubmitted = submissionQueue.addEventFdReadWithLinkedTimeout(
+                    eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN,
+                    eventfdReadBufAddress + Long.BYTES, WAKEUP_TIMEOUT_TOKEN);
+        } else {
+            eventfdReadSubmitted = submissionQueue.addEventFdRead(
+                    eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN);
+        }
+    }
+
+    private void submitAndWait(SubmissionQueue submissionQueue, long timeoutNanos) {
+        // Only wait for a batch if we don't need to wake up before the minimum wait time expired: the kernel waits for
+        // the minimum wait time first, so it would not return in time otherwise.
+        if (minWaitTimeoutMicros > 0 && (timeoutNanos == -1 || timeoutNanos > minWaitTimeoutNanos)) {
+            // We always need to pass a timeout: without one, the kernel returns once the minimum wait time expired,
+            // even if nothing completed. If we don't have a deadline, use the longest timeout we support.
+            submissionQueue.submitAndGet(minWaitBatchSize, timeoutNanos == -1 ? Long.MAX_VALUE : timeoutNanos,
+                    minWaitTimeoutMicros);
+            // Clear the iovArray as we can re-use it now as things are considered stable after submission:
+            // See https://man7.org/linux/man-pages/man3/io_uring_prep_sendmsg.3.html
+            iovArray.clear();
+        } else {
+            submitAndWaitWithTimeout(submissionQueue, timeoutNanos);
+        }
     }
 
     private void submitAndWaitWithTimeout(SubmissionQueue submissionQueue, long timeoutNanos) {

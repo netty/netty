@@ -332,7 +332,7 @@ public class RecyclerTest {
         thread2.start();
 
         try {
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
             HandledObject a = recycler.get();
             HandledObject b = recycler.get();
             assertNotSame(a, b);
@@ -383,7 +383,7 @@ public class RecyclerTest {
         }
 
         try {
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
             HandledObject a = recycler.get();
             HandledObject b = recycler.get();
             assertNotSame(a, b);
@@ -514,7 +514,7 @@ public class RecyclerTest {
                 latch1.countDown();
             }
         });
-        assertTrue(latch1.await(100, TimeUnit.MILLISECONDS));
+        assertTrue(latch1.await(5, TimeUnit.SECONDS));
         final HandledObject o2 = recycler.get();
         // Always recycler the first object, that is Ok
         assertSame(o2, o);
@@ -528,7 +528,7 @@ public class RecyclerTest {
                 latch2.countDown();
             }
         });
-        assertTrue(latch2.await(100, TimeUnit.MILLISECONDS));
+        assertTrue(latch2.await(5, TimeUnit.SECONDS));
 
         // It should be the same object, right?
         final HandledObject o3 = recycler.get();

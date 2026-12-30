@@ -383,7 +383,7 @@ public class ChannelInitializerTest {
         server.closeFuture().sync();
 
         // Wait until the handler is removed from the pipeline and so no more events are handled by it.
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
         assertEquals(1, invokeCount.get());
         assertEquals(invokeCount.get(), completeCount.get());

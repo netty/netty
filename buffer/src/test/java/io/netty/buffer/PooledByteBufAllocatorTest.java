@@ -21,6 +21,7 @@ import io.netty.util.concurrent.FastThreadLocalThread;
 import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.SystemPropertyUtil;
 import io.netty.util.internal.ThrowableUtil;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -528,7 +529,7 @@ public class PooledByteBufAllocatorTest extends AbstractByteBufAllocatorTest<Poo
                 buf.writeZero(buf.capacity());
 
                 try {
-                    latch.await();
+                    assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
                 } catch (InterruptedException e) {
                     throw new IllegalStateException(e);
                 }
@@ -543,7 +544,7 @@ public class PooledByteBufAllocatorTest extends AbstractByteBufAllocatorTest<Poo
 
         // Wait until we allocated a buffer and so be sure the thread was started and the cache exists.
         try {
-            cacheLatch.await();
+            assertTrue(cacheLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for cacheLatch");
         } catch (InterruptedException e) {
             ThrowableUtil.interruptAndAttachAsyncStackTrace(t, e);
             throw e;
