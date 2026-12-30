@@ -67,11 +67,11 @@ public class SingleThreadEventExecutorTest {
         }
 
         void awaitStarted() throws InterruptedException {
-            startedLatch.await();
+            assertTrue(startedLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startedLatch");
         }
 
         void awaitRunnableExecution() throws InterruptedException {
-            runLatch.await();
+            assertTrue(runLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for runLatch");
         }
     }
 
@@ -491,7 +491,7 @@ public class SingleThreadEventExecutorTest {
         // Schedule a task which is so far in the future that we are sure it will not run at all.
         Future<?> future = executor.schedule(() -> {
             try {
-                latch.await();
+                assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             } catch (InterruptedException ignore) {
                 // ignore
             }

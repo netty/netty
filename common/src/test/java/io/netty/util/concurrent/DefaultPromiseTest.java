@@ -507,7 +507,7 @@ public class DefaultPromiseTest {
             });
 
             // Wait for the listeners and late listeners to be completed.
-            latch1.await();
+            assertTrue(latch1.await(60, TimeUnit.SECONDS), "Timed out waiting for latch1");
             assertEquals(2, state.get());
 
             // This is the important listener. A late listener that is added after all late listeners
@@ -532,7 +532,7 @@ public class DefaultPromiseTest {
                 }
             });
 
-            latch2.await();
+            assertTrue(latch2.await(60, TimeUnit.SECONDS), "Timed out waiting for latch2");
         } finally {
             executor.shutdownGracefully(0, 0, TimeUnit.SECONDS).sync();
         }
@@ -548,7 +548,7 @@ public class DefaultPromiseTest {
         } else {
             promise.setFailure(cause);
         }
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
     }
 
     private static void testListenerNotifyLater(final int numListenersBefore) throws Exception {

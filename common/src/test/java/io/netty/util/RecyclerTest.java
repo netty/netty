@@ -332,7 +332,7 @@ public class RecyclerTest {
         thread2.start();
 
         try {
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
             HandledObject a = recycler.get();
             HandledObject b = recycler.get();
             assertNotSame(a, b);
@@ -383,7 +383,7 @@ public class RecyclerTest {
         }
 
         try {
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
             HandledObject a = recycler.get();
             HandledObject b = recycler.get();
             assertNotSame(a, b);
