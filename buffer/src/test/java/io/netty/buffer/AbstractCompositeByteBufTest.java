@@ -23,8 +23,10 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.GatheringByteChannel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.ConcurrentModificationException;
@@ -1020,6 +1022,109 @@ public abstract class AbstractCompositeByteBufTest extends AbstractByteBufTest {
         buf.addComponent(concreteBuffer.duplicate());
         assertNotSame(concreteBuffer.internalNioBuffer(0, 1), buf.internalNioBuffer(0, 1));
         buf.release();
+    }
+
+    @Test
+    public void testSingleComponentNioAccessRespectsCapacity() throws IOException {
+        final CompositeByteBuf buf = compositeBuffer();
+        try {
+            buf.addComponent(true, directBuffer(16).writeZero(16));
+            // Only trims the component, the component buffer still has 16 bytes.
+            buf.capacity(8);
+            assertEquals(8, buf.internalNioBuffer(0, 8).remaining());
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.internalNioBuffer(0, 16);
+                }
+            });
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.internalNioBuffer(4, 8);
+                }
+            });
+            final RecordingGatheringByteChannel channel = new RecordingGatheringByteChannel();
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.getBytes(0, channel, 16);
+                }
+            });
+            assertEquals(0, channel.written);
+            assertEquals(8, buf.getBytes(0, channel, 8));
+            assertEquals(8, channel.written);
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testSingleComponentNioAccessRespectsReadableBytesOfComponent() throws IOException {
+        final CompositeByteBuf buf = compositeBuffer();
+        try {
+            // Only the 4 readable bytes of the component are part of the composite buffer.
+            buf.addComponent(true, directBuffer(16).writeZero(8).skipBytes(4));
+            assertEquals(4, buf.capacity());
+            assertEquals(4, buf.internalNioBuffer(0, 4).remaining());
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.internalNioBuffer(0, 12);
+                }
+            });
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    buf.internalNioBuffer(-4, 4);
+                }
+            });
+            final RecordingGatheringByteChannel channel = new RecordingGatheringByteChannel();
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.getBytes(0, channel, 12);
+                }
+            });
+            assertEquals(0, channel.written);
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static final class RecordingGatheringByteChannel implements GatheringByteChannel {
+        int written;
+
+        @Override
+        public int write(ByteBuffer src) {
+            int remaining = src.remaining();
+            src.position(src.limit());
+            written += remaining;
+            return remaining;
+        }
+
+        @Override
+        public long write(ByteBuffer[] srcs, int offset, int length) {
+            long total = 0;
+            for (int i = offset; i < offset + length; i++) {
+                total += write(srcs[i]);
+            }
+            return total;
+        }
+
+        @Override
+        public long write(ByteBuffer[] srcs) {
+            return write(srcs, 0, srcs.length);
+        }
+
+        @Override
+        public boolean isOpen() {
+            return true;
+        }
+
+        @Override
+        public void close() {
+        }
     }
 
     @Test
