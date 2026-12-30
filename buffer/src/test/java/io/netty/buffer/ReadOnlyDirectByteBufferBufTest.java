@@ -312,6 +312,33 @@ public class ReadOnlyDirectByteBufferBufTest {
     }
 
     @Test
+    public void testGetBytesToReadOnlyByteBufMustNotWrite() {
+        final ByteBuf buffer = buffer(((ByteBuffer) allocate(8).putLong(0x0102030405060708L).flip())
+                .asReadOnlyBuffer());
+        final ByteBuf direct = Unpooled.directBuffer(8).writeZero(8);
+        final ByteBuffer nioDirect = ByteBuffer.allocateDirect(8);
+        try {
+            final ByteBuf[] readOnlyBuffers = {
+                    direct.asReadOnly(),
+                    Unpooled.wrappedBuffer(nioDirect.asReadOnlyBuffer()),
+            };
+            for (final ByteBuf readOnly : readOnlyBuffers) {
+                assertThrows(ReadOnlyBufferException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        buffer.getBytes(0, readOnly, 0, 8);
+                    }
+                });
+            }
+            assertEquals(0, direct.getLong(0));
+            assertEquals(0, nioDirect.getLong(0));
+        } finally {
+            buffer.release();
+            direct.release();
+        }
+    }
+
+    @Test
     public void testGetBytesByteBuffer() {
         byte[] bytes = {'a', 'b', 'c', 'd', 'e', 'f', 'g'};
         // Ensure destination buffer is bigger then what is in the ByteBuf.
