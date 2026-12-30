@@ -148,8 +148,6 @@ public class SubmissionQueueTest {
         FileDescriptor eventFd = Native.newBlockingEventFd();
         // A separate eventfd, so the two eventfd reads can't steal the value from each other.
         FileDescriptor wakeupEventFd = Native.newBlockingEventFd();
-        ByteBuffer readBuffer = ByteBuffer.allocateDirect(Long.BYTES);
-        ByteBuffer wakeupReadBuffer = ByteBuffer.allocateDirect(Long.BYTES);
         // A zeroed __kernel_timespec.
         ByteBuffer timespecBuffer = ByteBuffer.allocateDirect(16);
         int dupFd = Native.duplicateFd(eventFd.intValue());
@@ -158,11 +156,10 @@ public class SubmissionQueueTest {
             CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
             long unknownUserData = 1000;
 
-            // The NOP that IoUringIoHandler uses to drain the ring.
-            submissionQueue.addNop((byte) Native.IOSQE_IO_DRAIN, 1);
-            // The read that IoUringIoHandler uses to get notified about wakeups.
+            // The polls that IoUringIoHandler uses to get notified about wakeups, single shot and multishot.
             Native.eventFdWrite(eventFd.intValue(), 1L);
-            submissionQueue.addEventFdRead(eventFd.intValue(), Buffer.memoryAddress(readBuffer), 0, Long.BYTES, 2);
+            submissionQueue.addEventFdPoll(eventFd.intValue(), false, 1);
+            submissionQueue.addEventFdPoll(eventFd.intValue(), IoUring.isPollAddMultishotSupported(), 2);
             // Cancels, which channels submit when closing.
             submissionQueue.addCancel(unknownUserData, 3);
             enqueue(submissionQueue, IoUringIoOps.newAsyncCancel((byte) 0, unknownUserData, (short) 0), 4);
@@ -172,10 +169,10 @@ public class SubmissionQueueTest {
             // Poll, which channels use to wait for the socket to become writable.
             enqueue(submissionQueue, IoUringIoOps.newPollAdd(
                     eventFd.intValue(), (byte) 0, Native.POLLOUT, 0, (short) 0), 6);
-            // The read with the linked timeout that IoUringIoHandler uses if the minimum wait time is used.
+            // The poll with the linked timeout that IoUringIoHandler uses if the minimum wait time is used.
             Native.eventFdWrite(wakeupEventFd.intValue(), 1L);
-            submissionQueue.addEventFdReadWithLinkedTimeout(wakeupEventFd.intValue(),
-                    Buffer.memoryAddress(wakeupReadBuffer), 0, Long.BYTES, 7, Buffer.memoryAddress(timespecBuffer), 8);
+            submissionQueue.addEventFdPollWithLinkedTimeout(wakeupEventFd.intValue(), 7,
+                    Buffer.memoryAddress(timespecBuffer), 8);
 
             Map<Long, Integer> results = new HashMap<>();
             while (results.size() < 8) {
@@ -186,13 +183,13 @@ public class SubmissionQueueTest {
                 });
             }
 
-            assertThat(results.get(1L)).isZero();
-            assertThat(results.get(2L)).isEqualTo(Long.BYTES);
+            assertThat(results.get(1L) & Native.POLLIN).isEqualTo(Native.POLLIN);
+            assertThat(results.get(2L) & Native.POLLIN).isEqualTo(Native.POLLIN);
             assertThat(results.get(3L)).isEqualTo(Errors.ERRNO_ENOENT_NEGATIVE);
             assertThat(results.get(4L)).isEqualTo(Errors.ERRNO_ENOENT_NEGATIVE);
             assertThat(results.get(5L)).isZero();
             assertThat(results.get(6L) & Native.POLLOUT).isEqualTo(Native.POLLOUT);
-            assertThat(results.get(7L)).isEqualTo(Long.BYTES);
+            assertThat(results.get(7L) & Native.POLLIN).isEqualTo(Native.POLLIN);
             assertThat(results.get(8L)).isEqualTo(Native.ERRNO_ETIME_NEGATIVE);
         } finally {
             if (dupFd != -1) {
@@ -524,8 +521,8 @@ public class SubmissionQueueTest {
     public void testGetOp() {
         RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
-        submissionQueue.addEventFdRead(10, 0L, 0, 8, 1);
-        String expect = "SubmissionQueue [READ(fd=10)]";
+        submissionQueue.addEventFdPoll(10, false, 1);
+        String expect = "SubmissionQueue [POLL_ADD(fd=10)]";
         assertEquals(expect, submissionQueue.toString());
     }
 }
