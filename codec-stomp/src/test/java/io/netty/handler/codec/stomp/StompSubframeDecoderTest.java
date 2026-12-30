@@ -21,6 +21,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.TooLongFrameException;
+import io.netty.util.internal.StringUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -295,6 +296,39 @@ public class StompSubframeDecoderTest {
             assertThat(headers.decoderResult().isSuccess()).isTrue();
             assertThat(headers.headers().getAsString("overlong")).isEqualTo("\uFFFDa");
             assertThat(headers.headers().getAsString("too-large")).isEqualTo("\uFFFDb");
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "C3", "E2", "E284", "F0", "F09F", "F09F98" })
+    void testTruncatedUtf8InHeader(String hex) {
+        byte[] truncated = StringUtil.decodeHexDump(hex);
+        EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(true));
+        try {
+            ByteBuf incoming = Unpooled.buffer();
+            incoming.writeCharSequence("SEND\na", UTF_8);
+            incoming.writeBytes(truncated);
+            incoming.writeCharSequence(":value\nmiddle:a", UTF_8);
+            incoming.writeBytes(truncated);
+            incoming.writeCharSequence("bcd\nrepeated:", UTF_8);
+            incoming.writeBytes(truncated);
+            incoming.writeCharSequence("\uD83D\uDE00\nlf:a", UTF_8);
+            incoming.writeBytes(truncated);
+            incoming.writeCharSequence("\ncrlf:a", UTF_8);
+            incoming.writeBytes(truncated);
+            incoming.writeCharSequence("\r\nnext:value\n\n\0", UTF_8);
+            channel.writeInbound(incoming);
+
+            StompHeadersSubframe headers = channel.readInbound();
+            assertThat(headers.decoderResult().isSuccess()).isTrue();
+            assertThat(headers.headers().getAsString("a\uFFFD")).isEqualTo("value");
+            assertThat(headers.headers().getAsString("middle")).isEqualTo("a\uFFFDbcd");
+            assertThat(headers.headers().getAsString("repeated")).isEqualTo("\uFFFD\uD83D\uDE00");
+            assertThat(headers.headers().getAsString("lf")).isEqualTo("a");
+            assertThat(headers.headers().getAsString("crlf")).isEqualTo("a");
+            assertThat(headers.headers().getAsString("next")).isEqualTo("value");
         } finally {
             channel.finishAndReleaseAll();
         }

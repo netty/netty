@@ -339,10 +339,12 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
             }
 
             if (nextByte == StompConstants.CR) {
-                interim = 0;
-                nextRead = false;
-                supplementaryBytesLeft = 0;
+                clearSequence();
                 return true;
+            }
+
+            if ((nextByte & 0xC0) != 0x80) {
+                replaceIncompleteSequence();
             }
 
             // 1 byte   -   0xxxxxxx                    -  7 bits
@@ -380,6 +382,19 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
             return true;
         }
 
+        protected final void replaceIncompleteSequence() {
+            if (supplementaryBytesLeft > 0 || nextRead || interim != 0) {
+                clearSequence();
+                appendTo(charSeq, '\uFFFD');
+            }
+        }
+
+        private void clearSequence() {
+            interim = 0;
+            nextRead = false;
+            supplementaryBytesLeft = 0;
+        }
+
         private void appendSupplementary() {
             if (Character.isSupplementaryCodePoint(supplementary)) {
                 appendTo(charSeq, Character.highSurrogate(supplementary));
@@ -397,9 +412,7 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
         protected void reset() {
             charSeq.reset();
             lineLength = 0;
-            interim = 0;
-            nextRead = false;
-            supplementaryBytesLeft = 0;
+            clearSequence();
         }
     }
 
@@ -453,6 +466,7 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
         public boolean process(byte nextByte) throws Exception {
             if (nextByte == StompConstants.COLON) {
                 if (name == null) {
+                    replaceIncompleteSequence();
                     AppendableCharSequence charSeq = charSequence();
                     if (charSeq.length() != 0) {
                         name = charSeq.substring(0, charSeq.length());
