@@ -42,7 +42,7 @@ public class ObjectCleanerTest {
             @Override
             public void run() {
                 try {
-                    latch.await();
+                    assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
                 } catch (InterruptedException ignore) {
                     // just ignore
                 }
@@ -79,7 +79,7 @@ public class ObjectCleanerTest {
             @Override
             public void run() {
                 try {
-                    latch.await();
+                    assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
                 } catch (InterruptedException ignore) {
                     // just ignore
                 }
