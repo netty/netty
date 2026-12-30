@@ -34,13 +34,20 @@ import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -111,6 +118,123 @@ public class HttpContentDecoderTest {
         assertHasInboundMessages(channel, false);
         assertHasOutboundMessages(channel, false);
         assertFalse(channel.finish()); // assert that no messages are left in channel
+    }
+
+    @ParameterizedTest(name = "fullResponse = {0}, contentEncodings = {1}")
+    @MethodSource("multipleContentEncodingCases")
+    public void testMultipleContentEncodingsArePassedThrough(boolean fullResponse, List<String> contentEncodings) {
+        byte[] compressed = gzCompress(GZ_HELLO_WORLD);
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpContentDecompressor(0));
+        try {
+            HttpResponse response = fullResponse ?
+                    new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                            Unpooled.wrappedBuffer(compressed)) :
+                    new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+            response.headers().set(HttpHeaderNames.CONTENT_LENGTH, compressed.length);
+            response.headers().set(HttpHeaderNames.CONTENT_ENCODING, contentEncodings);
+            HttpHeaders expectedHeaders = response.headers().copy();
+            channel.writeInbound(response);
+            if (!fullResponse) {
+                int split = compressed.length / 2;
+                channel.writeInbound(new DefaultHttpContent(Unpooled.wrappedBuffer(compressed, 0, split)));
+                channel.writeInbound(new DefaultLastHttpContent(
+                        Unpooled.wrappedBuffer(compressed, split, compressed.length - split)));
+            }
+
+            HttpResponse actualResponse = (HttpResponse) channel.inboundMessages().peek();
+            assertThat(actualResponse.headers()).isEqualTo(expectedHeaders);
+            assertThat(calculateContentLength(channel.inboundMessages(), 0)).isEqualTo(compressed.length);
+            assertThat(readContent(channel.inboundMessages(), compressed.length, false)).containsExactly(compressed);
+            assertHasInboundMessages(channel, true);
+            assertHasInboundMessages(channel, false);
+
+            FullHttpResponse nextResponse = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                    Unpooled.wrappedBuffer(GZ_HELLO_WORLD));
+            nextResponse.headers().set(HttpHeaderNames.CONTENT_ENCODING, "gzip");
+            nextResponse.headers().set(HttpHeaderNames.CONTENT_LENGTH, GZ_HELLO_WORLD.length);
+            channel.writeInbound(nextResponse);
+
+            HttpResponse decodedResponse = (HttpResponse) channel.inboundMessages().peek();
+            assertThat(decodedResponse.headers().contains(HttpHeaderNames.CONTENT_ENCODING)).isFalse();
+            assertThat(readContent(channel.inboundMessages(), HELLO_WORLD.length(), true))
+                    .containsExactly(HELLO_WORLD.getBytes(CharsetUtil.US_ASCII));
+            assertHasInboundMessages(channel, true);
+            assertHasInboundMessages(channel, false);
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    private static Stream<Arguments> multipleContentEncodingCases() {
+        return Stream.of(
+                Arguments.of(true, Arrays.asList("gzip", "gzip")),
+                Arguments.of(false, Arrays.asList("gzip", "gzip")),
+                Arguments.of(true, Collections.singletonList("gzip,gzip")),
+                Arguments.of(false, Collections.singletonList("gzip,gzip")),
+                Arguments.of(true, Arrays.asList("", "gzip", "", "gzip", "")),
+                Arguments.of(false, Collections.singletonList("gzip, ,gzip,")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("contentEncodingsWithEmptyElements")
+    public void testEmptyContentEncodingElementsAreIgnored(List<String> contentEncodings) {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpContentDecompressor(0));
+        try {
+            FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK,
+                    Unpooled.wrappedBuffer(GZ_HELLO_WORLD));
+            response.headers().set(HttpHeaderNames.CONTENT_ENCODING, contentEncodings);
+            response.headers().set(HttpHeaderNames.CONTENT_LENGTH, GZ_HELLO_WORLD.length);
+            channel.writeInbound(response);
+
+            HttpResponse decodedResponse = (HttpResponse) channel.inboundMessages().peek();
+            assertThat(decodedResponse.headers().contains(HttpHeaderNames.CONTENT_ENCODING)).isFalse();
+            assertThat(calculateContentLength(channel.inboundMessages(), 0)).isEqualTo(HELLO_WORLD.length());
+            assertThat(readContent(channel.inboundMessages(), HELLO_WORLD.length(), true))
+                    .containsExactly(HELLO_WORLD.getBytes(CharsetUtil.US_ASCII));
+            assertHasInboundMessages(channel, true);
+            assertHasInboundMessages(channel, false);
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    private static Stream<List<String>> contentEncodingsWithEmptyElements() {
+        return Stream.of(
+                Arrays.asList("gzip", ""),
+                Arrays.asList("", "gzip"),
+                Collections.singletonList("gzip,"),
+                Collections.singletonList(", \t gzip , ,"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("contentEncodingArguments")
+    public void testContentEncodingPassedToDecoder(List<String> contentEncodings, String expectedEncoding) {
+        final List<String> receivedEncodings = new ArrayList<>();
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpContentDecoder() {
+            @Override
+            protected EmbeddedChannel newContentDecoder(String contentEncoding) {
+                receivedEncodings.add(contentEncoding);
+                return null;
+            }
+        });
+        try {
+            HttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+            response.headers().set(HttpHeaderNames.CONTENT_ENCODING, contentEncodings);
+            channel.writeInbound(response);
+
+            assertThat(receivedEncodings).containsExactly(expectedEncoding);
+            assertThat(channel.<HttpResponse>readInbound()).isSameAs(response);
+            assertThat(channel.<Object>readInbound()).isNull();
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    private static Stream<Arguments> contentEncodingArguments() {
+        return Stream.of(
+                Arguments.of(Arrays.asList("gzip", ", \t,", "br"), "gzip,br"),
+                Arguments.of(Collections.singletonList("gzip , br"), "gzip , br"),
+                Arguments.of(Arrays.asList("", ", \t,", ""), ""));
     }
 
     @Test

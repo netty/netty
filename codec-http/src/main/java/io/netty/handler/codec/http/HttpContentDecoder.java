@@ -24,6 +24,7 @@ import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.MessageToMessageDecoder;
 import io.netty.handler.codec.compression.DecompressionException;
 import io.netty.util.ReferenceCountUtil;
+import io.netty.util.internal.StringUtil;
 
 import java.util.List;
 
@@ -95,9 +96,11 @@ public abstract class HttpContentDecoder extends MessageToMessageDecoder<HttpObj
             final HttpHeaders headers = message.headers();
 
             // Determine the content encoding.
-            String contentEncoding = headers.get(HttpHeaderNames.CONTENT_ENCODING);
+            List<String> contentEncodingHeaders = headers.getAll(HttpHeaderNames.CONTENT_ENCODING);
+            String contentEncoding = contentEncodingHeaders.isEmpty() ? null :
+                    StringUtil.join(",", contentEncodingHeaders).toString();
             if (contentEncoding != null) {
-                contentEncoding = contentEncoding.trim();
+                contentEncoding = removeEmptyContentEncodingElements(contentEncoding);
             } else {
                 String transferEncoding = headers.get(HttpHeaderNames.TRANSFER_ENCODING);
                 if (transferEncoding != null) {
@@ -202,6 +205,35 @@ public abstract class HttpContentDecoder extends MessageToMessageDecoder<HttpObj
         }
     }
 
+    private static String removeEmptyContentEncodingElements(String value) {
+        int comma = value.indexOf(',');
+        if (comma == -1) {
+            return value.trim();
+        }
+        StringBuilder result = new StringBuilder(value.length());
+        boolean hasEmptyElement = false;
+        int start = 0;
+        while (start <= value.length()) {
+            int end = comma == -1 ? value.length() : comma;
+            CharSequence encoding = StringUtil.trimOws(value.subSequence(start, end));
+            if (encoding.length() == 0) {
+                hasEmptyElement = true;
+            } else {
+                if (result.length() != 0) {
+                    result.append(',');
+                }
+                result.append(encoding);
+            }
+            if (comma == -1) {
+                break;
+            }
+            start = comma + 1;
+            comma = value.indexOf(',', start);
+        }
+        // Preserve the original formatting for custom decoders when no elements were removed.
+        return hasEmptyElement ? result.toString() : value.trim();
+    }
+
     @Override
     public void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
         boolean needRead = this.needRead;
@@ -220,7 +252,8 @@ public abstract class HttpContentDecoder extends MessageToMessageDecoder<HttpObj
      * Returns a new {@link EmbeddedChannel} that decodes the HTTP message
      * content encoded in the specified <tt>contentEncoding</tt>.
      *
-     * @param contentEncoding the value of the {@code "Content-Encoding"} header
+     * @param contentEncoding the value of the {@code "Content-Encoding"} header, with multiple field values
+     *                        combined into a comma-separated list in their original order, ignoring empty elements
      * @return a new {@link EmbeddedChannel} if the specified encoding is supported.
      *         {@code null} otherwise (alternatively, you can throw an exception
      *         to block unknown encoding).
@@ -232,7 +265,8 @@ public abstract class HttpContentDecoder extends MessageToMessageDecoder<HttpObj
      * This getMethod returns {@code "identity"} by default, which is the case for
      * most decoders.
      *
-     * @param contentEncoding the value of the {@code "Content-Encoding"} header
+     * @param contentEncoding the value of the {@code "Content-Encoding"} header, with multiple field values
+     *                        combined into a comma-separated list in their original order, ignoring empty elements
      * @return the expected content encoding of the new content
      */
     protected String getTargetContentEncoding(
