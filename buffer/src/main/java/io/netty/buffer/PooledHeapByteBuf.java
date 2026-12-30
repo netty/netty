@@ -205,7 +205,7 @@ class PooledHeapByteBuf extends PooledByteBuf<byte[]> {
     @Override
     public final int setBytes(int index, InputStream in, int length) throws IOException {
         checkIndex(index, length);
-        return in.read(memory, idx(index), length);
+        return ByteBufUtil.readBytes(in, memory, idx(index), length);
     }
 
     @Override
