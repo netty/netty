@@ -143,7 +143,7 @@ public class HashedWheelTimerTest {
             }, 1, TimeUnit.MILLISECONDS);
         }
 
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         assertEquals(0, timerProcessed.stop().size(), "Number of unprocessed timeouts should be 0");
 
         final Timer timerUnprocessed = new HashedWheelTimer();
@@ -171,7 +171,7 @@ public class HashedWheelTimerTest {
             }, 1, TimeUnit.MILLISECONDS);
         }
 
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         timer.stop();
 
         assertThrows(IllegalStateException.class, new Executable() {
@@ -225,7 +225,7 @@ public class HashedWheelTimerTest {
             }
         }, 100, TimeUnit.MILLISECONDS);
 
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         assertFalse(timer.stop().isEmpty());
     }
 
@@ -285,8 +285,8 @@ public class HashedWheelTimerTest {
             }
         }, timeout, TimeUnit.MILLISECONDS);
 
-        latch.await();
-        timeoutLatch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
+        assertTrue(timeoutLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for timeoutLatch");
         timer.stop();
     }
 
@@ -327,7 +327,7 @@ public class HashedWheelTimerTest {
         final CountDownLatch secondLatch = new CountDownLatch(1);
         timer.newTimeout(createCountDownLatchTimerTask(secondLatch), 90, TimeUnit.MILLISECONDS);
 
-        secondLatch.await();
+        assertTrue(secondLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for secondLatch");
         timer.stop();
     }
 
@@ -341,12 +341,12 @@ public class HashedWheelTimerTest {
         timer.newTimeout(createNoOpTimerTask(), 5, TimeUnit.SECONDS);
         timer.newTimeout(createCountDownLatchTimerTask(latch), 90, TimeUnit.MILLISECONDS);
 
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
         final CountDownLatch secondLatch = new CountDownLatch(1);
         timer.newTimeout(createCountDownLatchTimerTask(secondLatch), 90, TimeUnit.MILLISECONDS);
 
-        secondLatch.await();
+        assertTrue(secondLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for secondLatch");
         timer.stop();
     }
 
@@ -365,7 +365,7 @@ public class HashedWheelTimerTest {
 
             // Schedule a task that expires, so we know the worker thread processed at least one more tick.
             timer.newTimeout(createCountDownLatchTimerTask(latch), 90, TimeUnit.MILLISECONDS);
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
 
             // Cancelled timeouts are only removed by the worker thread, so do not assume exactly when that happens.
             final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);

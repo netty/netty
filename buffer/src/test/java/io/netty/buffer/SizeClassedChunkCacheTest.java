@@ -22,6 +22,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -510,7 +511,7 @@ public class SizeClassedChunkCacheTest {
                 @Override
                 public void run() {
                     try {
-                        startLatch.await();
+                        assertTrue(startLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startLatch");
                         for (int i = 0; i < 1000; i++) {
                             assertNull(cache.pollChunk(256));
                         }

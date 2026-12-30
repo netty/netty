@@ -2895,7 +2895,7 @@ public abstract class AbstractByteBufTest {
             }).start();
         }
         try {
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             barrier.await(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             Throwable inner = innerThrowable.get();
@@ -2988,7 +2988,7 @@ public abstract class AbstractByteBufTest {
             }).start();
         }
         try {
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             barrier.await(30, TimeUnit.SECONDS);
         } catch (Exception e) {
             Throwable inner = innerThrowable.get();
@@ -6390,7 +6390,7 @@ public abstract class AbstractByteBufTest {
                     t2.start();
                     try {
                         // Keep Thread alive a bit so the ThreadLocal caches are not freed
-                        innerLatch.await();
+                        assertTrue(innerLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for innerLatch");
                     } catch (InterruptedException ignore) {
                         // ignore
                     }
@@ -6398,7 +6398,7 @@ public abstract class AbstractByteBufTest {
             });
             t1.start();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
             Throwable inner = innerThrowable.get();
             if (inner != null) {
                 fail(inner);
