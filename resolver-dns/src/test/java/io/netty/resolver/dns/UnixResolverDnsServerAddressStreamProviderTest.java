@@ -198,6 +198,38 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
     }
 
     @Test
+    public void multipleOptionsRowsAreParsed(@TempDir Path tempDir) throws IOException {
+        File f = buildFile(tempDir, "nameserver 127.0.0.11\n" +
+                "options timeout:2 attempts:3\n" +
+                "options ndots:5 attempts:4\n");
+        UnixResolverOptions options = parseEtcResolverOptions(f);
+        assertEquals(2, options.timeout());
+        assertEquals(5, options.ndots());
+        assertEquals(4, options.attempts());
+    }
+
+    @Test
+    public void optionsSeparatedByTabAreParsed(@TempDir Path tempDir) throws IOException {
+        File f = buildFile(tempDir, "nameserver 127.0.0.11\n" +
+                "options\tndots:5\ttimeout:2\n");
+        UnixResolverOptions options = parseEtcResolverOptions(f);
+        assertEquals(5, options.ndots());
+        assertEquals(2, options.timeout());
+    }
+
+    @Test
+    public void rotateOptionSeparatedByTabIsParsed(@TempDir Path tempDir) throws Exception {
+        File f = buildFile(tempDir, "options\trotate\n" +
+                "nameserver 127.0.0.2\n" +
+                "nameserver 127.0.0.3\n");
+        UnixResolverDnsServerAddressStreamProvider p =
+                new UnixResolverDnsServerAddressStreamProvider(f, null);
+
+        assertHostNameEquals("127.0.0.2", p.nameServerAddressStream("").next());
+        assertHostNameEquals("127.0.0.3", p.nameServerAddressStream("").next());
+    }
+
+    @Test
     public void emptyEtcResolverDirectoryDoesNotThrow(@TempDir Path tempDir) throws IOException {
         File f = buildFile(tempDir, "domain linecorp.local\n" +
                            "nameserver 127.0.0.2\n" +
