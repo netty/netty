@@ -19,6 +19,7 @@ package io.netty.util.concurrent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,6 +69,24 @@ public class PromiseNotifierTest {
         notifier.operationComplete(future);
         verify(p1).trySuccess(null);
         verify(p2).trySuccess(null);
+    }
+
+    @Test
+    public void testCascadeSuccessWhenInterrupted() {
+        Future<String> future = ImmediateEventExecutor.INSTANCE.newSucceededFuture("result");
+        Promise<String> promise = ImmediateEventExecutor.INSTANCE.newPromise();
+
+        boolean interrupted;
+        Thread.currentThread().interrupt();
+        try {
+            PromiseNotifier.cascade(future, promise);
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+
+        assertThat(promise.isSuccess()).isTrue();
+        assertThat(promise.getNow()).isEqualTo("result");
+        assertThat(interrupted).isTrue();
     }
 
     @Test

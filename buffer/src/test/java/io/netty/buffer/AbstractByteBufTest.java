@@ -33,6 +33,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -5308,6 +5309,73 @@ public abstract class AbstractByteBufTest {
             }
         } finally {
             buf.release();
+        }
+    }
+
+    @Test
+    public void testSetBytesInputStreamReturnsMoreBytesThanRequested() {
+        final ByteBuf buf = newBuffer(16);
+        try {
+            buf.setZero(0, buf.capacity());
+            assertThrows(IOException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.setBytes(0, new TooManyBytesInputStream(), 8);
+                }
+            });
+            for (int i = 8; i < buf.capacity(); i++) {
+                assertEquals(0, buf.getByte(i));
+            }
+            buf.clear();
+            assertThrows(IOException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.writeBytes(new TooManyBytesInputStream(), 8);
+                }
+            });
+            assertEquals(0, buf.writerIndex());
+            for (int i = 8; i < buf.capacity(); i++) {
+                assertEquals(0, buf.getByte(i));
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testSetBytesInputStreamOutOfBoundsMustNotRead() {
+        final ByteBuf buf = newBuffer(16);
+        try {
+            final TooManyBytesInputStream in = new TooManyBytesInputStream();
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    buf.setBytes(buf.capacity() - 4, in, 8);
+                }
+            });
+            assertEquals(0, in.reads);
+        } finally {
+            buf.release();
+        }
+    }
+
+    /**
+     * A broken {@link InputStream} which fills the requested bytes, but returns more than were requested.
+     */
+    private static final class TooManyBytesInputStream extends InputStream {
+        int reads;
+
+        @Override
+        public int read() {
+            reads++;
+            return 1;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) {
+            reads++;
+            Arrays.fill(b, off, off + len, (byte) 1);
+            return len + 8;
         }
     }
 

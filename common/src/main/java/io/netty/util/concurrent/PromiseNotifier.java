@@ -116,7 +116,7 @@ public class PromiseNotifier<V, F extends Future<V>> implements GenericFutureLis
     public void operationComplete(F future) throws Exception {
         InternalLogger internalLogger = logNotifyFailure ? logger : null;
         if (future.isSuccess()) {
-            V result = future.get();
+            V result = future.getNow();
             for (Promise<? super V> p: promises) {
                 PromiseNotificationUtil.trySuccess(p, result, internalLogger);
             }
