@@ -1097,6 +1097,14 @@ public final class PlatformDependent {
         }
     }
 
+    /**
+     * Returns {@code true} if {@link #absolutePut(ByteBuffer, int, ByteBuffer, int, int)} can use
+     * {@code ByteBuffer.put(int, ByteBuffer, int, int)} (Java 16+), and so doesn't need to duplicate the buffers.
+     */
+    public static boolean hasAbsolutePutBufferMethod() {
+        return PlatformDependent0.hasAbsolutePutBufferMethod();
+    }
+
     public static ByteBuffer absolutePut(ByteBuffer dst, int dstOffset, ByteBuffer src, int srcOffset, int length) {
         if (PlatformDependent0.hasAbsolutePutBufferMethod()) {
             return PlatformDependent0.absolutePut(dst, dstOffset, src, srcOffset, length);

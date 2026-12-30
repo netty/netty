@@ -6444,6 +6444,99 @@ public abstract class AbstractByteBufTest {
         }
     }
 
+    @Test
+    public void testSetBytesFromByteBufDoesNotChangeSource() {
+        assumeFalse(buffer.isReadOnly());
+        ByteBuf direct = directBuffer(32);
+        ByteBuf pooledDirect = PooledByteBufAllocator.DEFAULT.directBuffer(32);
+        ByteBuf[] sources = {
+                direct,
+                buffer(32),
+                // Always test the implementation that doesn't use Unsafe.
+                new UnpooledDirectByteBuf(UnpooledByteBufAllocator.DEFAULT, 32, 32),
+                pooledDirect,
+                PooledByteBufAllocator.DEFAULT.heapBuffer(32),
+                Unpooled.compositeBuffer().addComponents(true, directBuffer(16), buffer(8), directBuffer(8)),
+        };
+        List<ByteBuf> derived = new ArrayList<>();
+        try {
+            for (ByteBuf src : sources) {
+                src.writerIndex(0);
+                for (int i = 0; i < 32; i++) {
+                    src.writeByte(i);
+                }
+            }
+            derived.add(pooledDirect.retainedSlice(0, 32));
+            ByteBuffer readOnly = ByteBuffer.allocateDirect(32);
+            for (int i = 0; i < 32; i++) {
+                readOnly.put(i, (byte) i);
+            }
+            derived.add(wrappedBuffer(readOnly.asReadOnlyBuffer()));
+
+            List<ByteBuf> all = new ArrayList<>(Arrays.asList(sources));
+            all.addAll(derived);
+            // Shares the reference count with direct, so it must not be released.
+            all.add(direct.asReadOnly());
+            for (ByteBuf src : all) {
+                ByteBuffer srcInternal = src.nioBufferCount() == 1 ? src.internalNioBuffer(3, 5) : null;
+                int srcInternalPosition = srcInternal == null ? -1 : srcInternal.position();
+                int srcInternalLimit = srcInternal == null ? -1 : srcInternal.limit();
+                int readerIndex = src.readerIndex();
+                int writerIndex = src.writerIndex();
+
+                buffer.setBytes(1, src, 2, 20);
+
+                for (int i = 0; i < 20; i++) {
+                    assertEquals(2 + i, buffer.getByte(1 + i), src.toString());
+                }
+                // The source may be read by other threads at the same time, so its state must not be changed.
+                assertEquals(readerIndex, src.readerIndex());
+                assertEquals(writerIndex, src.writerIndex());
+                if (srcInternal != null) {
+                    assertEquals(srcInternalPosition, srcInternal.position(), src.toString());
+                    assertEquals(srcInternalLimit, srcInternal.limit(), src.toString());
+                }
+                buffer.setZero(0, 32);
+            }
+        } finally {
+            for (ByteBuf src : sources) {
+                src.release();
+            }
+            for (ByteBuf buf : derived) {
+                buf.release();
+            }
+        }
+    }
+
+    @Test
+    public void testGetBytesByteBufferWithPosition() {
+        ByteBuf buf = newBuffer(16);
+        try {
+            assumeFalse(buf.isReadOnly());
+            for (int i = 0; i < 16; i++) {
+                buf.setByte(i, i);
+            }
+            int readerIndex = buf.readerIndex();
+            int writerIndex = buf.writerIndex();
+            for (ByteBuffer dst : new ByteBuffer[] { ByteBuffer.allocate(16), ByteBuffer.allocateDirect(16) }) {
+                dst.position(3).limit(10);
+                buf.getBytes(5, dst);
+                assertEquals(10, dst.position());
+                assertEquals(10, dst.limit());
+                dst.clear();
+                for (int i = 0; i < 7; i++) {
+                    assertEquals(5 + i, dst.get(3 + i));
+                }
+                assertEquals(0, dst.get(2));
+                assertEquals(0, dst.get(10));
+                assertEquals(readerIndex, buf.readerIndex());
+                assertEquals(writerIndex, buf.writerIndex());
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
     private void testRefCnt0(final boolean parameter) throws Exception {
         for (int i = 0; i < 10; i++) {
             final CountDownLatch latch = new CountDownLatch(1);
