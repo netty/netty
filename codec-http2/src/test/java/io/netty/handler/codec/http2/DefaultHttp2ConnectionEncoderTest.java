@@ -284,9 +284,9 @@ public class DefaultHttp2ConnectionEncoderTest {
                 -flowController.windowSize(connection.connectionStream()));
 
         ByteBuf data = dummyData();
-        ChannelPromise dataPromise = newPromise();
-        ChannelPromise paddedPromise = newPromise();
-        ChannelPromise endPromise = newPromise();
+        Promise<Void> dataPromise = newPromise();
+        Promise<Void> paddedPromise = newPromise();
+        Promise<Void> endPromise = newPromise();
         try {
             encoder.writeData(ctx, blockedStream.id(), data, 0, false, dataPromise);
             encoder.writeData(ctx, paddedStream.id(), EMPTY_BUFFER, 1, true, paddedPromise);
@@ -300,7 +300,7 @@ public class DefaultHttp2ConnectionEncoderTest {
             assertThat(flowController.windowSize(connection.connectionStream())).isZero();
             assertThat(flowController.windowSize(endingStream)).isEqualTo(initialStreamWindow);
             verify(writer).writeData(eq(ctx), eq(endingStream.id()), any(ByteBuf.class), eq(0), eq(true),
-                    any(ChannelPromise.class));
+                    any(Promise.class));
             verify(lifecycleManager).closeStreamLocal(endingStream, endPromise);
         } finally {
             blockedStream.close();
@@ -330,13 +330,17 @@ public class DefaultHttp2ConnectionEncoderTest {
                 -flowController.windowSize(connection.connectionStream()));
 
         ByteBuf data = dummyData();
-        ChannelPromise dataPromise = newPromise();
-        ChannelPromise endPromise = newPromise();
-        final ChannelPromise addedPromise = newPromise();
+        Promise<Void> dataPromise = newPromise();
+        Promise<Void> endPromise = newPromise();
+        final Promise<Void> addedPromise = newPromise();
         endPromise.addListener(future -> {
             if (future.isSuccess()) {
                 encoder.writeData(ctx, addedStream.id(), EMPTY_BUFFER, 0, true, addedPromise);
-                flowController.writePendingBytes();
+                try {
+                    flowController.writePendingBytes();
+                } catch (Http2Exception e) {
+                    fail(e);
+                }
             }
         });
         try {
@@ -350,7 +354,7 @@ public class DefaultHttp2ConnectionEncoderTest {
             assertThat(dataPromise.isDone()).isFalse();
             assertThat(flowController.windowSize(connection.connectionStream())).isZero();
             verify(writer).writeData(eq(ctx), eq(addedStream.id()), any(ByteBuf.class), eq(0), eq(true),
-                    any(ChannelPromise.class));
+                    any(Promise.class));
             verify(lifecycleManager).closeStreamLocal(addedStream, addedPromise);
         } finally {
             blockedStream.close();
