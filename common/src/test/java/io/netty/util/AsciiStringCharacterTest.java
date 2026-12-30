@@ -481,6 +481,43 @@ public class AsciiStringCharacterTest {
     }
 
     @Test
+    public void testToLowerCaseAndToUpperCaseWithNonAsciiBytes() {
+        byte[] nonAsciiSamples = { (byte) 0x80, (byte) 0xC3, (byte) 0xE9, (byte) 0xFE, (byte) 0xFF };
+        for (int len = 1; len <= 24; len++) {
+            for (int nonAsciiPos = 0; nonAsciiPos < len; nonAsciiPos++) {
+                for (byte nonAscii : nonAsciiSamples) {
+                    byte[] lowerInput = new byte[len + 3];
+                    byte[] upperInput = new byte[len + 3];
+                    byte[] expectedLower = new byte[len];
+                    byte[] expectedUpper = new byte[len];
+                    // Non-zero arrayOffset (3) also verifies offset handling across all length buckets.
+                    for (int i = 0; i < len; i++) {
+                        if (i == nonAsciiPos) {
+                            lowerInput[3 + i] = nonAscii;
+                            upperInput[3 + i] = nonAscii;
+                            expectedLower[i] = nonAscii;
+                            expectedUpper[i] = nonAscii;
+                        } else {
+                            byte upper = (byte) ('A' + (i % 26));
+                            byte lower = (byte) ('a' + (i % 26));
+                            lowerInput[3 + i] = (i % 2 == 0) ? upper : lower;
+                            upperInput[3 + i] = (i % 2 == 0) ? lower : upper;
+                            expectedLower[i] = lower;
+                            expectedUpper[i] = upper;
+                        }
+                    }
+
+                    AsciiString lowerStr = new AsciiString(lowerInput, 3, len, false);
+                    assertEquals(new AsciiString(expectedLower, false), lowerStr.toLowerCase());
+
+                    AsciiString upperStr = new AsciiString(upperInput, 3, len, false);
+                    assertEquals(new AsciiString(expectedUpper, false), upperStr.toUpperCase());
+                }
+            }
+        }
+    }
+
+    @Test
     public void testRegionMatchesReturnsTrueForEqualRegions() {
         AsciiString str = new AsciiString("Hello, World!");
         AsciiString hello = new AsciiString("Hello");

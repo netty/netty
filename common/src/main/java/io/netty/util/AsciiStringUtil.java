@@ -126,7 +126,7 @@ final class AsciiStringUtil {
 
         if ((byteCount & Short.BYTES) != 0) {
             final short word = PlatformDependent.getShort(src, srcPos + offset);
-            final short result = (short) ((toLowerCase((byte) (word >>> 8)) << 8) | toLowerCase((byte) word));
+            final short result = (short) ((toLowerCase((byte) (word >>> 8)) << 8) | (toLowerCase((byte) word) & 0xFF));
             PlatformDependent.putShort(dst, dstOffset + offset, result);
             offset += Short.BYTES;
         }
@@ -240,7 +240,7 @@ final class AsciiStringUtil {
         }
         if ((byteCount & Short.BYTES) != 0) {
             final short word = PlatformDependent.getShort(src, srcOffset + offset);
-            final short result = (short) ((toUpperCase((byte) (word >>> 8)) << 8) | toUpperCase((byte) word));
+            final short result = (short) ((toUpperCase((byte) (word >>> 8)) << 8) | (toUpperCase((byte) word) & 0xFF));
             PlatformDependent.putShort(dst, dstOffset + offset, result);
             offset += Short.BYTES;
         }
