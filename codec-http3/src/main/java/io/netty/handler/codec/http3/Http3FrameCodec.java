@@ -869,6 +869,11 @@ final class Http3FrameCodec extends ByteToMessageDecoder implements ChannelOutbo
 
         void drain() {
             assert ctx.channel().eventLoop().inEventLoop();
+            // The promise is shared by all request streams of the connection and may stay incomplete for a long
+            // time (until the peer sent its SETTINGS). Remove the listener so a stream that was closed before that
+            // does not stay reachable via the promise.
+            assert codec.qpackAttributes != null;
+            codec.qpackAttributes.removeWhenEncoderStreamAvailable(this);
             boolean flushSeen = false;
             try {
                 for (;;) {

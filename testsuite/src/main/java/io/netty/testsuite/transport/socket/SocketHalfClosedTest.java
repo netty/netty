@@ -45,6 +45,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
 
+import java.net.Socket;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -186,12 +187,14 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
             clientChannel.read();
 
-            clientReadAllDataLatch.await();
+            assertTrue(clientReadAllDataLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientReadAllDataLatch");
 
             // Now we need to trigger server half-close
             ((DuplexChannel) serverChildChannel.get()).shutdownOutput();
 
-            clientHalfClosedLatch.await();
+            assertTrue(clientHalfClosedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientHalfClosedLatch");
             clientHalfClosedAllBytesRead.await();
         } finally {
             if (clientChannel != null) {
@@ -456,9 +459,12 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
             clientChannel.read();
 
-            serverInitializedLatch.await();
-            clientReadAllDataLatch.await();
-            clientHalfClosedLatch.await();
+            assertTrue(serverInitializedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for serverInitializedLatch");
+            assertTrue(clientReadAllDataLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientReadAllDataLatch");
+            assertTrue(clientHalfClosedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientHalfClosedLatch");
             // In practice this should be much less, as we allow numReadsPerReadLoop per wakeup, but we limit the
             // number of bytes to 1 per read so in theory we may need more. We check below that readComplete is called
             // when data is actually read.
@@ -535,7 +541,20 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             serverChannel = sb.bind().sync().channel();
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
 
-            doneLatch.await();
+            // Use a bounded wait so a hang is reported with the state of both handlers instead of only
+            // as an opaque test timeout.
+            if (!doneLatch.await(10, TimeUnit.SECONDS)) {
+                AssertionError error = new AssertionError("Timed out waiting for completion: allowHalfClosed=" +
+                        allowHalfClosed + ", clientIsLeader=" + clientIsLeader +
+                        ", doneLatch=" + doneLatch.getCount() +
+                        ", followerCloseLatch=" + serverReadExpectedLatch.getCount() +
+                        ", leaderBytesRead=" + leaderHandler.bytesRead +
+                        ", leaderSeenOutputShutdown=" + leaderHandler.seenOutputShutdown +
+                        ", followerBytesRead=" + followerHandler.bytesRead +
+                        ", cause=" + causeRef.get());
+                error.initCause(causeRef.get());
+                throw error;
+            }
             assertNull(causeRef.get());
             assertTrue(leaderHandler.seenOutputShutdown);
         } finally {
@@ -548,12 +567,24 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
         }
     }
 
+    /**
+     * Record the first failure and release everyone waiting on {@code doneLatch}, so the test fails with the
+     * actual cause instead of hanging until the test times out because only some of the countdowns happened.
+     */
+    private static void failAndComplete(AtomicReference<Throwable> causeRef, CountDownLatch doneLatch,
+                                        Throwable cause) {
+        causeRef.compareAndSet(null, cause);
+        while (doneLatch.getCount() > 0) {
+            doneLatch.countDown();
+        }
+    }
+
     private static final class AutoCloseFalseFollower extends SimpleChannelInboundHandler<ByteBuf> {
         private final int expectedBytes;
         private final CountDownLatch followerCloseLatch;
         private final CountDownLatch doneLatch;
         private final AtomicReference<Throwable> causeRef;
-        private int bytesRead;
+        volatile int bytesRead;
 
         AutoCloseFalseFollower(int expectedBytes, CountDownLatch followerCloseLatch, CountDownLatch doneLatch,
                                AtomicReference<Throwable> causeRef) {
@@ -600,8 +631,7 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
 
         private void checkPrematureClose() {
             if (bytesRead < expectedBytes) {
-                causeRef.set(new IllegalStateException("follower premature close"));
-                doneLatch.countDown();
+                failAndComplete(causeRef, doneLatch, new IllegalStateException("follower premature close"));
             }
         }
     }
@@ -611,8 +641,8 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
         private final CountDownLatch followerCloseLatch;
         private final CountDownLatch doneLatch;
         private final AtomicReference<Throwable> causeRef;
-        private int bytesRead;
-        boolean seenOutputShutdown;
+        volatile int bytesRead;
+        volatile boolean seenOutputShutdown;
 
         AutoCloseFalseLeader(int expectedBytes, CountDownLatch followerCloseLatch, CountDownLatch doneLatch,
                              AtomicReference<Throwable> causeRef) {
@@ -630,13 +660,16 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
 
             // We wait here to ensure that we write before we have a chance to process the outbound
             // shutdown event.
-            followerCloseLatch.await();
+            if (!followerCloseLatch.await(5, TimeUnit.SECONDS)) {
+                failAndComplete(causeRef, doneLatch, new IllegalStateException("follower did not close in time"));
+                return;
+            }
 
             // This write should fail, but we should still be allowed to read the peer's data
             ctx.writeAndFlush(buf).addListener(future -> {
                 if (future.cause() == null) {
-                    causeRef.set(new IllegalStateException("second write should have failed!"));
-                    doneLatch.countDown();
+                    failAndComplete(causeRef, doneLatch,
+                            new IllegalStateException("second write should have failed!"));
                 }
             });
         }
@@ -670,8 +703,7 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
 
         private void checkPrematureClose() {
             if (bytesRead < expectedBytes || !seenOutputShutdown) {
-                causeRef.set(new IllegalStateException("leader premature close"));
-                doneLatch.countDown();
+                failAndComplete(causeRef, doneLatch, new IllegalStateException("leader premature close"));
             }
         }
     }
@@ -780,9 +812,12 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             clientChannel = cb.connect(serverChannel.localAddress()).sync().channel();
             clientChannel.read();
 
-            serverInitializedLatch.await();
-            clientReadAllDataLatch.await();
-            clientHalfClosedLatch.await();
+            assertTrue(serverInitializedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for serverInitializedLatch");
+            assertTrue(clientReadAllDataLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientReadAllDataLatch");
+            assertTrue(clientHalfClosedLatch.await(60, TimeUnit.SECONDS),
+                    "Timed out waiting for clientHalfClosedLatch");
             assertTrue(totalServerBytesWritten / numReadsPerReadLoop + 10 > clientReadCompletes.get(),
                 "too many read complete events: " + clientReadCompletes.get());
         } finally {
@@ -947,6 +982,120 @@ public class SocketHalfClosedTest extends AbstractSocketTest {
             }
             if (clientChannel != null) {
                 clientChannel.close().sync();
+            }
+        }
+    }
+
+    @Test
+    public void testResetAfterHalfClosureClosesChannel(TestInfo testInfo) throws Throwable {
+        run(testInfo, new Runner<ServerBootstrap, Bootstrap>() {
+            @Override
+            public void run(ServerBootstrap serverBootstrap, Bootstrap bootstrap) throws Throwable {
+                // It is the server side that needs to detect the reset, the client only sends the FIN and the RST.
+                if (serverBootstrap.config().childGroup() instanceof OioEventLoopGroup) {
+                    logger.debug("Ignoring test for incompatible OIO event system");
+                    return;
+                } else if (serverBootstrap.config().childGroup() instanceof IoEventLoopGroup) {
+                    IoEventLoopGroup group = (IoEventLoopGroup) serverBootstrap.config().childGroup();
+                    if (group.isIoType(NioIoHandler.class)) {
+                        // The JDK reports EOF (and never an error) when reading after shutdownInput(), so a reset
+                        // can not be detected once the input is shut down.
+                        logger.debug("Ignoring test for incompatible NioHandler");
+                        return;
+                    }
+                }
+                // FIN, then the RST once the server side is half-closed.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, true, false);
+                // FIN and RST both arrive before the accepted Channel is polled for the first time.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, true, true);
+                // Only a RST, the failed read must not leave the Channel half-closed.
+                testResetAfterHalfClosureClosesChannel(serverBootstrap, false, false);
+            }
+        });
+    }
+
+    /**
+     * A peer that sends a FIN followed by a RST, or just a RST, must not be able to leave the server side
+     * {@link Channel} open forever when the application does nothing on input shutdown.
+     *
+     * @param sendFin              {@code true} if the remote peer should send a FIN before the RST.
+     * @param resetBeforeFirstPoll {@code true} if the FIN and the RST should both arrive before the event loop
+     *                             polls the accepted {@link Channel} for the first time.
+     */
+    private void testResetAfterHalfClosureClosesChannel(ServerBootstrap sb, boolean sendFin,
+                                                        final boolean resetBeforeFirstPoll) throws Throwable {
+        final CountDownLatch serverActive = new CountDownLatch(1);
+        final CountDownLatch resetSent = new CountDownLatch(1);
+        final CountDownLatch inputShutdownReadComplete = new CountDownLatch(1);
+        final CountDownLatch serverInactive = new CountDownLatch(1);
+        Channel serverChannel = null;
+        try {
+            sb.childOption(ChannelOption.ALLOW_HALF_CLOSURE, true)
+              .childOption(ChannelOption.AUTO_READ, true);
+
+            sb.childHandler(new ChannelInitializer<Channel>() {
+                @Override
+                protected void initChannel(Channel ch) {
+                    // Intentionally do nothing on input shutdown, the Channel must still be closed by the
+                    // transport once the connection is reset.
+                    ch.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelActive(ChannelHandlerContext ctx) throws Exception {
+                            serverActive.countDown();
+                            if (resetBeforeFirstPoll) {
+                                // Block the event loop until the remote peer sent the FIN and the RST.
+                                resetSent.await(5, TimeUnit.SECONDS);
+                            }
+                        }
+
+                        @Override
+                        public void userEventTriggered(ChannelHandlerContext ctx, Object evt) {
+                            if (evt == ChannelInputShutdownReadComplete.INSTANCE) {
+                                inputShutdownReadComplete.countDown();
+                            }
+                        }
+
+                        @Override
+                        public void channelInactive(ChannelHandlerContext ctx) {
+                            serverInactive.countDown();
+                        }
+
+                        @Override
+                        public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+                            // Ignore, we only care about the Channel being closed.
+                        }
+                    });
+                }
+            });
+
+            serverChannel = sb.bind().sync().channel();
+            // Use a JDK Socket as a client Channel may share the event loop that is blocked.
+            try (Socket socket = new Socket()) {
+                socket.connect(serverChannel.localAddress());
+                assertTrue(serverActive.await(5, TimeUnit.SECONDS));
+
+                if (sendFin) {
+                    socket.shutdownOutput();
+                    if (!resetBeforeFirstPoll) {
+                        // Wait until the server side is half closed.
+                        assertTrue(inputShutdownReadComplete.await(5, TimeUnit.SECONDS),
+                                "Timed out waiting for the server to see the half closure (server=" +
+                                        serverChannel.getClass() + ')');
+                    }
+                }
+
+                // Close with SO_LINGER=0 so that the close sends a RST instead of a FIN.
+                socket.setSoLinger(true, 0);
+            } finally {
+                resetSent.countDown();
+            }
+            assertTrue(serverInactive.await(5, TimeUnit.SECONDS),
+                    "The server side Channel was not closed after the connection was reset (server=" +
+                            serverChannel.getClass() + ", sendFin=" + sendFin +
+                            ", resetBeforeFirstPoll=" + resetBeforeFirstPoll + ')');
+        } finally {
+            if (serverChannel != null) {
+                serverChannel.close().sync();
             }
         }
     }

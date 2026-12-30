@@ -69,7 +69,7 @@ public class ThreadDeathWatcherTest {
         t.interrupt();
 
         // The task must be run on termination.
-        latch.await();
+        assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
     }
 
     @Test

@@ -21,8 +21,11 @@ import io.netty.buffer.UnpooledByteBufAllocator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -67,6 +70,31 @@ public class AdaptiveRecvByteBufAllocatorTest {
         computingNext(2048, 1550);
         computingNext(2048, 2000);
         computingNext(2048, 1900);
+    }
+
+    @Test
+    public void repeatedReadsAtShrinkThresholdKeepBufferSize() {
+        AdaptiveRecvByteBufAllocator allocator = new AdaptiveRecvByteBufAllocator(64, 4096, 65536);
+        RecvByteBufAllocator.ExtendedHandle handle = (RecvByteBufAllocator.ExtendedHandle) allocator.newHandle();
+        for (int i = 0; i < 16; i++) {
+            handle.reset(config);
+            allocRead(handle, alloc, 4096, 2048);
+            handle.readComplete();
+            assertThat(handle.guess()).isEqualTo(4096);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 1700, 2047 })
+    public void repeatedReadSequencesAboveShrinkThresholdKeepBufferSize(int lowReadSize) {
+        AdaptiveRecvByteBufAllocator allocator = new AdaptiveRecvByteBufAllocator(64, 4096, 65536);
+        RecvByteBufAllocator.ExtendedHandle handle = (RecvByteBufAllocator.ExtendedHandle) allocator.newHandle();
+        for (int i = 0; i < 18; i++) {
+            handle.reset(config);
+            allocRead(handle, alloc, 4096, i % 3 == 2 ? 2048 : lowReadSize);
+            handle.readComplete();
+            assertThat(handle.guess()).isEqualTo(4096);
+        }
     }
 
     private void computingNext(long expectedSize, int actualReadBytes) {
@@ -116,6 +144,20 @@ public class AdaptiveRecvByteBufAllocatorTest {
                 (RecvByteBufAllocator.ExtendedHandle) recvByteBufAllocator.newHandle();
         handle.reset(config);
         allocReadExpected(handle, alloc, 81);
+        assertEquals(81, handle.guess());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 15, 16 })
+    public void fixedCapacityAtLowerSizeTableBoundary(int capacity) {
+        AdaptiveRecvByteBufAllocator allocator = new AdaptiveRecvByteBufAllocator(capacity, capacity, capacity);
+        RecvByteBufAllocator.ExtendedHandle handle = (RecvByteBufAllocator.ExtendedHandle) allocator.newHandle();
+        handle.reset(config);
+        for (int i = 0; i < 3; i++) {
+            allocReadExpected(handle, alloc, capacity);
+        }
+        handle.readComplete();
+        assertEquals(capacity, handle.guess());
     }
 
     @Test

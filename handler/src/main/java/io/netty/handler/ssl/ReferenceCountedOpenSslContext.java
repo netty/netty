@@ -46,6 +46,7 @@ import java.security.PrivateKey;
 import java.security.SignatureException;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
 import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.CertificateRevokedException;
@@ -169,6 +170,8 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
     final Certificate[] keyCertChain;
     final ClientAuth clientAuth;
     final String[] protocols;
+    // What a new engine reports as its enabled protocols. Computed once as it is the same for every engine.
+    final String[] enabledProtocols;
     final String endpointIdentificationAlgorithm;
     final List<SNIServerName> serverNames;
     final boolean hasTLSv13Cipher;
@@ -255,6 +258,7 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
         Integer maxCertificateList = null;
         Integer tmpDhKeyLength = null;
         String[] groups = OpenSsl.NAMED_GROUPS;
+        String[] groupsSpec = OpenSsl.NAMED_GROUPS_SPEC;
         if (ctxOptions != null) {
             for (Map.Entry<SslContextOption<?>, Object> ctxOpt : ctxOptions) {
                 SslContextOption<?> option = ctxOpt.getKey();
@@ -280,6 +284,7 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
                         groupsSet.add(GroupsConverter.toOpenSsl(group));
                     }
                     groups = groupsSet.toArray(EmptyArrays.EMPTY_STRINGS);
+                    groupsSpec = groups;
                 } else if (option == OpenSslContextOption.USE_JDK_PROVIDER_SIGNATURES) {
                     // Alternative key fallback policy - handled during key material setup
                     logger.debug("Alternative key fallback policy set to: " + ctxOpt.getValue());
@@ -306,6 +311,7 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
         this.mode = mode;
         this.clientAuth = isServer() ? checkNotNull(clientAuth, "clientAuth") : ClientAuth.NONE;
         this.protocols = protocols == null ? OpenSsl.defaultProtocols(mode == SSL.SSL_MODE_CLIENT) : protocols;
+        enabledProtocols = ReferenceCountedOpenSslEngine.toEnabledProtocols(this.protocols);
         this.endpointIdentificationAlgorithm = endpointIdentificationAlgorithm;
         this.serverNames = serverNames;
         this.enableOcsp = enableOcsp;
@@ -481,7 +487,7 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
             }
 
             // Set the curves / groups if anything is configured.
-            if (groups.length > 0 && !SSLContext.setCurvesList(ctx, groups)) {
+            if (groups.length > 0 && !SSLContext.setCurvesList(ctx, groupsSpec)) {
                 String msg = "failed to set curves / groups suite: " + Arrays.toString(groups);
                 int err = SSL.getLastErrorNumber();
                 if (err != 0) {
@@ -970,6 +976,12 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
                     }
                 }
                 wrapped = wrapped.getCause();
+            }
+            if (cause instanceof CertificateException) {
+                // The certificate was rejected (for example by the TrustManager), use X509_V_ERR_CERT_UNTRUSTED so a
+                // bad_certificate alert is sent. X509_V_ERR_UNSPECIFIED would result in an internal_error alert which
+                // should only be used for errors that are not related to the remote peer.
+                return CertificateVerifier.X509_V_ERR_CERT_UNTRUSTED;
             }
             return CertificateVerifier.X509_V_ERR_UNSPECIFIED;
         }

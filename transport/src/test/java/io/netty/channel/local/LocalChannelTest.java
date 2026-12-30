@@ -20,6 +20,7 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.AbstractChannel;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -33,6 +34,7 @@ import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
 import io.netty.channel.MultithreadEventLoopGroup;
+import io.netty.channel.RecvByteBufAllocator;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.SingleThreadEventLoop;
 import io.netty.util.ReferenceCountUtil;
@@ -67,7 +69,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class LocalChannelTest {
 
@@ -246,7 +247,8 @@ public class LocalChannelTest {
                                 /* Only slow down the anonymous class in LocalChannel#doRegister() */
                                 if (task.getClass().getEnclosingClass() == LocalChannel.class) {
                                     try {
-                                        closeLatch.await();
+                                        assertTrue(closeLatch.await(60, TimeUnit.SECONDS),
+                                                "Timed out waiting for closeLatch");
                                     } catch (InterruptedException e) {
                                         throw new Error(e);
                                     }
@@ -757,16 +759,11 @@ public class LocalChannelTest {
                                 public void run() {
                                     // The point of this test is to write while the peer is closed, so we should
                                     // ensure the peer is actually closed before we write.
-                                    int waitCount = 0;
-                                    while (ccCpy.isOpen()) {
-                                        try {
-                                            Thread.sleep(50);
-                                        } catch (InterruptedException ignored) {
-                                            // ignored
-                                        }
-                                        if (++waitCount > 5) {
-                                            fail();
-                                        }
+                                    // closeFuture is completed by the event loop of ccCpy (group1), which is
+                                    // not this one, so blocking here can not dead-lock. If the wait times out
+                                    // we skip the write and writeFailLatch reports the failure.
+                                    if (!ccCpy.closeFuture().awaitUninterruptibly(5, SECONDS)) {
+                                        return;
                                     }
                                     serverChannelCpy.writeAndFlush(data2.retainedDuplicate(),
                                                                    serverChannelCpy.newPromise())
@@ -1059,7 +1056,7 @@ public class LocalChannelTest {
             sc = sb.bind(TEST_ADDRESS).sync().channel();
             cc = cb.connect(TEST_ADDRESS).sync().channel();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             closeChannel(cc);
             closeChannel(sc);
@@ -1120,7 +1117,7 @@ public class LocalChannelTest {
             sc = sb.bind(TEST_ADDRESS).sync().channel();
             cc = cb.connect(TEST_ADDRESS).sync().channel();
 
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
         } finally {
             closeChannel(cc);
             closeChannel(sc);
@@ -1191,7 +1188,7 @@ public class LocalChannelTest {
                 }
             }
 
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
         } finally {
             closeChannel(sc);
         }
@@ -1200,6 +1197,16 @@ public class LocalChannelTest {
     @Test
     @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
     public void testServerMaxMessagesPerReadRespectedWithQueuedConnections() throws Exception {
+        testServerMaxMessagesPerRead(null);
+    }
+
+    @Test
+    @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
+    public void testServerMaxMessagesPerReadRespectedWithUserRecvByteBufAllocator() throws Exception {
+        testServerMaxMessagesPerRead(new AdaptiveRecvByteBufAllocator());
+    }
+
+    private void testServerMaxMessagesPerRead(RecvByteBufAllocator allocator) throws Exception {
         final int maxMessagesPerRead = 2;
         final int connections = 5;
         final CountDownLatch queuedConnections = new CountDownLatch(connections);
@@ -1218,6 +1225,10 @@ public class LocalChannelTest {
                     }
                 });
 
+        if (allocator != null) {
+            // Set before MAX_MESSAGES_PER_READ, which is applied to the allocator.
+            sb.option(ChannelOption.RCVBUF_ALLOCATOR, allocator);
+        }
         sb.group(sharedGroup)
                 .channelFactory(() -> new LocalServerChannel() {
                     @Override
@@ -1413,6 +1424,136 @@ public class LocalChannelTest {
         } finally {
             releaseWriteListener.countDown();
             closeChannel(cc);
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testPeerWritesMoreThanOneReadAndClosesDeliversAllData() throws Exception {
+        testPeerWritesMoreThanOneReadAndClosesDeliversAllData(group1, group2);
+    }
+
+    @Test
+    @Timeout(30)
+    public void testPeerWritesMoreThanOneReadAndClosesDeliversAllDataSameEventLoop() throws Exception {
+        testPeerWritesMoreThanOneReadAndClosesDeliversAllData(group1, group1);
+    }
+
+    private static void testPeerWritesMoreThanOneReadAndClosesDeliversAllData(
+            EventLoopGroup serverGroup, EventLoopGroup clientGroup) throws Exception {
+        final int messages = 100;
+        final BlockingQueue<Integer> receivedBeforeInactive = new LinkedBlockingQueue<>();
+        final List<Object> received = new ArrayList<>();
+
+        ServerBootstrap sb = new ServerBootstrap()
+                .group(serverGroup)
+                .channel(LocalServerChannel.class)
+                .childHandler(new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        received.add(msg);
+                    }
+
+                    @Override
+                    public void channelInactive(ChannelHandlerContext ctx) {
+                        receivedBeforeInactive.add(received.size());
+                    }
+                });
+        Bootstrap cb = new Bootstrap()
+                .group(clientGroup)
+                .channel(LocalChannel.class)
+                .handler(new ChannelInboundHandlerAdapter());
+
+        Channel sc = null;
+        final Channel cc;
+        try {
+            sc = sb.bind(TEST_ADDRESS).sync().channel();
+            cc = cb.connect(TEST_ADDRESS).sync().channel();
+            // Write more messages than the peer reads in one go and close right away.
+            cc.eventLoop().submit(new Runnable() {
+                @Override
+                public void run() {
+                    for (int i = 0; i < messages; i++) {
+                        cc.write(i);
+                    }
+                    cc.flush();
+                    cc.close();
+                }
+            }).sync();
+
+            Integer count = receivedBeforeInactive.poll(10, SECONDS);
+            assertNotNull(count);
+            assertEquals(messages, count.intValue(),
+                    "Data written by the peer before it closed must not be dropped");
+            for (int i = 0; i < messages; i++) {
+                assertEquals(i, received.get(i));
+            }
+        } finally {
+            closeChannel(sc);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    public void testPeerWritesAndClosesDeliversAllBufferedDataWithAutoReadOff() throws Exception {
+        final int messages = 100;
+        final BlockingQueue<Integer> receivedBeforeInactive = new LinkedBlockingQueue<>();
+        final List<Integer> received = new ArrayList<>();
+
+        // The accepted channel never calls read(). Like the epoll and kqueue transports when they see the peer's
+        // FIN, it gets the data that is still buffered before it becomes inactive.
+        ServerBootstrap sb = new ServerBootstrap()
+                .group(group1, group2)
+                .channel(LocalServerChannel.class)
+                .childOption(ChannelOption.AUTO_READ, false)
+                .childHandler(new ChannelInboundHandlerAdapter() {
+                    @Override
+                    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                        ByteBuf buf = (ByteBuf) msg;
+                        try {
+                            while (buf.isReadable()) {
+                                received.add((int) buf.readByte());
+                            }
+                        } finally {
+                            buf.release();
+                        }
+                    }
+
+                    @Override
+                    public void channelInactive(ChannelHandlerContext ctx) {
+                        receivedBeforeInactive.add(received.size());
+                    }
+                });
+        Bootstrap cb = new Bootstrap()
+                .group(group1)
+                .channel(LocalChannel.class)
+                .handler(new ChannelInboundHandlerAdapter());
+
+        Channel sc = null;
+        final Channel cc;
+        try {
+            sc = sb.bind(TEST_ADDRESS).sync().channel();
+            cc = cb.connect(TEST_ADDRESS).sync().channel();
+            cc.eventLoop().submit(new Runnable() {
+                @Override
+                public void run() {
+                    for (int i = 0; i < messages; i++) {
+                        cc.write(Unpooled.directBuffer(1).writeByte(i));
+                    }
+                    cc.flush();
+                    cc.close();
+                }
+            }).sync();
+
+            Integer count = receivedBeforeInactive.poll(10, SECONDS);
+            assertNotNull(count);
+            assertEquals(messages, count.intValue(),
+                    "Data written by the peer before it closed must not be dropped");
+            for (int i = 0; i < messages; i++) {
+                assertEquals(i, received.get(i));
+            }
+        } finally {
             closeChannel(sc);
         }
     }
@@ -1648,8 +1789,8 @@ public class LocalChannelTest {
                 closeChannel(cc);
             }
 
-            serverLatch.await();
-            childLatch.await();
+            assertTrue(serverLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverLatch");
+            assertTrue(childLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for childLatch");
         } finally {
             closeChannel(sc);
         }

@@ -786,6 +786,7 @@ public class HttpPostMultipartRequestDecoder implements InterfaceHttpPostRequest
                 if (HttpHeaderValues.MULTIPART_MIXED.contentEqualsIgnoreCase(contents[1])) {
                     if (currentStatus == MultiPartStatus.DISPOSITION) {
                         String values = StringUtil.substringAfter(contents[2], '=');
+                        HttpPostRequestDecoder.checkBoundaryLength(values);
                         multipartMixedBoundary = "--" + values;
                         currentStatus = MultiPartStatus.MIXEDDELIMITER;
                         return decodeMultipart(MultiPartStatus.MIXEDDELIMITER);
@@ -1221,8 +1222,10 @@ public class HttpPostMultipartRequestDecoder implements InterfaceHttpPostRequest
             posDelimiter = HttpPostBodyUtil.findLastLineBreak(undecodedChunk, startReaderIndex + lastPosition);
             // No LineBreak, however CR can be at the end of the buffer, LF not yet there (issue #11668)
             // Check if last CR (if any) shall not be in the content (definedLength vs actual length + buffer - 1)
+            // or, without defined length, keep it until the next chunk tells if it precedes the delimiter
             if (posDelimiter < 0 &&
-                httpData.definedLength() == httpData.length() + readableBytes - 1 &&
+                (httpData.definedLength() == 0 ||
+                 httpData.definedLength() == httpData.length() + readableBytes - 1) &&
                 undecodedChunk.getByte(readableBytes + startReaderIndex - 1) == HttpConstants.CR) {
                 // Last CR shall precede a future LF
                 lastPosition = 0;

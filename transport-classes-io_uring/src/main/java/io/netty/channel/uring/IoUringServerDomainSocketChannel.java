@@ -25,6 +25,7 @@ import io.netty.channel.unix.UnixChannelUtil;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
+import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 
@@ -45,7 +46,7 @@ public final class IoUringServerDomainSocketChannel extends AbstractIoUringServe
             @Override
             public void operationComplete(ChannelFuture future) throws Exception {
                 if (local != null) {
-                    // Delete the socket file if possible (only if it is not a regular file, directory or symlink).
+                    // Delete the socket file if possible (only if it is a socket, never any other kind of file).
                     boolean success = UnixChannelUtil.deleteDomainSocketFile(local.path());
                     if (!success && logger.isDebugEnabled()) {
                         logger.debug("Failed to delete a domain socket file: {}", local.path());
@@ -57,7 +58,22 @@ public final class IoUringServerDomainSocketChannel extends AbstractIoUringServe
 
     @Override
     Channel newChildChannel(int fd, ByteBuffer acceptedAddressMemory) throws Exception {
-        return new IoUringDomainSocketChannel(this, new LinuxSocket(fd));
+        LinuxSocket socket = new LinuxSocket(fd);
+        boolean success = false;
+        try {
+            Channel channel = new IoUringDomainSocketChannel(this, socket);
+            success = true;
+            return channel;
+        } finally {
+            if (!success) {
+                // Nothing owns the accepted fd yet, so close it to not leak it.
+                try {
+                    socket.close();
+                } catch (IOException ignore) {
+                    // Ignore.
+                }
+            }
+        }
     }
 
     @Override

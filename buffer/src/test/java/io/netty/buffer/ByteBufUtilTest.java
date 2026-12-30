@@ -62,7 +62,7 @@ public class ByteBufUtilTest {
         case DIRECT_POOLED:
             return PooledByteBufAllocator.DEFAULT.directBuffer(capacity);
         case HEAP_POOLED:
-            return PooledByteBufAllocator.DEFAULT.buffer(capacity);
+            return PooledByteBufAllocator.DEFAULT.heapBuffer(capacity);
         case DIRECT_ADAPTIVE:
             return adaptiveByteBufAllocator.directBuffer(capacity);
         case HEAP_ADAPTIVE:
@@ -121,6 +121,38 @@ public class ByteBufUtilTest {
             byte[] b2 = Arrays.copyOfRange(b, i, b.length);
             byte[] decodedBytes = ByteBufUtil.decodeHexDump(hexDump, i * 2, (len - i) * 2);
             assertArrayEquals(b2, decodedBytes);
+        }
+    }
+
+    @Test
+    public void toStringRejectsRangeOutsideSlice() {
+        ByteBuf owner = Unpooled.wrappedBuffer(new byte[] {'S', 'A', 'F', 'E', '!'});
+        final ByteBuf view = owner.slice(1, 3);
+        try {
+            assertEquals("AFE", view.toString(CharsetUtil.UTF_8));
+            assertEquals("A", view.toString(0, 1, CharsetUtil.UTF_8));
+            assertEquals("", view.toString(3, 0, CharsetUtil.UTF_8));
+            // The bytes before and after the slice are in the same backing array, so they must not be decoded.
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    view.toString(-1, 1, CharsetUtil.UTF_8);
+                }
+            });
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    view.toString(2, 2, CharsetUtil.UTF_8);
+                }
+            });
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    view.toString(-1, 0, CharsetUtil.US_ASCII);
+                }
+            });
+        } finally {
+            owner.release();
         }
     }
 
@@ -736,6 +768,28 @@ public class ByteBufUtilTest {
 
     @ParameterizedTest(name = PARAMETERIZED_NAME)
     @MethodSource("noUnsafe")
+    public void testWriteUtf8InvalidLeadingSurrogateFollowedByNonAscii(BufferType bufferType) {
+        // The character after an unpaired leading surrogate must still be encoded, like the JDK does.
+        checkWriteUtf8SameAsJdk(bufferType, "a\uD800\u00E9b");
+        checkWriteUtf8SameAsJdk(bufferType, "a\uD800\u4E2Db");
+        checkWriteUtf8SameAsJdk(bufferType, "a\uD800\uD83D\uDE00b");
+    }
+
+    private void checkWriteUtf8SameAsJdk(BufferType bufferType, String seq) {
+        ByteBuf expected = Unpooled.wrappedBuffer(seq.getBytes(CharsetUtil.UTF_8));
+        ByteBuf buf = buffer(bufferType, 16);
+        try {
+            ByteBufUtil.writeUtf8(buf, seq);
+            assertEquals(ByteBufUtil.hexDump(expected), ByteBufUtil.hexDump(buf));
+            assertEquals(expected.readableBytes(), ByteBufUtil.utf8Bytes(seq));
+        } finally {
+            buf.release();
+            expected.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
     public void testWriteUsAsciiString(BufferType bufferType) {
         AsciiString usAscii = new AsciiString("NettyRocks");
         int expectedCapacity = usAscii.length();
@@ -815,6 +869,93 @@ public class ByteBufUtilTest {
 
         buf.release();
         buf2.release();
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesMustNotWriteOutsideBuffer(BufferType bufferType) {
+        ByteBuf parent = buffer(bufferType, 16);
+        parent.writeZero(16);
+        // A slice can not grow, so there is no room for the 8 bytes the string encodes to.
+        final ByteBuf slice = parent.slice(0, 8);
+        slice.writerIndex(4);
+        try {
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(slice, "\u00e9\u00e9\u00e9\u00e9", 0);
+                }
+            });
+            assertEquals(4, slice.writerIndex());
+            for (int i = 0; i < parent.capacity(); i++) {
+                assertEquals(0, parent.getByte(i), "parent byte at index " + i);
+            }
+        } finally {
+            parent.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesExpandsBuffer(BufferType bufferType) {
+        String string = "\u00e9\u00e9\u00e9\u00e9\u20ac\ud83d\ude00";
+        byte[] expected = string.getBytes(CharsetUtil.UTF_8);
+        ByteBuf buf = buffer(bufferType, 4);
+        try {
+            assertEquals(expected.length, ByteBufUtil.reserveAndWriteUtf8(buf, string, 1));
+            assertThat(buf.writerIndex()).isLessThanOrEqualTo(buf.capacity());
+            assertArrayEquals(expected, ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+
+        AsciiString ascii = new AsciiString("abcdefghijkl");
+        buf = buffer(bufferType, 4);
+        try {
+            assertEquals(ascii.length(), ByteBufUtil.reserveAndWriteUtf8(buf, ascii, 1));
+            assertThat(buf.writerIndex()).isLessThanOrEqualTo(buf.capacity());
+            assertArrayEquals(ascii.toByteArray(), ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8TooFewReservedBytesWithEnoughRoom(BufferType bufferType) {
+        String string = "\u00e9\u20ac";
+        byte[] expected = string.getBytes(CharsetUtil.UTF_8);
+        // The buffer has room for the worst case, so the bytes are not counted.
+        ByteBuf buf = buffer(bufferType, 16);
+        try {
+            assertEquals(expected.length, ByteBufUtil.reserveAndWriteUtf8(buf, string, 0));
+            assertArrayEquals(expected, ByteBufUtil.getBytes(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @ParameterizedTest(name = PARAMETERIZED_NAME)
+    @MethodSource("noUnsafe")
+    public void testReserveAndWriteUtf8NegativeReservedBytes(BufferType bufferType) {
+        final ByteBuf buf = buffer(bufferType, 16);
+        try {
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(buf, "abc", -1);
+                }
+            });
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() {
+                    ByteBufUtil.reserveAndWriteUtf8(buf, "abc", 0, 3, -1);
+                }
+            });
+            assertEquals(0, buf.writerIndex());
+        } finally {
+            buf.release();
+        }
     }
 
     @Test

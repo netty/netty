@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public abstract class AbstractPooledByteBufTest extends AbstractByteBufTest {
 
@@ -141,5 +142,63 @@ public abstract class AbstractPooledByteBufTest extends AbstractByteBufTest {
             a.release();
             b.release();
         }
+    }
+
+    @Test
+    public void retainedSliceOfNonRetainedSliceMustBeBoundedBySlice() {
+        ByteBuf buf = newBuffer(64);
+        for (int i = 0; i < 64; i++) {
+            buf.writeByte(i);
+        }
+        ByteBuf retainedSlice = buf.retainedSlice(32, 8);
+        try {
+            // A slice of a retained slice of a pooled buffer.
+            ByteBuf slice = retainedSlice.slice(1, 4);
+            if (unwrapWrappers(buf) instanceof PooledByteBuf) {
+                // Make sure we test the slice of a retained slice of a PooledByteBuf.
+                assertEquals("PooledNonRetainedSlicedByteBuf", unwrapWrappers(slice).getClass().getSimpleName());
+            }
+
+            // Fits into buf but not into slice.
+            assertRetainedSliceOutOfBounds(slice, 0, 20);
+            assertRetainedSliceOutOfBounds(slice, -1, 4);
+            assertRetainedSliceOutOfBounds(slice, 1, 4);
+
+            ByteBuf retained = slice.retainedSlice(1, 3);
+            try {
+                assertEquals(3, retained.capacity());
+                assertEquals(34, retained.getByte(0));
+                assertEquals(36, retained.getByte(2));
+            } finally {
+                retained.release();
+            }
+        } finally {
+            retainedSlice.release();
+            buf.release();
+        }
+    }
+
+    /**
+     * Look through the wrappers added for leak detection or for the byte order.
+     */
+    private static ByteBuf unwrapWrappers(ByteBuf buf) {
+        while (buf instanceof SimpleLeakAwareByteBuf || buf instanceof SwappedByteBuf) {
+            buf = buf.unwrap();
+        }
+        return buf;
+    }
+
+    private static void assertRetainedSliceOutOfBounds(ByteBuf buf, int index, int length) {
+        ByteBuf retained;
+        try {
+            retained = buf.retainedSlice(index, length);
+        } catch (IndexOutOfBoundsException expected) {
+            return;
+        }
+        String message = "retainedSlice(" + index + ", " + length + ") must fail for a buffer with capacity " +
+                buf.capacity() + " but returned " + retained;
+        // Release the slice so that the failure is not hidden behind a leak report.
+        retained.release();
+        fail(message);
     }
 }

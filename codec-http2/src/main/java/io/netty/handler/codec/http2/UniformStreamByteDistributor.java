@@ -64,7 +64,7 @@ public final class UniformStreamByteDistributor implements StreamByteDistributor
     }
 
     /**
-     * Sets the minimum allocation chunk that will be allocated to each stream. Defaults to 1KiB.
+     * Sets the minimum allocation chunk that will be allocated to each stream. Defaults to 16KiB.
      *
      * @param minAllocationChunk the minimum number of bytes that will be allocated to each stream.
      * Must be > 0.

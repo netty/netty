@@ -15,8 +15,12 @@
  */
 package io.netty.channel.epoll;
 
+import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.socket.SocketProtocolFamily;
+import io.netty.testsuite.transport.TestsuitePermutation;
 import io.netty.testsuite.transport.socket.DatagramMulticastTest;
+
+import java.util.List;
 
 public class EpollDatagramMulticastIpv6WithIpv4AddrTest extends DatagramMulticastTest {
 
@@ -28,5 +32,10 @@ public class EpollDatagramMulticastIpv6WithIpv4AddrTest extends DatagramMulticas
     @Override
     protected SocketProtocolFamily socketInternetProtocalFamily() {
         return SocketProtocolFamily.INET6;
+    }
+
+    @Override
+    protected List<TestsuitePermutation.BootstrapComboFactory<Bootstrap, Bootstrap>> newFactories() {
+        return EpollSocketTestPermutation.INSTANCE.datagram(socketInternetProtocalFamily());
     }
 }

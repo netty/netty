@@ -73,7 +73,7 @@ public class DefaultHttp2RemoteFlowController implements Http2RemoteFlowControll
                                             StreamByteDistributor streamByteDistributor,
                                             final Listener listener) {
         this.connection = checkNotNull(connection, "connection");
-        this.streamByteDistributor = checkNotNull(streamByteDistributor, "streamWriteDistributor");
+        this.streamByteDistributor = checkNotNull(streamByteDistributor, "streamByteDistributor");
 
         // Add a flow state for the connection.
         stateKey = connection.newKey();
@@ -461,7 +461,9 @@ public class DefaultHttp2RemoteFlowController implements Http2RemoteFlowControll
          */
         void enqueueFrame(FlowControlled frame) {
             FlowControlled last = pendingWriteQueue.peekLast();
-            if (last == null) {
+            if (last == null || writing && last == peek()) {
+                // Don't merge into the frame that is being written right now. writeAllocatedBytes(...) charges the
+                // flow control windows by the change of its size, so the merged bytes would not be charged.
                 enqueueFrameWithoutMerge(frame);
                 return;
             }

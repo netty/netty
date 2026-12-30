@@ -76,7 +76,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.util.Date;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static io.netty.handler.ssl.ocsp.OcspServerCertificateValidator.createDefaultResolver;
@@ -86,6 +90,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OcspClientTest extends AbstractOcspTest {
 
@@ -134,6 +139,84 @@ class OcspClientTest extends AbstractOcspTest {
 
                     // 'null' means certificate is valid
                     assertNull(basicOCSPResp.getResponses()[0].getCertStatus());
+                } finally {
+                    resolver.close();
+                }
+            } finally {
+                server.close().sync();
+            }
+        } finally {
+            serverGroup.shutdownGracefully(0, 1, TimeUnit.SECONDS).syncUninterruptibly();
+        }
+    }
+
+    /**
+     * Once the promise handed to the query is completed (for example because the caller timed out), the connection
+     * to the responder must be closed instead of being kept around until the HTTP exchange times out on its own.
+     */
+    @Test
+    void completingThePromiseClosesTheConnectionToTheResponder() throws Exception {
+        X509Bundle caRoot = new CertificateBuilder()
+                .algorithm(CertificateBuilder.Algorithm.rsa2048)
+                .subject("CN=TrustedRootCA")
+                .setIsCertificateAuthority(true)
+                .buildSelfSigned();
+
+        final CountDownLatch requestReceived = new CountDownLatch(1);
+        final CountDownLatch connectionClosed = new CountDownLatch(1);
+        EventLoopGroup serverGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+        try {
+            // A responder that accepts the request but never answers it.
+            Channel server = new ServerBootstrap()
+                    .group(serverGroup)
+                    .channel(NioServerSocketChannel.class)
+                    .childHandler(new ChannelInitializer<SocketChannel>() {
+                        @Override
+                        protected void initChannel(SocketChannel ch) {
+                            ch.pipeline().addLast(new HttpServerCodec(), new HttpObjectAggregator(64 * 1024),
+                                    new SimpleChannelInboundHandler<FullHttpRequest>() {
+                                        @Override
+                                        protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest msg) {
+                                            requestReceived.countDown();
+                                        }
+
+                                        @Override
+                                        public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+                                            connectionClosed.countDown();
+                                            super.channelInactive(ctx);
+                                        }
+                                    });
+                        }
+                    })
+                    .bind(new InetSocketAddress(NetUtil.LOCALHOST4, 0))
+                    .sync().channel();
+            try {
+                int port = ((InetSocketAddress) server.localAddress()).getPort();
+                GeneralName ocspName = new GeneralName(GeneralName.uniformResourceIdentifier,
+                        "http://127.0.0.1:" + port + '/');
+                AuthorityInformationAccess aia = new AuthorityInformationAccess(
+                        new AccessDescription(AccessDescription.id_ad_ocsp, ocspName));
+                X509Bundle serverCert = new CertificateBuilder()
+                        .algorithm(CertificateBuilder.Algorithm.rsa2048)
+                        .subject("CN=TargetServer")
+                        .addExtensionOctetString("1.3.6.1.5.5.7.1.1", false, aia.getEncoded())
+                        .buildIssuedBy(caRoot);
+
+                IoTransport transport = createDefaultTransport();
+                DnsNameResolver resolver = createDefaultResolver(transport);
+                try {
+                    Promise<BasicOCSPResp> promise = transport.eventLoop().newPromise();
+                    OcspClient.query(serverCert.getCertificate(), caRoot.getCertificate(), true,
+                            transport, resolver, promise);
+                    assertTrue(requestReceived.await(10, TimeUnit.SECONDS), "The responder was not queried");
+
+                    // Give up, like OcspServerCertificateValidator does when the query takes too long.
+                    assertTrue(promise.tryFailure(new OCSPException("gave up")));
+
+                    // The HTTP exchange has its own timeout of 10 seconds, so the connection being closed well
+                    // before that is the effect of the promise completing.
+                    assertTrue(connectionClosed.await(5, TimeUnit.SECONDS),
+                            "The connection to the responder must be closed when the promise is completed");
                 } finally {
                     resolver.close();
                 }
@@ -266,6 +349,120 @@ class OcspClientTest extends AbstractOcspTest {
         assertThrows(OCSPException.class, () ->
                 OcspClient.validateSignature(resp, issuerBundle.getCertificate())
         );
+    }
+
+    @Test
+    void findIssuerReturnsTrustAnchorThatIssuedLeaf() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+
+        assertThat(OcspClient.findIssuer(leaf.getCertificatePathWithRoot(), anchors(root)))
+            .isEqualTo(root.getCertificate());
+        assertThat(OcspClient.findIssuer(new Certificate[] { leaf.getCertificate() }, anchors(root)))
+            .isEqualTo(root.getCertificate());
+    }
+
+    @Test
+    void findIssuerReturnsIntermediateThatIssuedLeaf() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle intermediate = new CertificateBuilder()
+            .algorithm(CertificateBuilder.Algorithm.ecp256)
+            .subject("CN=IntermediateCA")
+            .setIsCertificateAuthority(true)
+            .buildIssuedBy(root);
+        X509Bundle leaf = ecLeaf("CN=Leaf", intermediate);
+
+        assertThat(OcspClient.findIssuer(leaf.getCertificatePath(), anchors(root)))
+            .isEqualTo(intermediate.getCertificate());
+    }
+
+    @Test
+    void findIssuerRejectsIntermediateThatWasNotSent() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle intermediate = new CertificateBuilder()
+            .algorithm(CertificateBuilder.Algorithm.ecp256)
+            .subject("CN=IntermediateCA")
+            .setIsCertificateAuthority(true)
+            .buildIssuedBy(root);
+        X509Bundle leaf = ecLeaf("CN=Leaf", intermediate);
+
+        assertThatThrownBy(() -> OcspClient.findIssuer(
+            new Certificate[] { leaf.getCertificate() }, anchors(root)))
+            .isInstanceOf(CertificateException.class);
+    }
+
+    @Test
+    void findIssuerIgnoresUnrelatedCertificateAtPositionOne() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+        X509Bundle forged = ecRoot("CN=ForgedCA");
+
+        assertThat(OcspClient.findIssuer(
+            new Certificate[] { leaf.getCertificate(), forged.getCertificate() }, anchors(root)))
+            .isEqualTo(root.getCertificate());
+    }
+
+    @Test
+    void findIssuerIgnoresCertificateWithSameNameButDifferentKey() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+        // Same subject as the real issuer, but not the key that signed the leaf.
+        X509Bundle impostor = ecRoot("CN=TrustedRootCA");
+
+        assertThat(OcspClient.findIssuer(
+            new Certificate[] { leaf.getCertificate(), impostor.getCertificate() }, anchors(root)))
+            .isEqualTo(root.getCertificate());
+    }
+
+    @Test
+    void findIssuerRejectsIssuerThatIsNotTrusted() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+        X509Bundle otherRoot = ecRoot("CN=OtherRootCA");
+
+        // The chain contains the real issuer, but it is not what the trust manager trusts.
+        assertThatThrownBy(() -> OcspClient.findIssuer(leaf.getCertificatePathWithRoot(), anchors(otherRoot)))
+            .isInstanceOf(CertificateException.class);
+    }
+
+    @Test
+    void findIssuerRejectsMissingTrustAnchors() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+        X509Bundle leaf = ecLeaf("CN=Leaf", root);
+
+        assertThatThrownBy(() -> OcspClient.findIssuer(leaf.getCertificatePathWithRoot(), new X509Certificate[0]))
+            .isInstanceOf(CertificateException.class);
+    }
+
+    @Test
+    void findIssuerRejectsTrustAnchorAsEndEntityCertificate() throws Exception {
+        X509Bundle root = ecRoot("CN=TrustedRootCA");
+
+        assertThatThrownBy(() -> OcspClient.findIssuer(new Certificate[] { root.getCertificate() }, anchors(root)))
+            .isInstanceOf(CertificateException.class);
+    }
+
+    private static X509Bundle ecRoot(String subject) throws Exception {
+        return new CertificateBuilder()
+            .algorithm(CertificateBuilder.Algorithm.ecp256)
+            .subject(subject)
+            .setIsCertificateAuthority(true)
+            .buildSelfSigned();
+    }
+
+    private static X509Bundle ecLeaf(String subject, X509Bundle issuer) throws Exception {
+        return new CertificateBuilder()
+            .algorithm(CertificateBuilder.Algorithm.ecp256)
+            .subject(subject)
+            .buildIssuedBy(issuer);
+    }
+
+    private static X509Certificate[] anchors(X509Bundle... roots) {
+        X509Certificate[] anchors = new X509Certificate[roots.length];
+        for (int i = 0; i < roots.length; i++) {
+            anchors[i] = roots[i].getCertificate();
+        }
+        return anchors;
     }
 
     @Test
