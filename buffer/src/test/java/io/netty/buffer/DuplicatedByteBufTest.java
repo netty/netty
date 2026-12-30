@@ -86,4 +86,38 @@ public class DuplicatedByteBufTest extends AbstractByteBufTest {
             wrapped.release();
         }
     }
+
+    @Test
+    public void duplicateOfPooledSliceMustBeBoundedBySlice() {
+        ByteBuf buf = PooledByteBufAllocator.DEFAULT.buffer(64, 64);
+        for (int i = 0; i < 64; i++) {
+            buf.writeByte(i);
+        }
+        // Holds bytes 16 - 31.
+        ByteBuf slice = buf.retainedSlice(16, 16);
+        try {
+            final ByteBuf duplicate = new DuplicatedByteBuf(slice);
+            assertEquals(slice.capacity(), duplicate.capacity());
+            assertEquals(slice.readerIndex(), duplicate.readerIndex());
+            assertEquals(slice.writerIndex(), duplicate.writerIndex());
+            for (int i = 0; i < slice.capacity(); i++) {
+                assertEquals(slice.getByte(i), duplicate.getByte(i));
+            }
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    duplicate.getByte(16);
+                }
+            });
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    duplicate.setByte(16, 1);
+                }
+            });
+        } finally {
+            slice.release();
+            buf.release();
+        }
+    }
 }

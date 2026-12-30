@@ -47,7 +47,9 @@ public class DuplicatedByteBuf extends AbstractDerivedByteBuf {
 
         if (buffer instanceof DuplicatedByteBuf) {
             this.buffer = ((DuplicatedByteBuf) buffer).buffer;
-        } else if (buffer instanceof AbstractPooledDerivedByteBuf) {
+        } else if (buffer instanceof PooledDuplicatedByteBuf) {
+            // Only unwrap duplicates, which span the whole unwrapped buffer. Unwrapping a pooled slice would expose
+            // the bytes outside of it.
             this.buffer = buffer.unwrap();
         } else {
             this.buffer = buffer;
