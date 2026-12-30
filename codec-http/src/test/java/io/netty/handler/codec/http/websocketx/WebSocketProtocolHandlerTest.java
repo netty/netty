@@ -27,6 +27,7 @@ import io.netty.util.concurrent.CompletionHandler;
 import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.TimeUnit;
 
 import static io.netty.util.CharsetUtil.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -164,10 +165,11 @@ public class WebSocketProtocolHandlerTest {
         Future<Void> future = channel.writeAndFlush(new CloseWebSocketFrame());
         handler.close(ctx, ctx.newPromise());
 
-        do {
-            Thread.sleep(10);
-            channel.runPendingTasks();
-        } while (!future.isDone());
+        // The force-close timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+        channel.freezeTime();
+        channel.advanceTimeBy(1, TimeUnit.MINUTES);
+        channel.runPendingTasks();
+        assertTrue(future.isDone());
 
         assertInstanceOf(WebSocketHandshakeException.class, future.cause());
         assertFalse(channel.finish());
@@ -189,10 +191,10 @@ public class WebSocketProtocolHandlerTest {
 
         channel.writeAndFlush(new CloseWebSocketFrame());
 
-        while (channel.isOpen()) {
-            Thread.sleep(10);
-            channel.runPendingTasks();
-        }
+        // The force-close timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+        channel.freezeTime();
+        channel.advanceTimeBy(1, TimeUnit.MINUTES);
+        channel.runPendingTasks();
 
         assertFalse(channel.isOpen());
         assertFalse(channel.finish());
