@@ -38,6 +38,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -119,6 +120,8 @@ public class IoUringDatagramReadInChannelReadTest {
         BlockingQueue<Byte> received = new LinkedBlockingQueue<>();
         BlockingQueue<Object> readCompletes = new LinkedBlockingQueue<>();
         AtomicBoolean requestRead = new AtomicBoolean(true);
+        AtomicInteger channelReads = new AtomicInteger();
+        AtomicInteger channelReadCompletes = new AtomicInteger();
         Channel channel = null;
         try (DatagramSocket sender = new DatagramSocket(new InetSocketAddress(NetUtil.LOCALHOST4, 0))) {
             channel = new Bootstrap()
@@ -134,6 +137,7 @@ public class IoUringDatagramReadInChannelReadTest {
                             ByteBuf content = ((DatagramPacket) msg).content();
                             byte value = content.readByte();
                             content.release();
+                            channelReads.incrementAndGet();
                             if (requestRead.get()) {
                                 ctx.read();
                             }
@@ -143,6 +147,7 @@ public class IoUringDatagramReadInChannelReadTest {
                         @Override
                         public void channelReadComplete(ChannelHandlerContext ctx) {
                             // Fired once the last completion of a batch was handled.
+                            channelReadCompletes.incrementAndGet();
                             readCompletes.add(Boolean.TRUE);
                         }
                     })
@@ -158,13 +163,16 @@ public class IoUringDatagramReadInChannelReadTest {
             for (int i = 0; i < BATCH_SIZE; i++) {
                 assertEquals((byte) i, received.poll(10, TimeUnit.SECONDS));
             }
-            assertNotNull(readCompletes.poll(10, TimeUnit.SECONDS));
+            assertNotNull(readCompletes.poll(10, TimeUnit.SECONDS), () -> "No channelReadComplete after the first "
+                    + "batch of " + BATCH_SIZE + " datagrams: " + state(channelReads, channelReadCompletes));
 
             // The read() of the last datagram scheduled the next batch. Let it complete without asking for more.
             requestRead.set(false);
             send(sender, address, BATCH_SIZE);
             assertEquals((byte) BATCH_SIZE, received.poll(10, TimeUnit.SECONDS));
-            assertNotNull(readCompletes.poll(10, TimeUnit.SECONDS));
+            assertNotNull(readCompletes.poll(10, TimeUnit.SECONDS), () -> "No channelReadComplete after the "
+                    + "datagram that was read without a read() request: "
+                    + state(channelReads, channelReadCompletes));
 
             // The user did not call read(), so this datagram must not be read.
             send(sender, address, BATCH_SIZE + 1);
@@ -179,6 +187,10 @@ public class IoUringDatagramReadInChannelReadTest {
             }
             group.shutdownGracefully(0, 15, TimeUnit.SECONDS).syncUninterruptibly();
         }
+    }
+
+    private static String state(AtomicInteger channelReads, AtomicInteger channelReadCompletes) {
+        return "channelRead calls: " + channelReads + ", channelReadComplete calls: " + channelReadCompletes;
     }
 
     private static void send(DatagramSocket sender, InetSocketAddress address, int value) throws Exception {
