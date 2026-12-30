@@ -397,8 +397,10 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
 
         private void appendSupplementary() {
             if (Character.isSupplementaryCodePoint(supplementary)) {
-                appendTo(charSeq, Character.highSurrogate(supplementary));
-                appendTo(charSeq, Character.lowSurrogate(supplementary));
+                // Character.highSurrogate / lowSurrogate are Java 7+, toChars is available on Java 6.
+                char[] surrogates = Character.toChars(supplementary);
+                appendTo(charSeq, surrogates[0]);
+                appendTo(charSeq, surrogates[1]);
             } else {
                 // Overlong encoding or above U+10FFFF.
                 appendTo(charSeq, '\uFFFD');
