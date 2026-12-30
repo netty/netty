@@ -51,6 +51,10 @@ public class ThreadPerChannelEventLoopGroup extends AbstractEventExecutorGroup i
     private final Object[] childArgs;
     private final int maxChannels;
     final Executor executor;
+    // Contains every child ever created. Children move between activeChildren and idleChildren concurrently
+    // (see ThreadPerChannelEventLoop.deregister()), so iterating those two could miss a child that is in transit.
+    private final Set<EventLoop> children =
+            Collections.newSetFromMap(PlatformDependent.<EventLoop, Boolean>newConcurrentHashMap());
     final Set<EventLoop> activeChildren =
             Collections.newSetFromMap(PlatformDependent.<EventLoop, Boolean>newConcurrentHashMap());
     final Queue<EventLoop> idleChildren = new ConcurrentLinkedQueue<EventLoop>();
@@ -157,10 +161,7 @@ public class ThreadPerChannelEventLoopGroup extends AbstractEventExecutorGroup i
     public Future<?> shutdownGracefully(long quietPeriod, long timeout, TimeUnit unit) {
         shuttingDown = true;
 
-        for (EventLoop l: activeChildren) {
-            l.shutdownGracefully(quietPeriod, timeout, unit);
-        }
-        for (EventLoop l: idleChildren) {
+        for (EventLoop l: children) {
             l.shutdownGracefully(quietPeriod, timeout, unit);
         }
 
@@ -182,10 +183,7 @@ public class ThreadPerChannelEventLoopGroup extends AbstractEventExecutorGroup i
     public void shutdown() {
         shuttingDown = true;
 
-        for (EventLoop l: activeChildren) {
-            l.shutdown();
-        }
-        for (EventLoop l: idleChildren) {
+        for (EventLoop l: children) {
             l.shutdown();
         }
 
@@ -197,12 +195,7 @@ public class ThreadPerChannelEventLoopGroup extends AbstractEventExecutorGroup i
 
     @Override
     public boolean isShuttingDown() {
-        for (EventLoop l: activeChildren) {
-            if (!l.isShuttingDown()) {
-                return false;
-            }
-        }
-        for (EventLoop l: idleChildren) {
+        for (EventLoop l: children) {
             if (!l.isShuttingDown()) {
                 return false;
             }
@@ -212,12 +205,7 @@ public class ThreadPerChannelEventLoopGroup extends AbstractEventExecutorGroup i
 
     @Override
     public boolean isShutdown() {
-        for (EventLoop l: activeChildren) {
-            if (!l.isShutdown()) {
-                return false;
-            }
-        }
-        for (EventLoop l: idleChildren) {
+        for (EventLoop l: children) {
             if (!l.isShutdown()) {
                 return false;
             }
@@ -227,12 +215,7 @@ public class ThreadPerChannelEventLoopGroup extends AbstractEventExecutorGroup i
 
     @Override
     public boolean isTerminated() {
-        for (EventLoop l: activeChildren) {
-            if (!l.isTerminated()) {
-                return false;
-            }
-        }
-        for (EventLoop l: idleChildren) {
+        for (EventLoop l: children) {
             if (!l.isTerminated()) {
                 return false;
             }
@@ -244,18 +227,7 @@ public class ThreadPerChannelEventLoopGroup extends AbstractEventExecutorGroup i
     public boolean awaitTermination(long timeout, TimeUnit unit)
             throws InterruptedException {
         long deadline = System.nanoTime() + unit.toNanos(timeout);
-        for (EventLoop l: activeChildren) {
-            for (;;) {
-                long timeLeft = deadline - System.nanoTime();
-                if (timeLeft <= 0) {
-                    return isTerminated();
-                }
-                if (l.awaitTermination(timeLeft, TimeUnit.NANOSECONDS)) {
-                    break;
-                }
-            }
-        }
-        for (EventLoop l: idleChildren) {
+        for (EventLoop l: children) {
             for (;;) {
                 long timeLeft = deadline - System.nanoTime();
                 if (timeLeft <= 0) {
@@ -314,6 +286,12 @@ public class ThreadPerChannelEventLoopGroup extends AbstractEventExecutorGroup i
             }
             loop = newChild(childArgs);
             loop.terminationFuture().addListener(childTerminationListener);
+            children.add(loop);
+            if (shuttingDown) {
+                // shutdown() / shutdownGracefully() may have iterated the children before we added the new one.
+                loop.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+                throw new RejectedExecutionException("shutting down");
+            }
         }
         activeChildren.add(loop);
         return loop;
