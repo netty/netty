@@ -516,6 +516,7 @@ final class UnsafeByteBufUtil {
         if (isOutOfBounds(dstIndex, length, dst.capacity())) {
             throw new IndexOutOfBoundsException("dstIndex: " + dstIndex);
         }
+        ByteBufUtil.checkNotReadOnly(dst);
 
         if (dst.hasMemoryAddress()) {
             PlatformDependent.copyMemory(addr, dst.memoryAddress() + dstIndex, length);
