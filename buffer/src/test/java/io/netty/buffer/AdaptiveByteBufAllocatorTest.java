@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -251,7 +252,7 @@ public class AdaptiveByteBufAllocatorTest extends AbstractByteBufAllocatorTest<A
                 }
             }).start();
         }
-        countDownLatch.await();
+        assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
         Throwable throwable = throwableAtomicReference.get();
         if (throwable != null) {
             fail("Expected no exception, but got", throwable);

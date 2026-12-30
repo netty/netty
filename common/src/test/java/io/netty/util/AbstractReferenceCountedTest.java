@@ -132,7 +132,8 @@ public class AbstractReferenceCountedTest {
                         @Override
                         public void run() {
                             try {
-                                retainLatch.await();
+                                assertTrue(retainLatch.await(60, TimeUnit.SECONDS),
+                                        "Timed out waiting for retainLatch");
                                 try {
                                     referenceCounted.retain(retainCnt);
                                 } catch (IllegalReferenceCountException e) {
@@ -182,7 +183,8 @@ public class AbstractReferenceCountedTest {
                         @Override
                         public void run() {
                             try {
-                                releaseLatch.await();
+                                assertTrue(releaseLatch.await(60, TimeUnit.SECONDS),
+                                        "Timed out waiting for releaseLatch");
                                 try {
                                     if (referenceCounted.release(releaseCnt.incrementAndGet())) {
                                         releasedCount.incrementAndGet();
