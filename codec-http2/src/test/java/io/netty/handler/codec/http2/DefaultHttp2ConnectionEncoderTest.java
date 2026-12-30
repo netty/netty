@@ -21,6 +21,7 @@ import io.netty.buffer.UnpooledByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelConfig;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelMetadata;
 import io.netty.channel.ChannelPipeline;
@@ -350,10 +351,13 @@ public class DefaultHttp2ConnectionEncoderTest {
         ChannelPromise dataPromise = newPromise();
         ChannelPromise endPromise = newPromise();
         final ChannelPromise addedPromise = newPromise();
-        endPromise.addListener(future -> {
-            if (future.isSuccess()) {
-                encoder.writeData(ctx, addedStream.id(), EMPTY_BUFFER, 0, true, addedPromise);
-                flowController.writePendingBytes();
+        endPromise.addListener(new ChannelFutureListener() {
+            @Override
+            public void operationComplete(ChannelFuture future) throws Exception {
+                if (future.isSuccess()) {
+                    encoder.writeData(ctx, addedStream.id(), EMPTY_BUFFER, 0, true, addedPromise);
+                    flowController.writePendingBytes();
+                }
             }
         });
         try {

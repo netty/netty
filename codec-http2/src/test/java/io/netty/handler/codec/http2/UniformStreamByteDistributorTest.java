@@ -339,9 +339,12 @@ public class UniformStreamByteDistributorTest {
         initState(STREAM_B, 0, true);
 
         final Answer<Void> answer = writeAnswer();
-        doAnswer(invocation -> {
-            initState(STREAM_C, 0, true);
-            return answer.answer(invocation);
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock invocation) throws Throwable {
+                initState(STREAM_C, 0, true);
+                return answer.answer(invocation);
+            }
         }).when(writer).write(same(stream(STREAM_B)), eq(0));
 
         assertThat(write(0)).isEqualTo(blockedStream);
@@ -367,9 +370,12 @@ public class UniformStreamByteDistributorTest {
         initState(STREAM_D, 0, true);
 
         final Answer<Void> answer = writeAnswer();
-        doAnswer(invocation -> {
-            stream(closedStreamId).close();
-            return answer.answer(invocation);
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock invocation) throws Throwable {
+                stream(closedStreamId).close();
+                return answer.answer(invocation);
+            }
         }).when(writer).write(same(stream(STREAM_B)), eq(0));
 
         assertThat(write(0)).isTrue();
@@ -391,7 +397,12 @@ public class UniformStreamByteDistributorTest {
 
         doThrow(Http2TestUtil.FAKE_EXCEPTION).when(writer).write(same(stream(STREAM_B)), eq(0));
 
-        Http2Exception cause = assertThrows(Http2Exception.class, () -> write(0));
+        Http2Exception cause = assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                write(0);
+            }
+        });
         assertThat(cause.getCause()).isSameAs(Http2TestUtil.FAKE_EXCEPTION);
 
         resetWriter();
