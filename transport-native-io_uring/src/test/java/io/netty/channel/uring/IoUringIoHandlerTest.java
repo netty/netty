@@ -15,24 +15,41 @@
  */
 package io.netty.channel.uring;
 
+import io.netty.bootstrap.Bootstrap;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOption;
+import io.netty.channel.ChannelPromise;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.IoEvent;
+import io.netty.channel.IoEventLoopGroup;
 import io.netty.channel.IoHandler;
 import io.netty.channel.IoHandlerContext;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.IoRegistration;
 import io.netty.channel.ManualIoEventLoop;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.unix.Buffer;
+import io.netty.channel.unix.Errors;
 import io.netty.channel.unix.FileDescriptor;
+import io.netty.util.NetUtil;
+import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.ThreadAwareExecutor;
+import io.netty.util.internal.CleanableDirectBuffer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -294,9 +311,7 @@ public class IoUringIoHandlerTest {
             // Without this the test would not exercise the eventfd handling in prepareToDestroy() / destroy() at all.
             runOnceWithoutBlocking(handler);
             assertTrue(handler.isEventFdReadPending());
-            // SingleThreadIoEventLoop may call prepareToDestroy() several times in a row before destroy(). Each call
-            // writes to the eventfd and re-arms the eventfd read behind an IOSQE_IO_DRAIN request, so the read can
-            // end up executing in an io-wq worker that still copies into eventfdReadBuf after destroy() returned.
+            // Each call may re-arm the eventfd read. It must complete before destroy() frees the read buffer.
             handler.prepareToDestroy();
             handler.prepareToDestroy();
             handler.destroy();
@@ -381,12 +396,112 @@ public class IoUringIoHandlerTest {
         }
     }
 
-    // destroy() used an IORING_OP_LINK_TIMEOUT with a non-zero sqe->off, which the kernel rejects with EINVAL. This
-    // also failed the linked drain NOP, so destroy() never waited for in-flight IO to complete.
-    @Test
+    private enum ShutdownEvent {
+        WRITE_COMPLETE,
+        CHANNEL_INACTIVE,
+        CHANNEL_UNREGISTERED
+    }
+
+    // The threaded loop rejects deregistration tasks once it enters cleanup. The manual loop leaves the eventfd
+    // read unarmed, so draining the eventfd cannot incidentally submit a late CLOSE before the ring is destroyed.
+    @ParameterizedTest(name = "shutdown with a channel write in flight (manual={0}, drainTimeoutMillis={1})")
+    @CsvSource({ "false, 1000", "true, 1000", "false, -1", "true, -1" })
     @Timeout(value = 1, unit = TimeUnit.MINUTES)
-    public void testDestroyWaitsForDrain() throws Exception {
-        IoUringIoHandler handler = newHandlerForDestroyTest();
+    public void testShutdownWithChannelWriteInFlight(boolean manual, int drainTimeoutMillis) throws Exception {
+        IoHandlerFactory factory = IoUringIoHandler.newFactory(new IoUringIoHandlerConfig()
+                .setRingSize(32).setChannelDrainTimeoutMillis(drainTimeoutMillis).setCustomHandleDrainTimeoutMillis(0));
+        IoEventLoopGroup group = manual ? new ManualIoEventLoop(Thread.currentThread(), factory) :
+                new MultiThreadIoEventLoopGroup(1, factory);
+        CleanableDirectBuffer timespec = Buffer.allocateDirectBufferWithNativeOrder(2 * Long.BYTES);
+        try (ServerSocket server = new ServerSocket(0, 1, NetUtil.LOCALHOST)) {
+            server.setSoTimeout(10_000);
+            List<ShutdownEvent> events = new ArrayList<>();
+            ChannelFuture connect = new Bootstrap().group(group).channel(IoUringSocketChannel.class)
+                    .option(ChannelOption.AUTO_READ, false)
+                    .handler(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelInactive(ChannelHandlerContext ctx) {
+                            events.add(ShutdownEvent.CHANNEL_INACTIVE);
+                            ctx.fireChannelInactive();
+                        }
+
+                        @Override
+                        public void channelUnregistered(ChannelHandlerContext ctx) {
+                            events.add(ShutdownEvent.CHANNEL_UNREGISTERED);
+                            ctx.fireChannelUnregistered();
+                        }
+                    }).connect(server.getLocalSocketAddress());
+            await(group, connect);
+            IoUringSocketChannel channel = (IoUringSocketChannel) connect.channel();
+            try (Socket peer = server.accept()) {
+                int fd = channel.fd().intValue();
+                ChannelPromise write = channel.newPromise();
+                write.addListener(f -> events.add(ShutdownEvent.WRITE_COMPLETE));
+                // A plain SEND can complete in the first non-blocking drain. Hold it behind a short timeout.
+                // A hard link lets the SEND run even though the timeout completes with -ETIME.
+                await(group, channel.eventLoop().submit(() -> {
+                    channel.registration().submit(newTimeout(timespec, (byte) Native.IOSQE_HARDLINK));
+                    channel.writeAndFlush(channel.alloc().directBuffer(1).writeByte(42), write);
+                    assertThat(channel.writeId).isNotZero();
+                    assertThat(write.isDone()).isFalse();
+                    group.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+                }));
+                await(group, group.terminationFuture());
+
+                assertThat(events).containsExactly(ShutdownEvent.WRITE_COMPLETE, ShutdownEvent.CHANNEL_INACTIVE,
+                        ShutdownEvent.CHANNEL_UNREGISTERED);
+                assertThat(channel.isRegistered()).isFalse();
+                assertThat(channel.closeFuture().isSuccess()).isTrue();
+                // markClosed() clears isOpen() before the kernel has executed the CLOSE.
+                int duplicate = Native.duplicateFd(fd);
+                if (duplicate >= 0) {
+                    Native.close(duplicate);
+                    // Another thread may have reused the fd. Query the socket directly to bypass the channel cache.
+                    assertThat(channel.socket.localAddress()).as("socket fd %s after shutdown", fd)
+                            .isNotEqualTo(peer.getRemoteSocketAddress());
+                } else {
+                    assertThat(duplicate).isEqualTo(Errors.ERRNO_EBADF_NEGATIVE);
+                }
+                peer.setSoTimeout(10_000);
+                // Shutdown may have successfully cancelled the SEND. Either way, the peer must observe EOF.
+                if (write.isSuccess()) {
+                    assertThat(peer.getInputStream().read()).isEqualTo(42);
+                }
+                assertThat(peer.getInputStream().read()).isEqualTo(-1);
+            }
+        } finally {
+            await(group, group.shutdownGracefully(0, 0, TimeUnit.SECONDS));
+            timespec.clean();
+        }
+    }
+
+    private static void await(IoEventLoopGroup group, Future<?> future) throws InterruptedException {
+        if (group instanceof ManualIoEventLoop) {
+            ManualIoEventLoop loop = (ManualIoEventLoop) group;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!future.isDone() && deadline - System.nanoTime() > 0) {
+                loop.runNow();
+            }
+            assertThat(future.isDone()).isTrue();
+        } else {
+            assertThat(future.await(10, TimeUnit.SECONDS)).isTrue();
+        }
+        future.sync();
+    }
+
+    private static IoUringIoOps newTimeout(CleanableDirectBuffer timespec, byte flags) {
+        timespec.buffer().putLong(0, 0).putLong(Long.BYTES, TimeUnit.MILLISECONDS.toNanos(20));
+        return new IoUringIoOps(Native.IORING_OP_TIMEOUT, flags, (short) 0, -1, 0,
+                Buffer.memoryAddress(timespec.buffer()), 1, 0, 0L, (short) 0, (short) 0, 0, 0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 1000, -1 })
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    public void testDestroyWaitsForIoSubmittedFromCompletion(int drainTimeoutMillis) throws Exception {
+        IoUringIoHandler handler = newHandlerForDestroyTest(new IoUringIoHandlerConfig()
+                .setChannelDrainTimeoutMillis(0).setCustomHandleDrainTimeoutMillis(drainTimeoutMillis));
+        CleanableDirectBuffer timespec = Buffer.allocateDirectBufferWithNativeOrder(2 * Long.BYTES);
         FileDescriptor fd = Native.newBlockingEventFd();
         try {
             AtomicInteger pollInResult = new AtomicInteger();
@@ -395,7 +510,13 @@ public class IoUringIoHandlerTest {
                 @Override
                 public void handle(IoRegistration registration, IoEvent ioEvent) {
                     IoUringIoEvent event = (IoUringIoEvent) ioEvent;
-                    if (event.data() == 1) {
+                    if (event.opcode() == Native.IORING_OP_TIMEOUT) {
+                        assertThat(event.res()).isEqualTo(Native.ERRNO_ETIME_NEGATIVE);
+                        // Like a delayed close, this is submitted while destroy() processes the first completion.
+                        registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0,
+                                (short) 2));
+                        registration.cancel();
+                    } else {
                         pollInResult.set(event.res());
                     }
                 }
@@ -410,28 +531,66 @@ public class IoUringIoHandlerTest {
                     unregistered.set(true);
                 }
             });
-            // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
-            runOnceWithoutBlocking(handler);
+            // Leave the internal eventfd read unarmed so drainEventFd() won't process the poll.
             handler.prepareToDestroy();
 
-            registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
-            registration.cancel();
-            // Make the poll complete. It is processed while destroy() waits for the drain.
+            // The first completion requires a wait. The poll submitted from its callback is immediately ready.
+            registration.submit(newTimeout(timespec, (byte) 0));
             Native.eventFdWrite(fd.intValue(), 1L);
             handler.destroy();
 
-            assertThat(handler.pendingDrains()).isZero();
             assertThat(pollInResult.get() & Native.POLLIN).isEqualTo(Native.POLLIN);
             assertTrue(unregistered.get());
         } finally {
+            timespec.clean();
             fd.close();
         }
     }
 
     @Test
     @Timeout(value = 1, unit = TimeUnit.MINUTES)
-    public void testDestroyDoesNotWaitForeverForDrain() throws Exception {
-        IoUringIoHandler handler = newHandlerForDestroyTest();
+    public void testDestroyReapsReadyCompletionAfterDrainTimeout() throws Exception {
+        IoUringIoHandler handler = newHandlerForDestroyTest(new IoUringIoHandlerConfig()
+                .setCustomHandleDrainTimeoutMillis(0));
+        // Each NOP takes two iterations of processCompletionsAndHandleOverflow, one to handle its CQE
+        // and one to submit the next NOP. The 128th iteration leaves the last CQE ready for the final pass.
+        IoUringIoOps nop = new IoUringIoOps(Native.IORING_OP_NOP, (byte) 0, (short) 0, -1, 0, 0, 0, 0,
+                0L, (short) 0, (short) 0, 0, 0);
+        AtomicInteger completions = new AtomicInteger();
+        AtomicBoolean unregistered = new AtomicBoolean();
+        IoRegistration registration = handler.register(new IoUringIoHandle() {
+            @Override
+            public void handle(IoRegistration registration, IoEvent ioEvent) {
+                if (completions.incrementAndGet() < 65) {
+                    registration.submit(nop);
+                } else {
+                    registration.cancel();
+                }
+            }
+
+            @Override
+            public void close() {
+                // Submit the first NOP after prepareToDestroy().
+            }
+
+            @Override
+            public void unregistered() {
+                unregistered.set(true);
+            }
+        });
+        handler.prepareToDestroy();
+        registration.submit(nop);
+        handler.destroy();
+
+        assertThat(completions.get()).isEqualTo(65);
+        assertThat(unregistered.get()).isTrue();
+    }
+
+    @Test
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    public void testDestroyDoesNotWaitForeverForUncancelledPoll() throws Exception {
+        IoUringIoHandler handler = newHandlerForDestroyTest(new IoUringIoHandlerConfig()
+                .setCustomHandleDrainTimeoutMillis(20));
         FileDescriptor fd = Native.newBlockingEventFd();
         try {
             AtomicBoolean completed = new AtomicBoolean();
@@ -446,26 +605,19 @@ public class IoUringIoHandlerTest {
                     // Noop, so the poll stays in flight.
                 }
             });
-            // Make sure the eventfd read is in flight, prepareToDestroy() waits for its completion.
-            runOnceWithoutBlocking(handler);
-            handler.prepareToDestroy();
-            // Nobody ever writes to the eventfd, so this poll and so the drain submitted by destroy() will never
-            // complete. We must only submit it after prepareToDestroy(): otherwise it would also block the drain
-            // submitted by prepareToDestroy(), and so the eventfd read that was resubmitted behind it. destroy() then
-            // waits for this read in drainEventFd() without a timeout, before it reaches the timed wait for the drain.
+            // Nobody writes to the eventfd, so the poll will never complete.
             registration.submit(IoUringIoOps.newPollAdd(fd.intValue(), (byte) 0, Native.POLLIN, 0, (short) 1));
+            handler.prepareToDestroy();
             handler.destroy();
 
-            // destroy() gave up waiting for the drain.
-            assertThat(handler.pendingDrains()).isPositive();
             assertFalse(completed.get());
         } finally {
             fd.close();
         }
     }
 
-    private static IoUringIoHandler newHandlerForDestroyTest() {
-        IoUringIoHandler handler = (IoUringIoHandler) IoUringIoHandler.newFactory(4).newHandler(
+    private static IoUringIoHandler newHandlerForDestroyTest(IoUringIoHandlerConfig config) {
+        IoUringIoHandler handler = (IoUringIoHandler) IoUringIoHandler.newFactory(config.setRingSize(4)).newHandler(
                 new ThreadAwareExecutor() {
                     @Override
                     public boolean isExecutorThread(Thread thread) {

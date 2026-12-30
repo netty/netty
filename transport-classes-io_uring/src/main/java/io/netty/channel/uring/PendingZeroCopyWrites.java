@@ -103,6 +103,16 @@ final class PendingZeroCopyWrites {
         recycle(userData);
     }
 
+    // Pooled IDs are reserved at submission. Exclude the one still waiting for its primary CQE.
+    // Overflow entries are only added once a primary CQE with F_MORE arrives.
+    int pendingNotificationCount(long pendingPrimaryId) {
+        int inUse = pooled.length - 1 - freeStackTop;
+        if (pendingPrimaryId > 0 && pendingPrimaryId <= MAX_POOLED_ID) {
+            --inUse;
+        }
+        return inUse + (overflow == null ? 0 : overflow.size());
+    }
+
     // Also used for requests without MORE, which retain no buffers.
     void recycle(long userData) {
         if (userData <= MAX_POOLED_ID) {
