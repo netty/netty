@@ -561,7 +561,8 @@ public class FlowControlHandlerTest {
         channel.flushInbound();
         assertNull(channel.readInbound());
 
-        Thread.sleep(delayMillis + 20L);
+        channel.freezeTime();
+        channel.advanceTimeBy(delayMillis + 20L, MILLISECONDS);
         channel.runPendingTasks();
         assertEquals(IdleStateEvent.FIRST_READER_IDLE_STATE_EVENT, userEvents.poll());
         assertFalse(channel.finish());
