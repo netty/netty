@@ -39,6 +39,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.CharBuffer;
+import java.nio.ReadOnlyBufferException;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
@@ -105,6 +106,22 @@ public final class ByteBufUtil {
     }
 
     static final int MAX_TL_ARRAY_LEN = 1024;
+
+    /**
+     * Throws a {@link ReadOnlyBufferException} if {@code buf} is read-only. This must be checked before writing to
+     * the memory address or array of a buffer, as these are also returned by some read-only buffers.
+     */
+    static void checkNotReadOnly(ByteBuf buf) {
+        for (ByteBuf b = buf; b != null; b = b.unwrap()) {
+            if (b.isReadOnly()) {
+                throw new ReadOnlyBufferException();
+            }
+            // CompositeByteBuf.isReadOnly() is false, but it exposes the memory address / array of a single component.
+            if (b instanceof CompositeByteBuf && ((CompositeByteBuf) b).numComponents() == 1) {
+                checkNotReadOnly(((CompositeByteBuf) b).component(0));
+            }
+        }
+    }
 
     /**
      * Allocates a new array if minLength > {@link ByteBufUtil#MAX_TL_ARRAY_LEN}
@@ -939,6 +956,7 @@ public final class ByteBufUtil {
     // Fast-Path implementation
     static int writeUtf8(AbstractByteBuf buffer, int writerIndex, int reservedBytes,
                          CharSequence seq, int start, int end) {
+        checkNotReadOnly(buffer);
         if (seq instanceof AsciiString) {
             writeAsciiString(buffer, writerIndex, (AsciiString) seq, start, end);
             return end - start;
@@ -967,6 +985,7 @@ public final class ByteBufUtil {
 
     // AsciiString Fast-Path implementation - no explicit bound-checks
     static void writeAsciiString(AbstractByteBuf buffer, int writerIndex, AsciiString seq, int start, int end) {
+        checkNotReadOnly(buffer);
         final int begin = seq.arrayOffset() + start;
         final int length = end - start;
         if (PlatformDependent.hasUnsafe()) {
