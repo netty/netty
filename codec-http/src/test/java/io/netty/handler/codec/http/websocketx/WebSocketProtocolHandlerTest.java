@@ -27,6 +27,7 @@ import io.netty.handler.flow.FlowControlHandler;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.netty.util.CharsetUtil.UTF_8;
@@ -167,10 +168,11 @@ public class WebSocketProtocolHandlerTest {
         ChannelFuture future = channel.writeAndFlush(new CloseWebSocketFrame());
         handler.close(ctx, ctx.newPromise());
 
-        do {
-            Thread.sleep(10);
-            channel.runPendingTasks();
-        } while (!future.isDone());
+        // The force-close timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+        channel.freezeTime();
+        channel.advanceTimeBy(1, TimeUnit.MINUTES);
+        channel.runPendingTasks();
+        assertTrue(future.isDone());
 
         assertInstanceOf(WebSocketHandshakeException.class, future.cause());
         assertFalse(ref.get().isDone());
@@ -193,10 +195,10 @@ public class WebSocketProtocolHandlerTest {
 
         channel.writeAndFlush(new CloseWebSocketFrame());
 
-        while (channel.isOpen()) {
-            Thread.sleep(10);
-            channel.runPendingTasks();
-        }
+        // The force-close timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+        channel.freezeTime();
+        channel.advanceTimeBy(1, TimeUnit.MINUTES);
+        channel.runPendingTasks();
 
         assertFalse(channel.isOpen());
         assertFalse(channel.finish());

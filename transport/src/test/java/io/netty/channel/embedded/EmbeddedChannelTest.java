@@ -135,6 +135,7 @@ public class EmbeddedChannelTest {
     @Test
     public void testScheduling() throws Exception {
         EmbeddedChannel ch = new EmbeddedChannel(new ChannelInboundHandlerAdapter());
+        ch.freezeTime();
         final CountDownLatch latch = new CountDownLatch(2);
         Future future = ch.eventLoop().schedule(new Runnable() {
             @Override
@@ -150,9 +151,7 @@ public class EmbeddedChannelTest {
         });
         long next = ch.runScheduledPendingTasks();
         assertTrue(next > 0);
-        // Sleep for the nanoseconds but also give extra 50ms as the clock my not be very precise and so fail the test
-        // otherwise.
-        Thread.sleep(TimeUnit.NANOSECONDS.toMillis(next) + 50);
+        ch.advanceTimeBy(next, TimeUnit.NANOSECONDS);
         assertEquals(-1, ch.runScheduledPendingTasks());
         assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
     }
@@ -430,8 +429,9 @@ public class EmbeddedChannelTest {
         });
         Object msg = new Object();
 
+        channel.freezeTime();
         assertFalse(channel.writeOutbound(msg));
-        Thread.sleep(delay * 2);
+        channel.advanceTimeBy(delay * 2, TimeUnit.MILLISECONDS);
         assertTrue(channel.finish());
         assertSame(msg, channel.readOutbound());
         assertNull(channel.readOutbound());

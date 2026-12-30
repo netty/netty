@@ -263,11 +263,11 @@ public class SslHandlerTest {
 
         EmbeddedChannel ch = new EmbeddedChannel(handler);
         try {
-            while (!handler.handshakeFuture().isDone()) {
-                Thread.sleep(10);
-                // We need to run all pending tasks as the handshake timeout is scheduled on the EventLoop.
-                ch.runPendingTasks();
-            }
+            // The handshake timeout is scheduled on the EventLoop, so advance the time instead of sleeping.
+            ch.freezeTime();
+            ch.advanceTimeBy(1, TimeUnit.MINUTES);
+            ch.runPendingTasks();
+            assertTrue(handler.handshakeFuture().isDone());
 
             handler.handshakeFuture().syncUninterruptibly();
         } finally {
@@ -299,12 +299,12 @@ public class SslHandlerTest {
         ch.pipeline().remove(handler);
 
         try {
-            while (!handler.handshakeFuture().isDone() || handshakeRef.get() == null
-                    || !handler.sslCloseFuture().isDone() || closeRef.get() == null) {
-                Thread.sleep(10);
-                // Continue running all pending tasks until we notified for everything.
-                ch.runPendingTasks();
-            }
+            // Run all pending tasks so we are notified for everything.
+            ch.runPendingTasks();
+            assertTrue(handler.handshakeFuture().isDone());
+            assertTrue(handler.sslCloseFuture().isDone());
+            assertNotNull(handshakeRef.get());
+            assertNotNull(closeRef.get());
 
             assertSame(handler.handshakeFuture().cause(), handshakeRef.get());
             assertSame(handler.sslCloseFuture().cause(), closeRef.get());
