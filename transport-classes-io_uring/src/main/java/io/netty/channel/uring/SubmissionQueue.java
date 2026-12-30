@@ -208,31 +208,36 @@ final class SubmissionQueue {
                 (short) 0, (short) 0, 0, 0);
     }
 
-    long addEventFdRead(int fd, long bufferAddress, int pos, int limit, long udata) {
-        return addEventFdRead((byte) 0, fd, bufferAddress, pos, limit, udata);
+    /**
+     * Add a poll of the eventfd for {@code POLLIN}. A multishot poll stays armed and completes for every write to
+     * the eventfd, a single shot poll completes once.
+     *
+     * @return the {@code udata} of the poll.
+     */
+    long addEventFdPoll(int fd, boolean multishot, long udata) {
+        return addEventFdPoll((byte) 0, fd, multishot, udata);
     }
 
-    private long addEventFdRead(byte flags, int fd, long bufferAddress, int pos, int limit, long udata) {
-        return enqueueSqe(Native.IORING_OP_READ, flags, (short) 0, fd, 0, bufferAddress + pos, limit - pos,
-                0, udata, (short) 0, (short) 0, 0, 0);
+    private long addEventFdPoll(byte flags, int fd, boolean multishot, long udata) {
+        return enqueueSqe(Native.IORING_OP_POLL_ADD, flags, (short) 0, fd, 0, 0,
+                multishot ? Native.IORING_POLL_ADD_MULTI : 0, Native.POLLIN, udata, (short) 0, (short) 0, 0, 0);
     }
 
     /**
-     * Add a read of the eventfd, and link an {@code IORING_OP_TIMEOUT} to it that uses the
-     * {@code __kernel_timespec} at {@code timespecAddress}. The timeout is only started once the read completed.
+     * Add a single shot poll of the eventfd for {@code POLLIN}, and link an {@code IORING_OP_TIMEOUT} to it that uses
+     * the {@code __kernel_timespec} at {@code timespecAddress}. The timeout is only started once the poll completed.
      * Both are always submitted together, as otherwise the link would be lost.
      *
-     * @return the {@code udata} of the read.
+     * @return the {@code udata} of the poll.
      */
-    long addEventFdReadWithLinkedTimeout(int fd, long bufferAddress, int pos, int limit, long udata,
-                                         long timespecAddress, long timeoutUdata) {
+    long addEventFdPollWithLinkedTimeout(int fd, long udata, long timespecAddress, long timeoutUdata) {
         // Make room for both, so they end up in the same submission.
         while (remaining() < 2) {
             if (submit() == 0) {
                 throw new RuntimeException("SQ ring full and no submissions accepted");
             }
         }
-        addEventFdRead((byte) Native.IOSQE_LINK, fd, bufferAddress, pos, limit, udata);
+        addEventFdPoll((byte) Native.IOSQE_LINK, fd, false, udata);
         addTimeout(timespecAddress, timeoutUdata);
         return udata;
     }
