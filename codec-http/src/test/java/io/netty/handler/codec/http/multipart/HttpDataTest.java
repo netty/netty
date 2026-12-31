@@ -23,19 +23,24 @@ import io.netty.util.internal.PlatformDependent;
 import org.assertj.core.api.ThrowableAssert;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.File;
 import java.io.IOException;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.SplittableRandom;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIOException;
 
 class HttpDataTest {
     private static final byte[] BYTES = new byte[64];
@@ -89,6 +94,39 @@ class HttpDataTest {
         httpData.setContent(Unpooled.EMPTY_BUFFER);
         assertThat(httpData.isCompleted()).isTrue();
         httpData.delete();
+    }
+
+    @Test
+    void setContentDistinguishesMissingFileFromEmptyFile(@TempDir Path directory) throws IOException {
+        DiskAttribute data = new DiskAttribute("test");
+        try {
+            Path path = directory.resolve("content");
+            assertThatIOException().isThrownBy(() -> data.setContent(path.toFile()));
+            assertThat(data.isCompleted()).isFalse();
+            assertThat(data.getFile()).isNull();
+
+            data.setContent(Files.createFile(path).toFile());
+            assertThat(data.isCompleted()).isTrue();
+            assertThat(data.length()).isZero();
+        } finally {
+            data.release();
+        }
+    }
+
+    @Test
+    void setContentPreservesExistingDataWhenFileIsMissing(@TempDir Path directory) throws IOException {
+        DiskAttribute data = new DiskAttribute("test", "previous");
+        try {
+            File original = data.getFile();
+            long size = data.length();
+            File missing = directory.resolve("missing").toFile();
+            assertThatIOException().isThrownBy(() -> data.setContent(missing));
+            assertThat(data.getFile()).isEqualTo(original);
+            assertThat(data.length()).isEqualTo(size);
+            assertThat(data.getValue()).isEqualTo("previous");
+        } finally {
+            data.release();
+        }
     }
 
     @Test
