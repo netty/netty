@@ -34,7 +34,7 @@ import static io.netty.util.internal.ObjectUtil.checkPositive;
 
 /**
  * This adapter provides just header/data events from the HTTP message flow defined
- * in <a href="https://tools.ietf.org/html/rfc7540#section-8.1">[RFC 7540], Section 8.1</a>.
+ * in <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1">[RFC 9113], Section 8.1</a>.
  * <p>
  * See {@link HttpToHttp2ConnectionHandler} to get translation from HTTP/1.x objects to HTTP/2 frames for writes.
  */

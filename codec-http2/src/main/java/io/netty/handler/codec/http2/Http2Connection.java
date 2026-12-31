@@ -175,16 +175,16 @@ public interface Http2Connection {
         boolean isServer();
 
         /**
-         * This is the <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_ENABLE_PUSH</a> value sent
-         * from the opposite endpoint. This method should only be called by Netty (not users) as a result of a
-         * receiving a {@code SETTINGS} frame.
+         * This is the <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_ENABLE_PUSH</a>
+         * value sent by the opposite endpoint. Only Netty should call this method when it receives a
+         * {@code SETTINGS} frame.
          */
         void allowPushTo(boolean allow);
 
         /**
-         * This is the <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_ENABLE_PUSH</a> value sent
-         * from the opposite endpoint. The initial value must be {@code true} for the client endpoint and always false
-         * for a server endpoint.
+         * This is the <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_ENABLE_PUSH</a>
+         * value sent by the opposite endpoint. The initial value must be {@code true} for the client endpoint
+         * and always {@code false} for a server endpoint.
          */
         boolean allowPushTo();
 
@@ -197,7 +197,7 @@ public interface Http2Connection {
         /**
          * Gets the maximum number of streams (created by this endpoint) that are allowed to be active at
          * the same time. This is the
-         * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>
+         * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>
          * value sent from the opposite endpoint to restrict stream creation by this endpoint.
          * <p>
          * The default value returned by this method must be "unlimited".
@@ -208,8 +208,8 @@ public interface Http2Connection {
          * Sets the limit for {@code SETTINGS_MAX_CONCURRENT_STREAMS}.
          * @param maxActiveStreams The maximum number of streams (created by this endpoint) that are allowed to be
          * active at once. This is the
-         * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a> value sent
-         * from the opposite endpoint to restrict stream creation by this endpoint.
+         * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>
+         * value sent from the opposite endpoint to restrict stream creation by this endpoint.
          */
         void maxActiveStreams(int maxActiveStreams);
 
@@ -325,12 +325,12 @@ public interface Http2Connection {
     /**
      * Indicates that a {@code GOAWAY} was received from the remote endpoint and sets the last known stream.
      * @param lastKnownStream The Last-Stream-ID in the
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.8">GOAWAY</a> frame.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8">GOAWAY</a> frame.
      * @param errorCode the Error Code in the
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.8">GOAWAY</a> frame.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8">GOAWAY</a> frame.
      * @param message The Additional Debug Data in the
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.8">GOAWAY</a> frame. Note that reference count ownership
-     * belongs to the caller (ownership is not transferred to this method).
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8">GOAWAY</a> frame.
+     * Reference count ownership belongs to the caller (ownership is not transferred to this method).
      */
     void goAwayReceived(int lastKnownStream, long errorCode, ByteBuf message) throws Http2Exception;
 
@@ -343,11 +343,12 @@ public interface Http2Connection {
      * Updates the local state of this {@link Http2Connection} as a result of a {@code GOAWAY} to send to the remote
      * endpoint.
      * @param lastKnownStream The Last-Stream-ID in the
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.8">GOAWAY</a> frame.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8">GOAWAY</a> frame.
      * @param errorCode the Error Code in the
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.8">GOAWAY</a> frame.
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.8">GOAWAY</a> frame. Note that reference count ownership
-     * belongs to the caller (ownership is not transferred to this method).
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8">GOAWAY</a> frame.
+     * @param message The Additional Debug Data in the
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8">GOAWAY</a> frame.
+     * Reference count ownership belongs to the caller (ownership is not transferred to this method).
      * @return {@code true} if the corresponding {@code GOAWAY} frame should be sent to the remote endpoint.
      */
     boolean goAwaySent(int lastKnownStream, long errorCode, ByteBuf message) throws Http2Exception;
