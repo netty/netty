@@ -286,7 +286,7 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
 
     /**
      * Returns if HTTP headers should be validated according to
-     * <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.6">RFC 7540, 8.1.2.6</a>.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1">RFC 9113, 8.1.1</a>.
      */
     protected boolean isValidateHeaders() {
         return validateHeaders != null ? validateHeaders : true;
@@ -294,7 +294,7 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
 
     /**
      * Sets if HTTP headers should be validated according to
-     * <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.6">RFC 7540, 8.1.2.6</a>.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1">RFC 9113, 8.1.1</a>.
      */
     protected B validateHeaders(boolean validateHeaders) {
         enforceNonCodecConstraints("validateHeaders");
@@ -398,10 +398,10 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     }
 
     /**
-     * Sets if the <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     * Sets if the <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
      * should be ignored when encoding headers.
      * @param ignoreMaxHeaderListSize {@code true} to ignore
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>.
      * @return this.
      */
     protected B encoderIgnoreMaxHeaderListSize(boolean ignoreMaxHeaderListSize) {
@@ -611,7 +611,7 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     }
 
     /**
-     * Determine if the <a href="https://datatracker.ietf.org/doc/html/rfc7540#section-3.5">Preface</a>
+     * Determine if the <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-3.4">Preface</a>
      * should be automatically flushed when the {@link Channel} becomes active or not.
      * <p>
      * Client may choose to opt-out from this automatic behavior and manage flush manually if it's ready to send
@@ -619,7 +619,7 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
      *
      * @param flushPreface {@code true} to automatically flush, {@code false otherwise}.
      * @return {@code this}.
-     * @see <a href="https://datatracker.ietf.org/doc/html/rfc7540#section-3.5">HTTP/2 Connection Preface</a>
+     * @see <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-3.4">HTTP/2 Connection Preface</a>
      */
     protected B flushPreface(boolean flushPreface) {
         this.flushPreface = flushPreface;
@@ -627,14 +627,14 @@ public abstract class AbstractHttp2ConnectionHandlerBuilder<T extends Http2Conne
     }
 
     /**
-     * Determine if the <a href="https://datatracker.ietf.org/doc/html/rfc7540#section-3.5">Preface</a>
+     * Determine if the <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-3.4">Preface</a>
      * should be automatically flushed when the {@link Channel} becomes active or not.
      * <p>
      * Client may choose to opt-out from this automatic behavior and manage flush manually if it's ready to send
      * request frames immediately after the preface. It may help to avoid unnecessary latency.
      *
      * @return {@code true} if automatically flushed.
-     * @see <a href="https://datatracker.ietf.org/doc/html/rfc7540#section-3.5">HTTP/2 Connection Preface</a>
+     * @see <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-3.4">HTTP/2 Connection Preface</a>
      */
     protected boolean flushPreface() {
         return flushPreface;

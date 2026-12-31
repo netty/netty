@@ -19,8 +19,8 @@ public interface Http2FrameSizePolicy {
      * Sets the maximum allowed frame size. Attempts to write frames longer than this maximum will fail.
      * <p>
      * This value is used to represent
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_FRAME_SIZE</a>. This method should
-     * only be called by Netty (not users) as a result of a receiving a {@code SETTINGS} frame.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_FRAME_SIZE</a>.
+     * Only Netty should call this method when it receives a {@code SETTINGS} frame.
      */
     void maxFrameSize(int max) throws Http2Exception;
 
@@ -28,9 +28,8 @@ public interface Http2FrameSizePolicy {
      * Gets the maximum allowed frame size.
      * <p>
      * This value is used to represent
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_FRAME_SIZE</a>. The initial value
-     * defined by the RFC is unlimited but enforcing a lower limit is generally permitted.
-     * {@link Http2CodecUtil#DEFAULT_MAX_FRAME_SIZE} can be used as a more conservative default.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_FRAME_SIZE</a>.
+     * The initial value is {@link Http2CodecUtil#DEFAULT_MAX_FRAME_SIZE} (16,384 octets).
      */
     int maxFrameSize();
 }
