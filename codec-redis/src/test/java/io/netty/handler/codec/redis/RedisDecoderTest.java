@@ -372,6 +372,47 @@ public class RedisDecoderTest {
     }
 
     @Test
+    public void shouldRejectIntegerThatDoesNotFitIntoSignedLong() {
+        assertThatThrownBy(() -> channel.writeInbound(byteBufOf(":9999999999999999999\r\n")))
+                .isInstanceOf(DecoderException.class)
+                .cause()
+                .isInstanceOf(RedisCodecException.class)
+                .hasNoCause();
+    }
+
+    @Test
+    public void shouldRejectNegativeIntegerThatDoesNotFitIntoSignedLong() {
+        assertThatThrownBy(() -> channel.writeInbound(byteBufOf(":-9999999999999999999\r\n")))
+                .isInstanceOf(DecoderException.class)
+                .cause()
+                .isInstanceOf(RedisCodecException.class)
+                .hasNoCause();
+    }
+
+    @Test
+    public void shouldRejectArrayHeaderThatDoesNotFitIntoSignedLong() {
+        // Decode without the aggregator so the array header itself is observed.
+        EmbeddedChannel channel = new EmbeddedChannel(new RedisDecoder());
+        assertThatThrownBy(() -> channel.writeInbound(byteBufOf("*-9999999999999999999\r\n")))
+                .isInstanceOf(DecoderException.class)
+                .cause()
+                .isInstanceOf(RedisCodecException.class)
+                .hasNoCause();
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    public void shouldDecodeIntegerOfLongMinValue() {
+        assertTrue(channel.writeInbound(byteBufOf(":" + Long.MIN_VALUE + "\r\n")));
+
+        IntegerRedisMessage msg = channel.readInbound();
+
+        assertEquals(Long.MIN_VALUE, msg.value());
+
+        ReferenceCountUtil.release(msg);
+    }
+
+    @Test
     public void shouldRejectLineFeedWithoutCarriageReturn() {
         assertThatThrownBy(() -> channel.writeInbound(byteBufOf("+\nab")))
                 .isInstanceOf(DecoderException.class)

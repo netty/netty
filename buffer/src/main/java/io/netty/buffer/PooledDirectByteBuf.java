@@ -119,7 +119,9 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
             getBytes(index, dst.array(), dst.arrayOffset() + dstIndex, length);
         } else {
             ByteBuf unwrapped = dst instanceof WrappedByteBuf ? dst.unwrap() : dst;
-            if (unwrapped instanceof AbstractByteBuf) {
+            // internalNioBuffer(...) is only supported if there is exactly one NIO buffer, for example a
+            // CompositeByteBuf with more than one component throws an UnsupportedOperationException.
+            if (unwrapped instanceof AbstractByteBuf && unwrapped.nioBufferCount() == 1) {
                 ByteBuffer dstBuf = unwrapped.internalNioBuffer(dstIndex, length);
                 PlatformDependent.absolutePut(dstBuf, dstBuf.position(), memory, idx(index), length);
             } else if (dst.nioBufferCount() > 0) {
@@ -138,7 +140,8 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
     @Override
     public ByteBuf getBytes(int index, byte[] dst, int dstIndex, int length) {
         checkDstIndex(index, length, dstIndex, dst.length);
-        _internalNioBuffer(index, length, true).get(dst, dstIndex, length);
+        // Doesn't need a duplicate on Java 13+, and doesn't change the position or limit of memory.
+        PlatformDependent.absoluteGet(memory, idx(index), dst, dstIndex, length);
         return this;
     }
 
