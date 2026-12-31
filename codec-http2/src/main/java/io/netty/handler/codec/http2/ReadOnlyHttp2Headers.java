@@ -52,11 +52,11 @@ public final class ReadOnlyHttp2Headers implements Http2Headers {
      * Used to create read only object designed to represent trailers.
      * <p>
      * If this is used for a purpose other than trailers you may violate the header serialization ordering defined by
-     * <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.1">RFC 7540, 8.1.2.1</a>.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">RFC 9113, 8.3</a>.
      * @param validateHeaders {@code true} will run validation on each header name/value pair to ensure protocol
      *                        compliance.
      * @param otherHeaders An array of key:value pairs. Must not contain any
-     *                     <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.1">pseudo headers</a>
+     *                     <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">pseudo headers</a>
      *                     or {@code null} names/values.
      *                     A copy will <strong>NOT</strong> be made of this array. If the contents of this array
      *                     may be modified externally you are responsible for passing in a copy.
@@ -75,7 +75,7 @@ public final class ReadOnlyHttp2Headers implements Http2Headers {
      * @param scheme The value for {@link PseudoHeaderName#SCHEME}.
      * @param authority The value for {@link PseudoHeaderName#AUTHORITY}.
      * @param otherHeaders An array of key:value pairs. Must not contain any
-     *                     <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.1">pseudo headers</a>
+     *                     <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">pseudo headers</a>
      *                     or {@code null} names/values.
      *                     A copy will <strong>NOT</strong> be made of this array. If the contents of this array
      *                     may be modified externally you are responsible for passing in a copy.
@@ -99,7 +99,7 @@ public final class ReadOnlyHttp2Headers implements Http2Headers {
      *                        compliance.
      * @param status The value for {@link PseudoHeaderName#STATUS}.
      * @param otherHeaders An array of key:value pairs. Must not contain any
-     *                     <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.1">pseudo headers</a>
+     *                     <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">pseudo headers</a>
      *                     or {@code null} names/values.
      *                     A copy will <strong>NOT</strong> be made of this array. If the contents of this array
      *                     may be modified externally you are responsible for passing in a copy.

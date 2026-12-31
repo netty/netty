@@ -103,15 +103,14 @@ public final class Http2CodecUtil {
     public static final short DEFAULT_PRIORITY_WEIGHT = 16;
     public static final int DEFAULT_HEADER_TABLE_SIZE = 4096;
     /**
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">The initial value of this setting is unlimited</a>.
-     * However in practice we don't want to allow our peers to use unlimited memory by default. So we take advantage
-     * of the <q>For any given request, a lower limit than what is advertised MAY be enforced.</q> loophole.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     * is initially unlimited. Netty applies a lower limit by default to bound memory usage.
      */
     public static final long DEFAULT_HEADER_LIST_SIZE = 8192;
     public static final int DEFAULT_MAX_FRAME_SIZE = MAX_FRAME_SIZE_LOWER_BOUND;
     /**
      * The assumed minimum value for {@code SETTINGS_MAX_CONCURRENT_STREAMS} as
-     * recommended by the <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">HTTP/2 spec</a>.
+     * recommended by the <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">HTTP/2 spec</a>.
      */
     public static final int SMALLEST_MAX_CONCURRENT_STREAMS = 100;
     static final int DEFAULT_MAX_RESERVED_STREAMS = SMALLEST_MAX_CONCURRENT_STREAMS;
@@ -119,17 +118,16 @@ public final class Http2CodecUtil {
     static final int DEFAULT_MAX_SMALL_CONTINUATION_FRAME = 16;
 
     /**
-     * While the RFC only specified a minimum we should still pick a default which is good enough that most people
-     * no need to adjust it but still be somewhat protected. Let's use the minimum
-     * defined by the <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">HTTP/2 spec</a>.
+     * Use the minimum recommended by the
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">HTTP/2 spec</a>.
      */
     static final int DEFAULT_MAX_CONCURRENT_STREAMS = SMALLEST_MAX_CONCURRENT_STREAMS;
 
     /**
      * Calculate the threshold in bytes which should trigger a {@code GO_AWAY} if a set of headers exceeds this amount.
      * @param maxHeaderListSize
-     *      <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a> for the local
-     *      endpoint.
+     *      <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     *      for the local endpoint.
      * @return the threshold in bytes which should trigger a {@code GO_AWAY} if a set of headers exceeds this amount.
      */
     public static long calculateMaxHeaderListSizeGoAway(long maxHeaderListSize) {
@@ -229,7 +227,7 @@ public final class Http2CodecUtil {
 
     /**
      * Results in a RST_STREAM being sent for {@code streamId} due to violating
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>.
      * @param streamId The stream ID that was being processed when the exceptional condition occurred.
      * @param maxHeaderListSize The max allowed size for a list of headers in bytes which was exceeded.
      * @param onDecode {@code true} if the exception was encountered during decoder. {@code false} for encode.
@@ -243,8 +241,8 @@ public final class Http2CodecUtil {
 
     /**
      * Results in a GO_AWAY being sent due to violating
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a> in an unrecoverable
-     * manner.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     * in an unrecoverable manner.
      * @param maxHeaderListSize The max allowed size for a list of headers in bytes which was exceeded.
      * @throws Http2Exception a connection error.
      */

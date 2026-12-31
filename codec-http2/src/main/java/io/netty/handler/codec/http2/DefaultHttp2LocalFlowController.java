@@ -67,8 +67,8 @@ public class DefaultHttp2LocalFlowController implements Http2LocalFlowController
      * application to consume the bytes. When enabled, the maximum bytes you must be prepared to
      * queue is proportional to {@code maximum number of concurrent streams * the initial window
      * size per stream}
-     * (<a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_INITIAL_WINDOW_SIZE</a>).
+     * (<a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_CONCURRENT_STREAMS</a>
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_INITIAL_WINDOW_SIZE</a>).
      */
     public DefaultHttp2LocalFlowController(Http2Connection connection,
                                            float windowUpdateRatio,

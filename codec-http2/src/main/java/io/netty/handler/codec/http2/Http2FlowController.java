@@ -35,8 +35,8 @@ public interface Http2FlowController {
      * stream window) by the delta.
      * <p>
      * Represents the value for
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_INITIAL_WINDOW_SIZE</a>. This method should
-     * only be called by Netty (not users) as a result of a receiving a {@code SETTINGS} frame.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_INITIAL_WINDOW_SIZE</a>.
+     * Only Netty should call this method when it receives a {@code SETTINGS} frame.
      *
      * @param newWindowSize the new initial window size.
      * @throws Http2Exception thrown if any protocol-related error occurred.
@@ -48,8 +48,8 @@ public interface Http2FlowController {
      * control windows.
      * <p>
      * Represents the value for
-     * <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_INITIAL_WINDOW_SIZE</a>. The initial value
-     * returned by this method must be {@link Http2CodecUtil#DEFAULT_WINDOW_SIZE}.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_INITIAL_WINDOW_SIZE</a>.
+     * The initial value returned by this method must be {@link Http2CodecUtil#DEFAULT_WINDOW_SIZE}.
      */
     int initialWindowSize();
 
