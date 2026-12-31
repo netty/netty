@@ -257,6 +257,9 @@ public class ManualIoEventLoop extends AbstractScheduledEventExecutor implements
                     }
                 }
             } finally {
+                // Tasks that were submitted while shutting down may have added scheduled tasks since the last
+                // confirmShutdown(), nobody will run them anymore.
+                cancelScheduledTasks();
                 state.set(ST_TERMINATED);
                 terminationFuture.setSuccess(null);
             }

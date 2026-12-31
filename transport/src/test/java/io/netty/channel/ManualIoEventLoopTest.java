@@ -41,6 +41,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
@@ -130,6 +131,36 @@ public class ManualIoEventLoopTest {
         }
 
         assertThat(task.getNow()).isEqualTo(42);
+    }
+
+    @Test
+    public void testScheduledTaskSubmittedWhileDestroyingIsCancelled() throws Exception {
+        AtomicReference<ManualIoEventLoop> loopRef = new AtomicReference<>();
+        AtomicReference<Future<?>> futureRef = new AtomicReference<>();
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(),
+                executor -> new TestIoHandler(new Semaphore(0)) {
+                    @Override
+                    public void destroy() {
+                        // The event loop still accepts tasks from other threads at this point, but the scheduled
+                        // task queue is not looked at anymore once it terminated.
+                        Thread thread = new Thread(() -> futureRef.set(
+                                loopRef.get().schedule(() -> { }, 1, TimeUnit.HOURS)));
+                        thread.start();
+                        try {
+                            thread.join();
+                        } catch (InterruptedException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                });
+        loopRef.set(eventLoop);
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.NANOSECONDS);
+        while (!eventLoop.isTerminated()) {
+            eventLoop.runNow();
+        }
+
+        assertThat(futureRef.get()).isNotNull();
+        assertTrue(futureRef.get().isCancelled());
     }
 
     @Test
