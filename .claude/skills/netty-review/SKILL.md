@@ -6,7 +6,9 @@ argument-hint: "[PR number | branch]"
 
 Review the current changes for bugs, security, and thread-safety issues.
 
-This skill is read-only, and that rule supersedes everything else in it, including every checklist and sub-agent briefing. Do not edit files, run builds or tests, or apply fixes. Deciding what to do with the report is up to the user.
+This skill is read-only by default, and that rule supersedes every checklist and sub-agent briefing. Do not edit files, run builds or tests, or apply fixes. Deciding what to do with the report is up to the user.
+
+Some things cannot be observed or understood without running tests. If the user asks for findings to be reproduced, or their own instructions require it, do so in a separate checkout that contains the reviewed changes, and in a sandbox if those changes are untrusted.
 
 ## Scope
 
@@ -83,6 +85,7 @@ For each issue found, report:
 - **Location:** `file:line`
 - **Problem:** What the bug is and how it can manifest (e.g. for concurrency issues, a specific interleaving or timing)
 - **Suggestion:** Concrete fix (code sketch if helpful)
+- **Evidence:** `analysis`, or `reproduced` with what was run and what it showed. A second reading is still analysis
 
 Variant-analysis findings additionally include the fields described in `variant-analysis.md` (root cause link, specification reference, and a failing test case).
 
@@ -93,7 +96,7 @@ Severity levels:
 - **LOW** — Minor concern or style issue
 
 Remember to review and verify findings before reporting them.
-Verification is analysis only, as reviewing is a read-only activity; running tests, etc. is for the CI.
+Verify by analysis; checking that the existing tests pass is for the CI. If the user wants findings reproduced, run code afterwards for those not refuted, and correct them with what it shows.
 Don't report findings that turn out to be non-issues.
 
 If no issues are found, say so explicitly, and include a brief summary of the soundness of the design or changes.

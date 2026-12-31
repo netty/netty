@@ -79,7 +79,7 @@ Report each variant as a normal finding in the Output Format, plus:
   - It must be copy-pasteable into the most suitable *existing* test class. Name that class by path, and list any imports and helpers the snippet needs. Look the class up; don't guess its name.
   - Follow the test rules in `AGENTS.md` (JUnit 5, AssertJ, no mocking unless the class already does, no sleeps) and the resource rules in `tests-and-style.md` (release buffers, close channels).
   - State what the unfixed code does and what the fixed code must do, so the failure is meaningful.
-  - Reviewing is read-only, so do not run the test. Say that it has not been run, and explain by tracing the code why it fails today.
+  - Explain by tracing the code why the test fails today. Say whether it was run, and if so what the run showed.
 - If a finding cannot be expressed as a failing test (for example a design-level gap), say so and explain why, rather than omitting the test silently.
 
 If no variants are found, say so explicitly and list what you examined (paths, inputs, sibling code, specification sections), so that a negative result can be audited.
