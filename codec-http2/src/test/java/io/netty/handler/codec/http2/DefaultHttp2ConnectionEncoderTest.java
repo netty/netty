@@ -69,6 +69,7 @@ import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.same;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -281,6 +282,185 @@ public class DefaultHttp2ConnectionEncoderTest {
         assertEquals("abcdefgh", writtenData.get(0));
         assertEquals(0, data.refCnt());
         assertTrue(p.isSuccess());
+    }
+
+    @Test
+    public void dataWriteThatFitsShouldUseThePromiseOfTheWrite() throws Exception {
+        createStream(STREAM_ID, false);
+        ChannelPromise p = newPromise();
+        encoder.writeData(ctx, STREAM_ID, dummyData(), 0, false, p);
+        payloadCaptor.getValue().write(ctx, 8);
+        assertEquals(0, payloadCaptor.getValue().size());
+        verify(writer).writeData(eq(ctx), eq(STREAM_ID), any(ByteBuf.class), eq(0), eq(false), same(p));
+        assertEquals("abcdefgh", writtenData.get(0));
+        assertTrue(p.isSuccess());
+    }
+
+    @Test
+    public void emptyDataWriteWithoutEndOfStreamShouldWriteBufferWithPromise() throws Exception {
+        createStream(STREAM_ID, false);
+        ByteBuf data = Unpooled.buffer(0);
+        ChannelPromise p = newPromise();
+        encoder.writeData(ctx, STREAM_ID, data, 0, false, p);
+        FlowControlled controlled = payloadCaptor.getValue();
+        assertEquals(0, controlled.size());
+        controlled.write(ctx, 0);
+        // No DATA frame is needed, the empty buffer is written to complete the promise in order.
+        verify(ctx).write(same(data), same(p));
+        assertTrue(writtenData.isEmpty());
+        assertEquals(0, controlled.size());
+        data.release();
+    }
+
+    @Test
+    public void dataWriteWithCancelledPromiseShouldStillBeWritten() throws Exception {
+        createStream(STREAM_ID, false);
+        ByteBuf data = dummyData();
+        ChannelPromise p = newPromise();
+        encoder.writeData(ctx, STREAM_ID, data, 0, false, p);
+        assertTrue(p.cancel(false));
+        payloadCaptor.getValue().write(ctx, 8);
+        assertEquals(0, payloadCaptor.getValue().size());
+        // The cancelled promise must neither be used for the write, nor fail the stream or connection.
+        verify(writer, never()).writeData(eq(ctx), anyInt(), any(ByteBuf.class), anyInt(), anyBoolean(), same(p));
+        verify(lifecycleManager, never()).onError(eq(ctx), anyBoolean(), any(Throwable.class));
+        assertEquals("abcdefgh", writtenData.get(0));
+        assertEquals(0, data.refCnt());
+    }
+
+    @Test
+    public void dataWritePromiseShouldNotBeCancellableOnceWritten() throws Exception {
+        createStream(STREAM_ID, false);
+        final ChannelPromise[] writePromise = new ChannelPromise[1];
+        when(writer.writeData(eq(ctx), anyInt(), any(ByteBuf.class), anyInt(), anyBoolean(),
+                any(ChannelPromise.class))).then(new Answer<ChannelFuture>() {
+                    @Override
+                    public ChannelFuture answer(InvocationOnMock in) {
+                        ((ByteBuf) in.getArgument(2)).release();
+                        // Complete it later, like a real write does.
+                        writePromise[0] = in.getArgument(5);
+                        return writePromise[0];
+                    }
+                });
+        ChannelPromise p = newPromise();
+        encoder.writeData(ctx, STREAM_ID, dummyData(), 0, false, p);
+        payloadCaptor.getValue().write(ctx, 8);
+        assertFalse(p.cancel(false));
+        verify(lifecycleManager, never()).onError(eq(ctx), anyBoolean(), any(Throwable.class));
+        writePromise[0].setSuccess();
+        assertTrue(p.isSuccess());
+    }
+
+    @Test
+    public void dataWriteFailureShouldFailPromiseAndNotifyLifecycleManager() throws Exception {
+        createStream(STREAM_ID, false);
+        final Throwable cause = new IllegalStateException();
+        when(writer.writeData(eq(ctx), anyInt(), any(ByteBuf.class), anyInt(), anyBoolean(),
+                any(ChannelPromise.class))).then(new Answer<ChannelFuture>() {
+                    @Override
+                    public ChannelFuture answer(InvocationOnMock in) {
+                        ((ByteBuf) in.getArgument(2)).release();
+                        return ((ChannelPromise) in.getArgument(5)).setFailure(cause);
+                    }
+                });
+        when(remoteFlow.channelHandlerContext()).thenReturn(ctx);
+        ByteBuf data = dummyData();
+        ChannelPromise p = newPromise();
+        encoder.writeData(ctx, STREAM_ID, data, 0, false, p);
+        payloadCaptor.getValue().write(ctx, 8);
+        assertEquals(0, payloadCaptor.getValue().size());
+        assertSame(cause, p.cause());
+        verify(lifecycleManager).onError(ctx, true, cause);
+        assertEquals(0, data.refCnt());
+    }
+
+    @Test
+    public void dataErrorBeforeWriteShouldReleaseDataAndFailPromise() throws Exception {
+        createStream(STREAM_ID, false);
+        ByteBuf data = dummyData();
+        ChannelPromise p = newPromise();
+        encoder.writeData(ctx, STREAM_ID, data, 0, false, p);
+        FlowControlled controlled = payloadCaptor.getValue();
+        Throwable error = new IllegalStateException();
+        controlled.error(ctx, error);
+        assertEquals(8, controlled.size());
+        assertEquals(0, data.refCnt());
+        assertSame(error, p.cause());
+        verify(lifecycleManager).onError(ctx, true, error);
+
+        // The frame reports as fully consumed once the flow controller writes it.
+        controlled.write(ctx, 8);
+        assertEquals(0, controlled.size());
+        assertTrue(writtenData.isEmpty());
+    }
+
+    @Test
+    public void dataWriteThatFitsShouldWritePadding() throws Exception {
+        createStream(STREAM_ID, false);
+        ChannelPromise p = newPromise();
+        encoder.writeData(ctx, STREAM_ID, dummyData(), 10, true, p);
+        FlowControlled controlled = payloadCaptor.getValue();
+        assertEquals(18, controlled.size());
+
+        // All data but only part of the padding fits.
+        controlled.write(ctx, 12);
+        assertEquals(6, controlled.size());
+        assertTrue(p.isSuccess());
+        assertFalse(streamClosed);
+
+        controlled.write(ctx, 6);
+        assertEquals(0, controlled.size());
+        assertEquals("abcdefgh", writtenData.get(0));
+        assertEquals("", writtenData.get(1));
+        assertEquals(4, (int) writtenPadding.get(0));
+        assertEquals(6, (int) writtenPadding.get(1));
+        assertTrue(streamClosed);
+    }
+
+    @Test
+    public void dataFramesShouldMergeAfterTheDataOfTheFirstWasWritten() throws Exception {
+        createStream(STREAM_ID, false);
+        ChannelPromise promise1 = newPromise();
+        encoder.writeData(ctx, STREAM_ID, dummyData(), 10, false, promise1);
+        ChannelPromise promise2 = newPromise();
+        encoder.writeData(ctx, STREAM_ID, dummyData(), 0, true, promise2);
+
+        List<FlowControlled> capturedWrites = payloadCaptor.getAllValues();
+        FlowControlled first = capturedWrites.get(0);
+        // Write the data and part of the padding of the first frame.
+        first.write(ctx, 12);
+        assertTrue(promise1.isSuccess());
+        assertEquals(6, first.size());
+
+        assertTrue(first.merge(ctx, capturedWrites.get(1)));
+        // The merged frame keeps the larger padding.
+        assertEquals(14, first.size());
+        assertFalse(promise2.isDone());
+        first.write(ctx, 14);
+        assertEquals(0, first.size());
+        assertEquals("abcdefgh", writtenData.get(1));
+        assertTrue(promise2.isSuccess());
+        assertTrue(streamClosed);
+    }
+
+    @Test
+    public void dataWriteFailsStreamWhenBufferGrewAfterWrite() throws Exception {
+        createStream(STREAM_ID, false);
+        ByteBuf data = Unpooled.buffer(16).writeLong(1);
+        ChannelPromise promise = newPromise();
+        encoder.writeData(ctx, STREAM_ID, data, 0, false, promise);
+        FlowControlled fc = payloadCaptor.getValue();
+        assertEquals(8, fc.size());
+
+        data.writeLong(2);
+        fc.write(ctx, 16);
+
+        assertInstanceOf(Http2Exception.class, promise.cause());
+        assertEquals(Http2Error.INTERNAL_ERROR, ((Http2Exception) promise.cause()).error());
+        verify(lifecycleManager).onError(eq(ctx), eq(true), same(promise.cause()));
+        assertTrue(writtenData.isEmpty());
+        assertEquals(0, fc.size());
+        assertEquals(0, data.refCnt());
     }
 
     @Test
