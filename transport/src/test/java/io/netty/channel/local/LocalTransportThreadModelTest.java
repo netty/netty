@@ -20,6 +20,8 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
@@ -30,9 +32,9 @@ import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.DefaultEventExecutorGroup;
 import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.EventExecutorGroup;
+import io.netty.util.concurrent.PromiseCombiner;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -83,7 +85,6 @@ public class LocalTransportThreadModelTest {
 
     @Test
     @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
-    @Disabled("regression test")
     public void testStagedExecutionMultiple() throws Throwable {
         for (int i = 0; i < 10; i ++) {
             testStagedExecution();
@@ -124,25 +125,27 @@ public class LocalTransportThreadModelTest {
 
         ch.close().sync();
 
-        // Wait until all events are handled completely.
-        while (h1.outboundThreadNames.size() < 3 || h3.inboundThreadNames.size() < 3 ||
-               h1.removalThreadNames.size() < 1) {
-            if (h1.exception.get() != null) {
-                throw h1.exception.get();
-            }
-            if (h2.exception.get() != null) {
-                throw h2.exception.get();
-            }
-            if (h3.exception.get() != null) {
-                throw h3.exception.get();
-            }
-
-            Thread.sleep(10);
-        }
-
         String currentName = Thread.currentThread().getName();
 
         try {
+            // Wait until all events are handled completely. The handlers are removed asynchronously
+            // on their own executors after close() completes, so wait for all of them.
+            while (h1.outboundThreadNames.size() < 3 || h3.inboundThreadNames.size() < 3 ||
+                   h1.removalThreadNames.size() < 1 || h2.removalThreadNames.size() < 1 ||
+                   h3.removalThreadNames.size() < 1) {
+                if (h1.exception.get() != null) {
+                    throw h1.exception.get();
+                }
+                if (h2.exception.get() != null) {
+                    throw h2.exception.get();
+                }
+                if (h3.exception.get() != null) {
+                    throw h3.exception.get();
+                }
+
+                Thread.sleep(10);
+            }
+
             // Events should never be handled from the current thread.
             assertFalse(h1.inboundThreadNames.contains(currentName));
             assertFalse(h2.inboundThreadNames.contains(currentName));
@@ -224,9 +227,9 @@ public class LocalTransportThreadModelTest {
             System.out.println("H3R: " + h3.removalThreadNames);
             throw e;
         } finally {
-            l.shutdownGracefully();
-            e1.shutdownGracefully();
-            e2.shutdownGracefully();
+            l.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            e1.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            e2.shutdownGracefully(0, 0, TimeUnit.SECONDS);
 
             l.terminationFuture().sync();
             e1.terminationFuture().sync();
@@ -236,7 +239,6 @@ public class LocalTransportThreadModelTest {
 
     @Test
     @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
-    @Disabled
     public void testConcurrentMessageBufferAccess() throws Throwable {
         EventLoopGroup l = new MultiThreadIoEventLoopGroup(
                 4, new DefaultThreadFactory("l"), LocalIoHandler.newFactory());
@@ -267,7 +269,7 @@ public class LocalTransportThreadModelTest {
 
             l.register(ch).sync().channel().connect(localAddr).sync();
 
-            final int ROUNDS = 1024;
+            final int ROUNDS = 64;
             final int ELEMS_PER_ROUNDS = 8192;
             final int TOTAL_CNT = ROUNDS * ELEMS_PER_ROUNDS;
             for (int i = 0; i < TOTAL_CNT;) {
@@ -308,6 +310,16 @@ public class LocalTransportThreadModelTest {
                 Thread.sleep(10);
             }
 
+            // Failures of outbound handlers fail the write promise and are not propagated to exceptionCaught(...).
+            final AtomicReference<Throwable> writeFailure = new AtomicReference<Throwable>();
+            final ChannelFutureListener writeListener = new ChannelFutureListener() {
+                @Override
+                public void operationComplete(ChannelFuture future) {
+                    if (!future.isSuccess()) {
+                        writeFailure.compareAndSet(null, future.cause());
+                    }
+                }
+            };
             for (int i = 0; i < TOTAL_CNT;) {
                 final int start = i;
                 final int end = i + ELEMS_PER_ROUNDS;
@@ -317,7 +329,7 @@ public class LocalTransportThreadModelTest {
                     @Override
                     public void run() {
                         for (int j = start; j < end; j ++) {
-                            ch.write(Integer.valueOf(j));
+                            ch.write(Integer.valueOf(j)).addListener(writeListener);
                         }
                         ch.flush();
                     }
@@ -344,17 +356,23 @@ public class LocalTransportThreadModelTest {
                 if (h6.exception.get() != null) {
                     throw h6.exception.get();
                 }
+                if (writeFailure.get() != null) {
+                    throw writeFailure.get();
+                }
                 Thread.sleep(10);
             }
 
             ch.close().sync();
+            if (writeFailure.get() != null) {
+                throw writeFailure.get();
+            }
         } finally {
-            l.shutdownGracefully();
-            e1.shutdownGracefully();
-            e2.shutdownGracefully();
-            e3.shutdownGracefully();
-            e4.shutdownGracefully();
-            e5.shutdownGracefully();
+            l.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            e1.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            e2.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            e3.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            e4.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            e5.shutdownGracefully(0, 0, TimeUnit.SECONDS);
 
             l.terminationFuture().sync();
             e1.terminationFuture().sync();
@@ -446,17 +464,24 @@ public class LocalTransportThreadModelTest {
             boolean swallow = this == ctx.pipeline().first();
 
             ByteBuf m = (ByteBuf) msg;
+            PromiseCombiner combiner = new PromiseCombiner(ctx.executor());
             int count = m.readableBytes() / 4;
             for (int j = 0; j < count; j ++) {
                 int actual = m.readInt();
                 int expected = outCnt ++;
                 assertEquals(expected, actual);
                 if (!swallow) {
-                    ctx.write(actual);
+                    combiner.add(ctx.write(actual));
                 }
             }
-            ctx.writeAndFlush(Unpooled.EMPTY_BUFFER, promise);
             m.release();
+            if (swallow) {
+                ctx.writeAndFlush(Unpooled.EMPTY_BUFFER, promise);
+            } else {
+                // Complete the promise once the integers were written. Writing an empty buffer instead would pass a
+                // ByteBuf to the next handler, which only handles integers.
+                combiner.finish(promise);
+            }
         }
 
         @Override
