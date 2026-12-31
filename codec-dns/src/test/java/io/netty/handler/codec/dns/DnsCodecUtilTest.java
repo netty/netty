@@ -216,15 +216,20 @@ public class DnsCodecUtilTest {
 
     @Test
     void rejectDomainNameThatExceedsMaxLengthWithRootLabelWhileEncoding() {
-        StringBuilder sb = new StringBuilder();
+        final StringBuilder sb = new StringBuilder();
         appendLabel(sb, 63);
         appendLabel(sb, 63);
         appendLabel(sb, 63);
         appendLabel(sb, 62);
 
-        ByteBuf buf = Unpooled.buffer(256);
+        final ByteBuf buf = Unpooled.buffer(256);
         try {
-            assertThrows(IllegalArgumentException.class, () -> DnsCodecUtil.encodeDomainName(sb.toString(), buf));
+            assertThrows(IllegalArgumentException.class, new Executable() {
+                @Override
+                public void execute() {
+                    DnsCodecUtil.encodeDomainName(sb.toString(), buf);
+                }
+            });
         } finally {
             buf.release();
         }
@@ -232,14 +237,19 @@ public class DnsCodecUtilTest {
 
     @Test
     void rejectDomainNameThatExceedsMaxLengthWithRootLabelWhileDecoding() {
-        ByteBuf buf = Unpooled.buffer(256);
+        final ByteBuf buf = Unpooled.buffer(256);
         writeLabel(buf, 63);
         writeLabel(buf, 63);
         writeLabel(buf, 63);
         writeLabel(buf, 62);
         buf.writeByte(0);
         try {
-            assertThrows(TooLongFrameException.class, () -> DnsCodecUtil.decodeDomainName(buf));
+            assertThrows(TooLongFrameException.class, new Executable() {
+                @Override
+                public void execute() {
+                    DnsCodecUtil.decodeDomainName(buf);
+                }
+            });
         } finally {
             buf.release();
         }
