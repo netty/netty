@@ -582,4 +582,34 @@ public class FixedCompositeByteBufTest {
         assertEquals(0, direct.refCnt());
         assertEquals(0, last.refCnt());
     }
+
+    @Test
+    public void testIsDirect() {
+        // Only direct if all components are direct, also the first one.
+        assertIsDirect(false, buffer(4).writeInt(1), directBuffer(4).writeInt(2));
+        assertIsDirect(false, directBuffer(4).writeInt(1), buffer(4).writeInt(2));
+        assertIsDirect(false, buffer(4).writeInt(1), buffer(4).writeInt(2));
+        assertIsDirect(true, directBuffer(4).writeInt(1), directBuffer(4).writeInt(2));
+        assertIsDirect(false, buffer(4).writeInt(1), directBuffer(4).writeInt(2), directBuffer(4).writeInt(3));
+
+        // Unpooled.wrappedUnmodifiableBuffer(...) doesn't use FixedCompositeByteBuf for a single buffer.
+        ByteBuf heap = newBuffer(buffer(4).writeInt(1));
+        ByteBuf direct = newBuffer(directBuffer(4).writeInt(1));
+        try {
+            assertFalse(heap.isDirect());
+            assertTrue(direct.isDirect());
+        } finally {
+            heap.release();
+            direct.release();
+        }
+    }
+
+    private static void assertIsDirect(boolean expected, ByteBuf... buffers) {
+        ByteBuf buf = Unpooled.wrappedUnmodifiableBuffer(buffers);
+        try {
+            assertEquals(expected, buf.isDirect());
+        } finally {
+            buf.release();
+        }
+    }
 }
