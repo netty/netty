@@ -77,6 +77,7 @@ import static io.netty.handler.codec.mqtt.MqttSubscriptionOption.RetainedHandlin
  * or
  * <a href="https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html">v5.0</a>, depending on the
  * version specified in the CONNECT message that first goes through the channel.
+ * Until then, the decoder uses MQTT 3.1.1 unless configured with a different default version.
  */
 public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
 
@@ -100,6 +101,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
     private int currentMaxBytesInMessage;
     private final int maxClientIdLength;
     private final boolean strictUtf8Validation;
+    private final MqttVersion defaultVersion;
     // Lazily-initialised UTF-8 decoder reused across calls in the same channel/decoder
     // instance. ReplayingDecoder is invoked from a single thread per channel, so a non
     // thread-safe CharsetDecoder is safe to cache here.
@@ -107,7 +109,16 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
     private int maxAllowedRemainingBytes;
 
     public MqttDecoder() {
-      this(DEFAULT_MAX_BYTES_IN_MESSAGE, DEFAULT_MAX_CLIENT_ID_LENGTH, true);
+        this(MqttVersion.MQTT_3_1_1);
+    }
+
+    /**
+     * Creates a decoder with the default size limits and strict UTF-8 validation.
+     *
+     * @param defaultVersion the version to use until a CONNECT message is encoded or decoded on the channel
+     */
+    public MqttDecoder(MqttVersion defaultVersion) {
+        this(DEFAULT_MAX_BYTES_IN_MESSAGE, DEFAULT_MAX_CLIENT_ID_LENGTH, true, defaultVersion);
     }
 
     public MqttDecoder(int maxBytesInMessage) {
@@ -132,10 +143,24 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
      *                              with {@code U+FFFD} and U+0000 is accepted.
      */
     public MqttDecoder(int maxBytesInMessage, int maxClientIdLength, boolean strictUtf8Validation) {
+        this(maxBytesInMessage, maxClientIdLength, strictUtf8Validation, MqttVersion.MQTT_3_1_1);
+    }
+
+    /**
+     * Creates a decoder with a configurable default MQTT version.
+     *
+     * @param maxBytesInMessage     the maximum number of bytes a decoded message may consume
+     * @param maxClientIdLength     the maximum length of the Client Identifier (CONNECT payload)
+     * @param strictUtf8Validation  whether to validate UTF-8 as in {@link #MqttDecoder(int, int, boolean)}
+     * @param defaultVersion        the version to use until a CONNECT message is encoded or decoded on the channel
+     */
+    public MqttDecoder(int maxBytesInMessage, int maxClientIdLength, boolean strictUtf8Validation,
+                       MqttVersion defaultVersion) {
         super(DecoderState.READ_FIXED_HEADER);
         this.maxBytesInMessage = ObjectUtil.checkPositive(maxBytesInMessage, "maxBytesInMessage");
         this.maxClientIdLength = ObjectUtil.checkPositive(maxClientIdLength, "maxClientIdLength");
         this.strictUtf8Validation = strictUtf8Validation;
+        this.defaultVersion = ObjectUtil.checkNotNull(defaultVersion, "defaultVersion");
     }
 
     /**
@@ -320,7 +345,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
         int remainingLength = parseRemainingLength(buffer, messageType, maxAllowedRemainingBytes);
         MqttFixedHeader decodedFixedHeader =
                 new MqttFixedHeader(messageType, dupFlag, MqttQoS.valueOf(qosLevel), retain, remainingLength);
-        return validateFixedHeader(ctx, resetUnusedFields(decodedFixedHeader));
+        return validateFixedHeader(ctx, resetUnusedFields(decodedFixedHeader), defaultVersion);
     }
 
     private int parseRemainingLength(ByteBuf buffer, MqttMessageType messageType, int maxAllowedRemainingBytes) {
@@ -453,7 +478,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
     private MqttConnAckVariableHeader decodeConnAckVariableHeader(
             ChannelHandlerContext ctx,
             ByteBuf buffer, int maxAllowedRemainingBytes) {
-        final MqttVersion mqttVersion = MqttCodecUtil.getMqttVersion(ctx);
+        final MqttVersion mqttVersion = MqttCodecUtil.getMqttVersion(ctx, defaultVersion);
         checkMaxMessageLengthRemaining(maxAllowedRemainingBytes -= 2);
         final boolean sessionPresent = (buffer.readUnsignedByte() & 0x01) == 0x01;
         byte returnCode = buffer.readByte();
@@ -476,7 +501,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
     private MqttMessageIdAndPropertiesVariableHeader decodeMessageIdAndPropertiesVariableHeader(
             ChannelHandlerContext ctx,
             ByteBuf buffer, int maxAllowedRemainingBytes) {
-        final MqttVersion mqttVersion = MqttCodecUtil.getMqttVersion(ctx);
+        final MqttVersion mqttVersion = MqttCodecUtil.getMqttVersion(ctx, defaultVersion);
         checkMaxMessageLengthRemaining(maxAllowedRemainingBytes -= 2);
         final int packetId = decodeMessageId(buffer);
 
@@ -553,7 +578,7 @@ public final class MqttDecoder extends ReplayingDecoder<DecoderState> {
             ChannelHandlerContext ctx,
             ByteBuf buffer,
             MqttFixedHeader mqttFixedHeader, int maxAllowedRemainingBytes) {
-        final MqttVersion mqttVersion = MqttCodecUtil.getMqttVersion(ctx);
+        final MqttVersion mqttVersion = MqttCodecUtil.getMqttVersion(ctx, defaultVersion);
         final Result<String> decodedTopic = decodeString(buffer, maxAllowedRemainingBytes);
         if (!isValidPublishTopicName(decodedTopic.value)) {
             throw new DecoderException("invalid publish topic name: " + decodedTopic.value + " (contains wildcards)");
