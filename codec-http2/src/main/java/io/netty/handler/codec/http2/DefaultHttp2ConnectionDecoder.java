@@ -150,7 +150,7 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
      * @param autoAckPing {@code false} to disable automatically sending ping acknowledge frame. {@code true} to enable
      *                    automatically sending ping ack frame.
      * @param validateHeaders {@code true} to validate headers according to
-     *                        <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.6">RFC 7540, 8.1.2.6</a>.
+     *                        <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1">RFC 9113, 8.1.1</a>.
      * @param validateRequiredPseudoHeaders {@code true} to reject request/response HEADERS that omit a mandatory
      *        pseudo-header field, according to
      *        <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3">RFC 9113, 8.3</a>, and to reject
@@ -249,8 +249,8 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
     /**
      * Calculate the threshold in bytes which should trigger a {@code GO_AWAY} if a set of headers exceeds this amount.
      * @param maxHeaderListSize
-     *      <a href="https://tools.ietf.org/html/rfc7540#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a> for the local
-     *      endpoint.
+     *      <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     *      for the local endpoint.
      * @return the threshold in bytes which should trigger a {@code GO_AWAY} if a set of headers exceeds this amount.
      */
     protected long calculateMaxHeaderListSizeGoAway(long maxHeaderListSize) {

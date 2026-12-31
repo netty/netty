@@ -30,7 +30,7 @@ public final class Http2SecurityUtil {
      * Ciphers</a> and <a
      * href="https://wiki.mozilla.org/Security/Server_Side_TLS#Modern_compatibility">Mozilla Modern Cipher
      * Suites</a> in accordance with the <a
-     * href="https://tools.ietf.org/html/rfc7540#section-9.2.2">HTTP/2 Specification</a>.
+     * href="https://www.rfc-editor.org/rfc/rfc9113.html#section-9.2.2">HTTP/2 Specification</a>.
      *
      * According to the <a href="https://docs.oracle.com/javase/8/docs/technotes/guides/security/StandardNames.html">
      * JSSE documentation</a> "the names mentioned in the TLS RFCs prefixed with TLS_ are functionally equivalent
@@ -41,8 +41,8 @@ public final class Http2SecurityUtil {
 
     /**
      * <a href="https://wiki.mozilla.org/Security/Server_Side_TLS#Intermediate_compatibility_.28recommended.29"
-     * >Mozilla Modern Cipher Suites Intermediate compatibility</a> minus the following cipher suites that are black
-     * listed by the <a href="https://tools.ietf.org/html/rfc7540#appendix-A">HTTP/2 RFC</a>.
+     * >Mozilla Modern Cipher Suites Intermediate compatibility</a> excluding the cipher suites
+     * prohibited by the <a href="https://www.rfc-editor.org/rfc/rfc9113.html#appendix-A">HTTP/2 RFC</a>.
      */
     private static final List<String> CIPHERS_JAVA_MOZILLA_MODERN_SECURITY = Collections.unmodifiableList(Arrays
             .asList(

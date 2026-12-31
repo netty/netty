@@ -98,9 +98,8 @@ final class HpackDecoder {
     /**
      * Create a new instance.
      * @param maxHeaderListSize This is the only setting that can be configured before notifying the peer.
-     *  This is because <a href="https://tools.ietf.org/html/rfc7540#section-6.5.1">SETTINGS_MAX_HEADER_LIST_SIZE</a>
-     *  allows a lower than advertised limit from being enforced, and the default limit is unlimited
-     *  (which is dangerous).
+     *  <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     *  is initially unlimited, but the decoder may enforce a lower limit than it advertises.
      */
     HpackDecoder(long maxHeaderListSize) {
         this(maxHeaderListSize, DEFAULT_HEADER_TABLE_SIZE);
