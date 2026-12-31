@@ -378,7 +378,12 @@ public class RedisDecoderTest {
 
     @Test
     public void shouldRejectIntegerThatDoesNotFitIntoSignedLong() {
-        assertThatThrownBy(() -> channel.writeInbound(byteBufOf(":9999999999999999999\r\n")))
+        assertThatThrownBy(new ThrowableAssert.ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                channel.writeInbound(byteBufOf(":9999999999999999999\r\n"));
+            }
+        })
                 .isInstanceOf(DecoderException.class)
                 .cause()
                 .isInstanceOf(RedisCodecException.class)
@@ -387,7 +392,12 @@ public class RedisDecoderTest {
 
     @Test
     public void shouldRejectNegativeIntegerThatDoesNotFitIntoSignedLong() {
-        assertThatThrownBy(() -> channel.writeInbound(byteBufOf(":-9999999999999999999\r\n")))
+        assertThatThrownBy(new ThrowableAssert.ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                channel.writeInbound(byteBufOf(":-9999999999999999999\r\n"));
+            }
+        })
                 .isInstanceOf(DecoderException.class)
                 .cause()
                 .isInstanceOf(RedisCodecException.class)
@@ -397,8 +407,13 @@ public class RedisDecoderTest {
     @Test
     public void shouldRejectArrayHeaderThatDoesNotFitIntoSignedLong() {
         // Decode without the aggregator so the array header itself is observed.
-        EmbeddedChannel channel = new EmbeddedChannel(new RedisDecoder());
-        assertThatThrownBy(() -> channel.writeInbound(byteBufOf("*-9999999999999999999\r\n")))
+        final EmbeddedChannel channel = new EmbeddedChannel(new RedisDecoder());
+        assertThatThrownBy(new ThrowableAssert.ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                channel.writeInbound(byteBufOf("*-9999999999999999999\r\n"));
+            }
+        })
                 .isInstanceOf(DecoderException.class)
                 .cause()
                 .isInstanceOf(RedisCodecException.class)
