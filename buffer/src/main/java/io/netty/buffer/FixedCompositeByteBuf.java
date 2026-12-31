@@ -51,6 +51,15 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
             capacity = 0;
             direct = Unpooled.EMPTY_BUFFER.isDirect();
         } else {
+            for (int i = 0; i < buffers.length; i++) {
+                ByteBuf buffer = buffers[i];
+                if (buffer.readerIndex() != 0) {
+                    // All methods access the readable bytes of a component starting at index 0, so slice it if
+                    // they start somewhere else. The slice shares the reference count with the buffer, so releasing
+                    // it in deallocate() still releases the buffer.
+                    buffers[i] = buffer.slice();
+                }
+            }
             ByteBuf b = buffers[0];
             this.buffers = buffers;
             boolean direct = true;
