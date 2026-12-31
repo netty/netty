@@ -31,6 +31,7 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
+import java.nio.file.Files;
 
 import static io.netty.buffer.Unpooled.EMPTY_BUFFER;
 import static io.netty.buffer.Unpooled.wrappedBuffer;
@@ -212,7 +213,8 @@ public abstract class AbstractDiskHttpData extends AbstractHttpData {
 
     @Override
     public void setContent(File file) throws IOException {
-        long size = file.length();
+        // File.length() also returns zero when the file size cannot be determined.
+        long size = Files.size(file.toPath());
         checkSize(size);
         this.size = size;
         if (this.file != null) {
