@@ -27,11 +27,9 @@ import io.netty.handler.logging.LogLevel;
 import io.netty.handler.logging.LoggingHandler;
 import io.netty.util.NetUtil;
 import io.netty.util.ReferenceCountUtil;
-import io.netty.util.ResourceLeakDetector;
 import io.netty.util.internal.logging.InternalLogLevel;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -40,9 +38,6 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -139,9 +134,7 @@ public class EpollReuseAddrTest {
 
     @Test
     @Timeout(value = 10000, unit = TimeUnit.MILLISECONDS)
-    @Disabled // TODO: Unignore after making it pass on centos6-1 and debian7-1
     public void testMultipleBindDatagramChannel() throws Exception {
-        ResourceLeakDetector.setLevel(ResourceLeakDetector.Level.ADVANCED);
         assumeTrue(versionEqOrGt(3, 9, 0));
         Bootstrap bootstrap = createBootstrap();
         bootstrap.option(EpollChannelOption.SO_REUSEPORT, true);
@@ -150,45 +143,32 @@ public class EpollReuseAddrTest {
         ChannelFuture future = bootstrap.bind().syncUninterruptibly();
         final InetSocketAddress address1 = (InetSocketAddress) future.channel().localAddress();
 
-        final AtomicBoolean received2 = new AtomicBoolean();
-        bootstrap.handler(new DatagramSocketTestHandler(received2));
-        ChannelFuture future2 = bootstrap.bind(address1).syncUninterruptibly();
-        final InetSocketAddress address2 = (InetSocketAddress) future2.channel().localAddress();
+        ChannelFuture future2 = null;
+        try {
+            final AtomicBoolean received2 = new AtomicBoolean();
+            bootstrap.handler(new DatagramSocketTestHandler(received2));
+            future2 = bootstrap.bind(address1).syncUninterruptibly();
+            final InetSocketAddress address2 = (InetSocketAddress) future2.channel().localAddress();
 
-        assertEquals(address1, address2);
-        final byte[] bytes = "data".getBytes();
+            assertEquals(address1, address2);
+            final byte[] bytes = "data".getBytes();
 
-        // fire up 16 Threads and send DatagramPackets to make sure we stress it enough to see DatagramPackets received
-        // on both sockets.
-        int count = 16;
-        final CountDownLatch latch = new CountDownLatch(count);
-        Runnable r = new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    DatagramSocket socket = new DatagramSocket();
-                    while (!received1.get() || !received2.get()) {
-                        socket.send(new DatagramPacket(
-                                bytes, 0, bytes.length, address1.getAddress(), address1.getPort()));
-                    }
-                    socket.close();
-                } catch (IOException e) {
-                    e.printStackTrace();
+            // The kernel selects the socket that receives a datagram by hashing the source address and port. Send
+            // every datagram from a new socket, so it uses a different source port, until both sockets received one.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while ((!received1.get() || !received2.get()) && System.nanoTime() - deadline < 0) {
+                try (DatagramSocket socket = new DatagramSocket()) {
+                    socket.send(new DatagramPacket(bytes, 0, bytes.length, address1.getAddress(), address1.getPort()));
                 }
-                latch.countDown();
             }
-        };
-
-        ExecutorService executor = Executors.newFixedThreadPool(count);
-        for (int i = 0 ; i < count; i++) {
-            executor.execute(r);
+            assertTrue(received1.get(), "No datagram received by the first channel");
+            assertTrue(received2.get(), "No datagram received by the second channel");
+        } finally {
+            future.channel().close().syncUninterruptibly();
+            if (future2 != null) {
+                future2.channel().close().syncUninterruptibly();
+            }
         }
-        latch.await();
-        executor.shutdown();
-        future.channel().close().syncUninterruptibly();
-        future2.channel().close().syncUninterruptibly();
-        assertTrue(received1.get());
-        assertTrue(received2.get());
     }
 
     private static ServerBootstrap createServerBootstrap() {
