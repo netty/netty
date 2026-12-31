@@ -162,8 +162,12 @@ public class EpollReuseAddrTest {
             // every datagram from a new socket, so it uses a different source port, until both sockets received one.
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while ((!received1.get() || !received2.get()) && System.nanoTime() - deadline < 0) {
-                try (DatagramSocket socket = new DatagramSocket()) {
+                DatagramSocket socket = new DatagramSocket();
+                try {
                     socket.send(new DatagramPacket(bytes, 0, bytes.length, address1.getAddress(), address1.getPort()));
+                } finally {
+                    // DatagramSocket only implements Closeable since Java 7.
+                    socket.close();
                 }
             }
             assertTrue(received1.get(), "No datagram received by the first channel");
