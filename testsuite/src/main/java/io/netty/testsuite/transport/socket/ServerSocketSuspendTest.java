@@ -37,6 +37,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class ServerSocketSuspendTest extends AbstractServerSocketTest {
 
     private static final int NUM_CHANNELS = 10;
+    private static final Runnable NOOP = new Runnable() {
+        @Override
+        public void run() {
+            // NOOP
+        }
+    };
 
     @Test
     @Timeout(60)
@@ -70,8 +76,8 @@ public class ServerSocketSuspendTest extends AbstractServerSocketTest {
                 // If the server channel would accept, it would do so before running a task that is submitted after
                 // the connections were established. Do two round trips in case the event loop was already running
                 // tasks when the first one was submitted.
-                sc.eventLoop().submit(() -> { }).sync();
-                sc.eventLoop().submit(() -> { }).sync();
+                sc.eventLoop().submit(NOOP).sync();
+                sc.eventLoop().submit(NOOP).sync();
                 assertThat(counter.accepted.availablePermits()).isZero();
 
                 sc.config().setAutoRead(true);
@@ -79,7 +85,7 @@ public class ServerSocketSuspendTest extends AbstractServerSocketTest {
 
                 sc.config().setAutoRead(false);
                 // Make sure the suspension took effect before connecting again.
-                sc.eventLoop().submit(() -> { }).sync();
+                sc.eventLoop().submit(NOOP).sync();
             }
         } finally {
             for (Socket s: sockets) {
