@@ -62,7 +62,7 @@ final class FixedCompositeByteBuf extends AbstractReferenceCountedByteBuf {
             }
             ByteBuf b = buffers[0];
             this.buffers = buffers;
-            boolean direct = true;
+            boolean direct = b.isDirect();
             int nioBufferCount = b.nioBufferCount();
             int capacity = b.readableBytes();
             order = b.order();
