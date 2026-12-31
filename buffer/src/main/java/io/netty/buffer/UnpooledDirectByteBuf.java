@@ -401,13 +401,12 @@ public class UnpooledDirectByteBuf extends AbstractReferenceCountedByteBuf {
     void getBytes(int index, byte[] dst, int dstIndex, int length, boolean internal) {
         checkDstIndex(index, length, dstIndex, dst.length);
 
-        ByteBuffer tmpBuf;
         if (internal) {
-            tmpBuf = internalNioBuffer(index, length);
+            internalNioBuffer(index, length).get(dst, dstIndex, length);
         } else {
-            tmpBuf = (ByteBuffer) buffer.duplicate().clear().position(index).limit(index + length);
+            // Doesn't need a duplicate on Java 13+, and doesn't change the position or limit of buffer.
+            PlatformDependent.absoluteGet(buffer, index, dst, dstIndex, length);
         }
-        tmpBuf.get(dst, dstIndex, length);
     }
 
     @Override
