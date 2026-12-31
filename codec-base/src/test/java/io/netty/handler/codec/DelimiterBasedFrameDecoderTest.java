@@ -23,10 +23,14 @@ import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.Charset;
 import java.util.Arrays;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -132,6 +136,96 @@ public class DelimiterBasedFrameDecoderTest {
         buf2.release();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void testMixedLineDelimiters(boolean crFirst) {
+        ByteBuf[] delimiters = crFirst ? new ByteBuf[] { ascii("\r"), ascii("\n"), ascii("\r\n") } :
+                new ByteBuf[] { ascii("\r\n"), ascii("\n"), ascii("\r") };
+        EmbeddedChannel ch = new EmbeddedChannel(new DelimiterBasedFrameDecoder(4, delimiters));
+        try {
+            ch.writeInbound(ascii("one\r\ntwo\r"));
+            assertFrame(ch, "one");
+            // A CR must end the frame immediately, even if no more input arrives.
+            assertFrame(ch, "two");
+            assertThat(ch.writeInbound(ascii("\n"))).isFalse();
+
+            // Only the LF immediately following a CR belongs to the same delimiter.
+            ch.writeInbound(ascii("\nA\r\r\n\nB\r"));
+            assertFrame(ch, "");
+            assertFrame(ch, "A");
+            assertFrame(ch, "");
+            assertFrame(ch, "");
+            assertFrame(ch, "B");
+            ch.writeInbound(ascii("C\n"));
+            assertFrame(ch, "C");
+            assertThat(ch.finish()).isFalse();
+        } finally {
+            finishAndReleaseAll(ch, delimiters);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void testSplitCrLfAfterDiscardedFrame(boolean failFast) {
+        ByteBuf[] delimiters = { ascii("\n"), ascii("\r"), ascii("\r\n") };
+        EmbeddedChannel ch = new EmbeddedChannel(new DelimiterBasedFrameDecoder(2, true, failFast, delimiters));
+        try {
+            if (failFast) {
+                assertThatExceptionOfType(TooLongFrameException.class).isThrownBy(() -> ch.writeInbound(ascii("abc")));
+                ch.writeInbound(ascii("\r"));
+            } else {
+                ch.writeInbound(ascii("abc"));
+                assertThatExceptionOfType(TooLongFrameException.class).isThrownBy(() -> ch.writeInbound(ascii("\r")));
+            }
+            ch.writeInbound(ascii("\nok\n"));
+            assertFrame(ch, "ok");
+            assertThat(ch.finish()).isFalse();
+        } finally {
+            finishAndReleaseAll(ch, delimiters);
+        }
+    }
+
+    @Test
+    public void testCrAndLfRemainIndependentWithoutCrLf() {
+        ByteBuf[] delimiters = { ascii("\r"), ascii("\n") };
+        EmbeddedChannel ch = new EmbeddedChannel(new DelimiterBasedFrameDecoder(4, delimiters));
+        try {
+            ch.writeInbound(ascii("a\r\n"));
+            assertFrame(ch, "a");
+            assertFrame(ch, "");
+            assertThat(ch.finish()).isFalse();
+        } finally {
+            finishAndReleaseAll(ch, delimiters);
+        }
+    }
+
+    @Test
+    public void testSplitCrLfRetainsBothBytesWhenNotStripping() {
+        ByteBuf[] delimiters = { ascii("\r\n"), ascii("\r"), ascii("\n") };
+        EmbeddedChannel ch = new EmbeddedChannel(new DelimiterBasedFrameDecoder(4, false, delimiters));
+        try {
+            ch.writeInbound(ascii("a\r"));
+            assertFrame(ch, "a\r");
+            // The CR was already returned, so the LF must be preserved in a separate frame.
+            ch.writeInbound(ascii("\nb\r\n"));
+            assertFrame(ch, "\n");
+            assertFrame(ch, "b\r\n");
+            assertThat(ch.finish()).isFalse();
+        } finally {
+            finishAndReleaseAll(ch, delimiters);
+        }
+    }
+
+    private static void finishAndReleaseAll(EmbeddedChannel ch, ByteBuf[] delimiters) {
+        try {
+            ch.finishAndReleaseAll();
+        } finally {
+            for (ByteBuf delimiter : delimiters) {
+                delimiter.release();
+            }
+        }
+    }
+
     @Test
     public void testMaxLengthFrameWithDelimiterSplitAcrossReads() {
         EmbeddedChannel ch = new EmbeddedChannel(new DelimiterBasedFrameDecoder(4, ascii("##")));
@@ -187,8 +281,11 @@ public class DelimiterBasedFrameDecoderTest {
 
     private static void assertFrame(EmbeddedChannel ch, String expected) {
         ByteBuf frame = ch.readInbound();
-        assertEquals(expected, frame.toString(CharsetUtil.US_ASCII));
-        frame.release();
+        try {
+            assertThat(frame.toString(CharsetUtil.US_ASCII)).isEqualTo(expected);
+        } finally {
+            frame.release();
+        }
     }
 
     /**

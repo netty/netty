@@ -58,6 +58,11 @@ import java.util.List;
  * | ABC\nDEF |
  * +----------+
  * </pre>
+ * <p>
+ * When configured with exactly {@code '\r'}, {@code '\n'} and {@code '\r\n'} and stripping delimiters,
+ * a CR immediately terminates the frame. A following LF is part of the same delimiter, even if it arrives
+ * in the next buffer. When retaining delimiters, the first matching delimiter at the earliest position
+ * wins as usual, since an LF arriving later cannot be appended to a frame already emitted with a CR.
  */
 public class DelimiterBasedFrameDecoder extends ByteToMessageDecoder {
 
@@ -69,6 +74,8 @@ public class DelimiterBasedFrameDecoder extends ByteToMessageDecoder {
     private final int maxFrameLength;
     private final boolean stripDelimiter;
     private final boolean failFast;
+    private final boolean coalesceCrLf;
+    private boolean skipLf;
     private boolean discardingTooLongFrame;
     private int tooLongFrameLength;
     /** Set only when decoding with "\n" and "\r\n" as the delimiter.  */
@@ -184,6 +191,7 @@ public class DelimiterBasedFrameDecoder extends ByteToMessageDecoder {
             lineBasedDecoder = new LineBasedFrameDecoder(maxFrameLength, stripDelimiter, failFast);
             this.delimiters = null;
             this.maxDelimiterLength = 0;
+            coalesceCrLf = false;
         } else {
             this.delimiters = new ByteBuf[delimiters.length];
             int maxDelimiterLength = 0;
@@ -194,11 +202,30 @@ public class DelimiterBasedFrameDecoder extends ByteToMessageDecoder {
                 maxDelimiterLength = Math.max(maxDelimiterLength, this.delimiters[i].readableBytes());
             }
             this.maxDelimiterLength = maxDelimiterLength;
+            coalesceCrLf = stripDelimiter && hasAllLineDelimiters(this.delimiters);
             lineBasedDecoder = null;
         }
         this.maxFrameLength = maxFrameLength;
         this.stripDelimiter = stripDelimiter;
         this.failFast = failFast;
+    }
+
+    private static boolean hasAllLineDelimiters(ByteBuf[] delimiters) {
+        if (delimiters.length != 3) {
+            return false;
+        }
+        boolean cr = false;
+        boolean lf = false;
+        boolean crlf = false;
+        for (ByteBuf delimiter : delimiters) {
+            if (delimiter.capacity() == 1) {
+                cr |= delimiter.getByte(0) == '\r';
+                lf |= delimiter.getByte(0) == '\n';
+            } else if (delimiter.capacity() == 2 && delimiter.getByte(0) == '\r' && delimiter.getByte(1) == '\n') {
+                crlf = true;
+            }
+        }
+        return cr && lf && crlf;
     }
 
     /** Returns true if the delimiters are "\n" and "\r\n".  */
@@ -244,6 +271,12 @@ public class DelimiterBasedFrameDecoder extends ByteToMessageDecoder {
         if (lineBasedDecoder != null) {
             return lineBasedDecoder.decode(ctx, buffer);
         }
+        if (skipLf && buffer.isReadable()) {
+            skipLf = false;
+            if (buffer.getByte(buffer.readerIndex()) == '\n') {
+                buffer.skipBytes(1);
+            }
+        }
         // Try all delimiters and choose the delimiter which yields the shortest frame.
         int minFrameLength = Integer.MAX_VALUE;
         ByteBuf minDelim = null;
@@ -282,6 +315,15 @@ public class DelimiterBasedFrameDecoder extends ByteToMessageDecoder {
             // A delimiter was found; the next decode() call starts scanning fresh data only.
             scanOffset = 0;
             int minDelimLength = minDelim.capacity();
+            if (coalesceCrLf && minDelimLength == 1 && minDelim.getByte(0) == '\r') {
+                // Consume the entire CRLF even when CR was specified first, including for discarded frames.
+                int next = buffer.readerIndex() + minFrameLength + 1;
+                if (next == buffer.writerIndex()) {
+                    skipLf = true;
+                } else if (buffer.getByte(next) == '\n') {
+                    minDelimLength++;
+                }
+            }
             ByteBuf frame;
 
             if (discardingTooLongFrame) {
