@@ -62,16 +62,31 @@ public class NioSelectedKeysBenchmark extends AbstractMicrobenchmark {
     @Param({ "1", "16", "128" })
     public int readyChannels;
 
+    /**
+     * Number of file descriptors to open (and keep open, unregistered) before the benchmarked channels. The JDK
+     * selector looks up the key of a ready fd in a {@code HashMap<Integer, SelectionKeyImpl>}, so the fd is boxed.
+     * {@link Integer#valueOf(int)} only avoids allocating for values up to 127, so with {@code 0} the boxing is
+     * hidden and with a larger value (like in a server with many connections) it shows up with {@code -prof gc}.
+     */
+    @Param({ "0", "512" })
+    public int padFds;
+
     @Param
     public SelectMode mode;
 
     private Pipe[] pipes;
+    private Pipe[] padPipes;
     private Selector jdkSelector;
     private SelectedSelectionKeySet selectedKeys;
     private Selector selector;
 
     @Setup
     public void setup() throws IOException {
+        // A pipe uses two file descriptors.
+        padPipes = new Pipe[padFds / 2];
+        for (int i = 0; i < padPipes.length; i++) {
+            padPipes[i] = Pipe.open();
+        }
         jdkSelector = Selector.open();
         pipes = new Pipe[readyChannels];
         for (int i = 0; i < readyChannels; i++) {
@@ -100,6 +115,10 @@ public class NioSelectedKeysBenchmark extends AbstractMicrobenchmark {
             pipe.source().close();
         }
         jdkSelector.close();
+        for (Pipe pipe : padPipes) {
+            pipe.sink().close();
+            pipe.source().close();
+        }
     }
 
     @Benchmark
