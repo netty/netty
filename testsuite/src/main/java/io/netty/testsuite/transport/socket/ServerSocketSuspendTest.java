@@ -22,25 +22,30 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOption;
 import io.netty.util.internal.SocketUtils;
-import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
+import org.junit.jupiter.api.Timeout;
 
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.assertj.core.api.Assertions.assertThat;
 
 public class ServerSocketSuspendTest extends AbstractServerSocketTest {
 
     private static final int NUM_CHANNELS = 10;
-    private static final long TIMEOUT = 3000000000L;
+    private static final Runnable NOOP = new Runnable() {
+        @Override
+        public void run() {
+            // NOOP
+        }
+    };
 
     @Test
-    @Disabled("Need to investigate why it fails on osx")
+    @Timeout(60)
     public void testSuspendAndResumeAccept(TestInfo testInfo) throws Throwable {
         run(testInfo, new Runner<ServerBootstrap>() {
             @Override
@@ -51,67 +56,54 @@ public class ServerSocketSuspendTest extends AbstractServerSocketTest {
     }
 
     public void testSuspendAndResumeAccept(ServerBootstrap sb) throws Throwable {
-        AcceptedChannelCounter counter = new AcceptedChannelCounter(NUM_CHANNELS);
+        AcceptedChannelCounter counter = new AcceptedChannelCounter();
 
-        sb.option(ChannelOption.SO_BACKLOG, 1);
         sb.option(ChannelOption.AUTO_READ, false);
-        sb.childHandler(counter);
+        // Added to the pipeline of the server channel, so it sees every accepted channel on the event loop.
+        sb.handler(counter);
+        sb.childHandler(new ChannelInboundHandlerAdapter());
 
         Channel sc = sb.bind().sync().channel();
-
         List<Socket> sockets = new ArrayList<Socket>();
-
         try {
-            long startTime = System.nanoTime();
-            for (int i = 0; i < NUM_CHANNELS; i ++) {
-                Socket s = new Socket();
-                SocketUtils.connect(s, sc.localAddress(), 10000);
-                sockets.add(s);
+            for (int round = 0; round < 2; round++) {
+                // Accepting is suspended, the kernel still completes the connections.
+                for (int i = 0; i < NUM_CHANNELS; i++) {
+                    Socket s = new Socket();
+                    SocketUtils.connect(s, sc.localAddress(), 10000);
+                    sockets.add(s);
+                }
+                // If the server channel would accept, it would do so before running a task that is submitted after
+                // the connections were established. Do two round trips in case the event loop was already running
+                // tasks when the first one was submitted.
+                sc.eventLoop().submit(NOOP).sync();
+                sc.eventLoop().submit(NOOP).sync();
+                assertThat(counter.accepted.availablePermits()).isZero();
+
+                sc.config().setAutoRead(true);
+                assertThat(counter.accepted.tryAcquire(NUM_CHANNELS, 30, TimeUnit.SECONDS)).isTrue();
+
+                sc.config().setAutoRead(false);
+                // Make sure the suspension took effect before connecting again.
+                sc.eventLoop().submit(NOOP).sync();
             }
-
-            sc.config().setAutoRead(true);
-
-            assertTrue(counter.latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
-
-            long endTime = System.nanoTime();
-            assertTrue(endTime - startTime > TIMEOUT);
         } finally {
             for (Socket s: sockets) {
                 s.close();
             }
-        }
-
-        Thread.sleep(TIMEOUT / 1000000);
-
-        try {
-            long startTime = System.nanoTime();
-            for (int i = 0; i < NUM_CHANNELS; i ++) {
-                Socket s = new Socket();
-                s.connect(sc.localAddress(), 10000);
-                sockets.add(s);
-            }
-            long endTime = System.nanoTime();
-
-            assertTrue(endTime - startTime < TIMEOUT);
-        } finally {
-            for (Socket s: sockets) {
-                s.close();
-            }
+            sc.close().sync();
         }
     }
 
     @ChannelHandler.Sharable
     private static final class AcceptedChannelCounter extends ChannelInboundHandlerAdapter {
 
-        final CountDownLatch latch;
-
-        AcceptedChannelCounter(int nChannels) {
-            latch = new CountDownLatch(nChannels);
-        }
+        final Semaphore accepted = new Semaphore(0);
 
         @Override
-        public void channelActive(ChannelHandlerContext ctx) throws Exception {
-            latch.countDown();
+        public void channelRead(ChannelHandlerContext ctx, Object msg) {
+            accepted.release();
+            ctx.fireChannelRead(msg);
         }
     }
 }
