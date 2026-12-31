@@ -93,7 +93,7 @@ final class DnsCodecUtil {
                         "DNS label contains null byte at index " + idx);
             }
             totalLength += 1 + labelLen;
-            if (totalLength > MAX_DOMAIN_NAME_LENGTH) {
+            if (totalLength + 1 > MAX_DOMAIN_NAME_LENGTH) {
                 throw new IllegalArgumentException(
                         "DNS name exceeds maximum length of " + MAX_DOMAIN_NAME_LENGTH + ": " + name);
             }
@@ -181,9 +181,9 @@ final class DnsCodecUtil {
                 name.append(in.toString(in.readerIndex(), len, CharsetUtil.UTF_8)).append('.');
                 in.skipBytes(len);
                 // See https://datatracker.ietf.org/doc/html/rfc1035#section-2.3.4
-                if (name.length() > MAX_DOMAIN_NAME_LENGTH) {
+                if (name.length() + 1 > MAX_DOMAIN_NAME_LENGTH) {
                     throw new TooLongFrameException(
-                            "domain name must be <= " + MAX_DOMAIN_NAME_LENGTH + " but was " + name.length());
+                            "domain name must be <= " + MAX_DOMAIN_NAME_LENGTH + " but was " + (name.length() + 1));
                 }
             } else { // len == 0
                 break;
