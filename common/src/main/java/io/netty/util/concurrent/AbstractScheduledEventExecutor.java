@@ -23,6 +23,7 @@ import java.util.Comparator;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -345,6 +346,10 @@ public abstract class AbstractScheduledEventExecutor extends AbstractEventExecut
 
     private <V> ScheduledFuture<V> schedule(final ScheduledFutureTask<V> task) {
         if (inEventLoop()) {
+            // Adding directly to the scheduled task queue bypasses the shutdown check in execute().
+            if (isShutdown()) {
+                throw new RejectedExecutionException("event executor terminated");
+            }
             scheduleFromEventLoop(task);
         } else {
             final long deadlineNanos = task.deadlineNanos();

@@ -101,6 +101,38 @@ public class ManualIoEventLoopTest {
     }
 
     @Test
+    public void testScheduleAfterTerminationIsRejectedOnOwningThread() {
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(), LocalIoHandler.newFactory());
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.NANOSECONDS);
+        while (!eventLoop.isTerminated()) {
+            eventLoop.runNow();
+        }
+
+        Runnable task = () -> { };
+        assertAll(
+                () -> assertThrows(RejectedExecutionException.class,
+                        () -> eventLoop.schedule(task, 0, TimeUnit.SECONDS)),
+                () -> assertThrows(RejectedExecutionException.class,
+                        () -> eventLoop.schedule(() -> 42, 1, TimeUnit.SECONDS)),
+                () -> assertThrows(RejectedExecutionException.class,
+                        () -> eventLoop.scheduleAtFixedRate(task, 0, 1, TimeUnit.SECONDS)),
+                () -> assertThrows(RejectedExecutionException.class,
+                        () -> eventLoop.scheduleWithFixedDelay(task, 0, 1, TimeUnit.SECONDS)));
+    }
+
+    @Test
+    public void testScheduleDuringGracefulShutdown() {
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(), LocalIoHandler.newFactory());
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.NANOSECONDS);
+        Future<Integer> task = eventLoop.schedule(() -> 42, 0, TimeUnit.NANOSECONDS);
+        while (!eventLoop.isTerminated()) {
+            eventLoop.runNow();
+        }
+
+        assertThat(task.getNow()).isEqualTo(42);
+    }
+
+    @Test
     public void testShutdownOutSideOfOwningThread() throws Exception {
         Semaphore semaphore = new Semaphore(0);
         Thread ownerThread = new Thread();
