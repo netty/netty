@@ -45,6 +45,7 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioDatagramChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
+import io.netty.util.CharsetUtil;
 import io.netty.util.NetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
@@ -1534,6 +1535,30 @@ public class PcapWriteHandlerTest {
         assertArrayEquals(server.getAddress().getAddress(), ByteBufUtil.getBytes(pcap.readSlice(16)));
 
         assertFalse(channel.finishAndReleaseAll());
+        pcap.release();
+    }
+
+    @Test
+    public void tcpPayloadStartsAtReaderIndex() {
+        ByteBuf pcap = Unpooled.buffer();
+        EmbeddedChannel channel = new EmbeddedChannel(PcapWriteHandler.builder()
+                .forceTcpChannel(new InetSocketAddress("1.1.1.1", 1234), new InetSocketAddress("2.2.2.2", 3456), false)
+                .build(new ByteBufOutputStream(pcap)));
+        int headersLength = 16 + 14 + 20 + 20;
+        pcap.skipBytes(24 + 3 * headersLength);
+
+        ByteBuf inbound = Unpooled.copiedBuffer("skipped-inbound", CharsetUtil.US_ASCII).skipBytes(8);
+        assertTrue(channel.writeInbound(inbound));
+        pcap.skipBytes(headersLength);
+        assertEquals("inbound", pcap.readSlice(7).toString(CharsetUtil.US_ASCII));
+        pcap.skipBytes(headersLength);
+
+        ByteBuf outbound = Unpooled.copiedBuffer("skipped-outbound", CharsetUtil.US_ASCII).skipBytes(8);
+        assertTrue(channel.writeOutbound(outbound));
+        pcap.skipBytes(headersLength);
+        assertEquals("outbound", pcap.readSlice(8).toString(CharsetUtil.US_ASCII));
+
+        assertTrue(channel.finishAndReleaseAll());
         pcap.release();
     }
 }
