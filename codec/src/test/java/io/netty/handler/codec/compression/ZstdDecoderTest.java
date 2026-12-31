@@ -26,12 +26,10 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
-import java.util.List;
 import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -57,14 +55,15 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
         return Zstd.compress(data);
     }
 
-    static List<Arguments> truncatedFrames() {
+    static Object[][] truncatedFrames() {
         byte[] compressed = compressWithChecksum(BYTES_SMALL);
         byte[] missingChecksum = Arrays.copyOf(compressed, compressed.length - 1);
-        return Arrays.asList(
-                Arguments.of("header", Arrays.copyOf(compressed, 1), false),
-                Arguments.of("body", Arrays.copyOf(compressed, compressed.length / 2), false),
-                Arguments.of("checksum", missingChecksum, false),
-                Arguments.of("input shutdown", missingChecksum, true));
+        return new Object[][] {
+                { "header", Arrays.copyOf(compressed, 1), false },
+                { "body", Arrays.copyOf(compressed, compressed.length / 2), false },
+                { "checksum", missingChecksum, false },
+                { "input shutdown", missingChecksum, true }
+        };
     }
 
     @ParameterizedTest(name = "{0}")
@@ -92,12 +91,13 @@ public class ZstdDecoderTest extends AbstractDecoderTest {
         }
     }
 
-    static List<Arguments> concatenatedFrameCases() {
-        return Arrays.asList(
-                Arguments.of(true, true),
-                Arguments.of(true, false),
-                Arguments.of(false, true),
-                Arguments.of(false, false));
+    static Object[][] concatenatedFrameCases() {
+        return new Object[][] {
+                { true, true },
+                { true, false },
+                { false, true },
+                { false, false }
+        };
     }
 
     @ParameterizedTest(name = "sameBuffer={0}, truncated={1}")

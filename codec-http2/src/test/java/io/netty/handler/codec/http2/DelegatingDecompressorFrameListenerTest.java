@@ -28,12 +28,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
-import java.util.List;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -144,11 +142,12 @@ public class DelegatingDecompressorFrameListenerTest {
         assertThat(endOfStreamCount).isZero();
     }
 
-    static List<Arguments> zstdStreamCases() {
-        return Arrays.asList(
-                Arguments.of(false, true),
-                Arguments.of(true, true),
-                Arguments.of(true, false));
+    static Object[][] zstdStreamCases() {
+        return new Object[][] {
+                { false, true },
+                { true, true },
+                { true, false }
+        };
     }
 
     @ParameterizedTest(name = "truncated={0}, endOfStream={1}")
