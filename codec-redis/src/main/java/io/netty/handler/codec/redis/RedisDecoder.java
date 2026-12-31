@@ -34,7 +34,9 @@ import java.util.List;
 @UnstableApi
 public final class RedisDecoder extends ByteToMessageDecoder {
 
-    private final ToPositiveLongProcessor toPositiveLongProcessor = new ToPositiveLongProcessor();
+    private static final String NUMBER_OVERFLOW = "number does not fit into a signed 64-bit integer";
+
+    private final ToNegativeLongProcessor toNegativeLongProcessor = new ToNegativeLongProcessor();
 
     private final boolean decodeInlineCommands;
     private final int maxInlineMessageLength;
@@ -316,18 +318,27 @@ public final class RedisDecoder extends ByteToMessageDecoder {
                                           byteBuf.toString(CharsetUtil.US_ASCII));
         }
         if (negative) {
-            return -parsePositiveNumber(byteBuf.skipBytes(extraOneByteForNegative));
+            return parseNegativeNumber(byteBuf.skipBytes(extraOneByteForNegative));
         }
-        return parsePositiveNumber(byteBuf);
+        final long negated = parseNegativeNumber(byteBuf);
+        if (negated == Long.MIN_VALUE) {
+            // Long.MIN_VALUE has no positive counterpart.
+            throw new RedisCodecException(NUMBER_OVERFLOW);
+        }
+        return -negated;
     }
 
-    private long parsePositiveNumber(ByteBuf byteBuf) {
-        toPositiveLongProcessor.reset();
-        byteBuf.forEachByte(toPositiveLongProcessor);
-        return toPositiveLongProcessor.content();
+    // The digits are accumulated as a negative value so that Long.MIN_VALUE, which has no positive counterpart,
+    // can still be decoded. This is the same approach AsciiString.parseLong(...) takes.
+    private long parseNegativeNumber(ByteBuf byteBuf) {
+        toNegativeLongProcessor.reset();
+        byteBuf.forEachByte(toNegativeLongProcessor);
+        return toNegativeLongProcessor.content();
     }
 
-    private static final class ToPositiveLongProcessor implements ByteProcessor {
+    private static final class ToNegativeLongProcessor implements ByteProcessor {
+        private static final long MIN_VALUE_DIV_10 = Long.MIN_VALUE / 10;
+
         private long result;
 
         @Override
@@ -335,7 +346,14 @@ public final class RedisDecoder extends ByteToMessageDecoder {
             if (value < '0' || value > '9') {
                 throw new RedisCodecException("bad byte in number: " + value);
             }
-            result = result * 10 + (value - '0');
+            if (result < MIN_VALUE_DIV_10) {
+                throw new RedisCodecException(NUMBER_OVERFLOW);
+            }
+            final long next = result * 10 - (value - '0');
+            if (next > result) {
+                throw new RedisCodecException(NUMBER_OVERFLOW);
+            }
+            result = next;
             return true;
         }
 
