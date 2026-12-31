@@ -1097,6 +1097,27 @@ public final class PlatformDependent {
         }
     }
 
+    /**
+     * Copies {@code length} bytes of {@code src}, starting at the absolute index {@code srcOffset}, into {@code dst},
+     * like {@code ByteBuffer.get(int, byte[], int, int)} which was added in Java 13. The position of {@code src} is
+     * ignored and {@code srcOffset + length} must not be greater than its limit. The position and limit are not
+     * changed, so this is safe to use concurrently with other absolute operations on the same {@link ByteBuffer}.
+     */
+    public static ByteBuffer absoluteGet(ByteBuffer src, int srcOffset, byte[] dst, int dstOffset, int length) {
+        if (PlatformDependent0.hasAbsoluteGetArrayMethod()) {
+            return PlatformDependent0.absoluteGet(src, srcOffset, dst, dstOffset, length);
+        } else {
+            // Same bounds check as ByteBuffer.get(int, byte[], int, int).
+            if (MathUtil.isOutOfBounds(srcOffset, length, src.limit())) {
+                throw new IndexOutOfBoundsException("srcOffset: " + srcOffset + ", length: " + length +
+                        " (expected: range(0, " + src.limit() + "))");
+            }
+            ByteBuffer tmp = (ByteBuffer) src.duplicate().clear().position(srcOffset).limit(srcOffset + length);
+            tmp.get(dst, dstOffset, length);
+            return src;
+        }
+    }
+
     public static ByteBuffer absolutePut(ByteBuffer dst, int dstOffset, ByteBuffer src, int srcOffset, int length) {
         if (PlatformDependent0.hasAbsolutePutBufferMethod()) {
             return PlatformDependent0.absolutePut(dst, dstOffset, src, srcOffset, length);
