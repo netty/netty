@@ -29,6 +29,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -845,6 +846,39 @@ public class StompSubframeDecoderTest {
         assertEquals("/queue/a", headers.headers().getAsString(StompHeaders.DESTINATION));
         assertNull(channel.readInbound());
         assertFalse(channel.finish());
+    }
+
+    @Test
+    void testContentWithoutContentLengthIsSplitByMaxChunkSize() {
+        assertEquals(Arrays.asList("hello", ", que", "ue a!"),
+                decodeContent("SEND\ndestination:/queue/a\n\nhello, queue a!\0"));
+    }
+
+    @Test
+    void testContentWithoutContentLengthIsSplitByMaxChunkSizeAcrossReads() {
+        assertEquals(Arrays.asList("hello", ", que", "ue", " a!"),
+                decodeContent("SEND\ndestination:/queue/a\n\nhello, queue", " a!\0"));
+    }
+
+    private static List<String> decodeContent(String... reads) {
+        EmbeddedChannel channel = new EmbeddedChannel(new StompSubframeDecoder(1024, 5));
+        for (String read : reads) {
+            channel.writeInbound(Unpooled.copiedBuffer(read, UTF_8));
+        }
+        StompHeadersSubframe headers = channel.readInbound();
+        assertNotNull(headers);
+        List<String> chunks = new ArrayList<String>();
+        StompContentSubframe content;
+        do {
+            content = channel.readInbound();
+            assertNotNull(content);
+            assertTrue(content.decoderResult().isSuccess());
+            chunks.add(content.content().toString(UTF_8));
+            content.release();
+        } while (!(content instanceof LastStompContentSubframe));
+        assertNull(channel.readInbound());
+        assertFalse(channel.finish());
+        return chunks;
     }
 
     private static byte[] frameWithHeaders(int numHeaders) {

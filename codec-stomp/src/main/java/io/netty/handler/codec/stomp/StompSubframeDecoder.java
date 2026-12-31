@@ -172,14 +172,17 @@ public class StompSubframeDecoder extends ReplayingDecoder<State> {
                             return;
                         }
                     } else {
-                        int nulIndex = indexOf(in, in.readerIndex(), in.writerIndex(), StompConstants.NUL);
+                        int available = in.writerIndex() - in.readerIndex();
+                        int searchLength = available > maxChunkSize ? maxChunkSize + 1 : available;
+                        int nulIndex = indexOf(in, in.readerIndex(), in.readerIndex() + searchLength,
+                                StompConstants.NUL);
                         if (nulIndex == in.readerIndex()) {
                             checkpoint(State.FINALIZE_FRAME_READ);
                         } else {
                             if (nulIndex > 0) {
                                 toRead = nulIndex - in.readerIndex();
                             } else {
-                                toRead = in.writerIndex() - in.readerIndex();
+                                toRead = Math.min(available, maxChunkSize);
                             }
                             ByteBuf chunkBuffer = readBytes(ctx.alloc(), in, toRead);
                             alreadyReadChunkSize += toRead;
