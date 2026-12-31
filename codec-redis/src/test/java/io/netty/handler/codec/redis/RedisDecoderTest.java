@@ -367,7 +367,7 @@ public class RedisDecoderTest {
     }
 
     @Test
-    public void shouldRejectArrayHeaderThatDoesNotFitIntoSignedLong() {
+    public void shouldRejectArrayHeaderThatDoesNotFitIntoSignedLong() throws Exception {
         // Decode without the aggregator so the array header itself is observed.
         EmbeddedChannel channel = new EmbeddedChannel(new RedisDecoder());
         assertThatThrownBy(() -> channel.writeInbound(byteBufOf("*-9999999999999999999\r\n")))
@@ -379,7 +379,7 @@ public class RedisDecoderTest {
     }
 
     @Test
-    public void shouldDecodeIntegerOfLongMinValue() {
+    public void shouldDecodeIntegerOfLongMinValue() throws Exception {
         assertTrue(channel.writeInbound(byteBufOf(":" + Long.MIN_VALUE + "\r\n")));
 
         IntegerRedisMessage msg = channel.readInbound();
