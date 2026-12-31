@@ -15,22 +15,27 @@
  */
 package io.netty.handler.codec.http2;
 
+import com.github.luben.zstd.ZstdCompressCtx;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.CharsetUtil;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class DelegatingDecompressorFrameListenerTest {
@@ -85,8 +90,6 @@ public class DelegatingDecompressorFrameListenerTest {
             }
         });
         connection.remote().createStream(STREAM_ID, false);
-        Http2Headers headers = new DefaultHttp2Headers().set("content-encoding", "gzip");
-        listener.onHeadersRead(ctx, STREAM_ID, headers, 0, false);
     }
 
     @AfterEach
@@ -96,6 +99,7 @@ public class DelegatingDecompressorFrameListenerTest {
 
     @Test
     public void completeGzipStreamIsReportedAsEndOfStream() throws Exception {
+        initDecompressor("gzip");
         byte[] gz = gzip("hello, world");
 
         listener.onDataRead(ctx, STREAM_ID, Unpooled.wrappedBuffer(gz), 0, true);
@@ -106,6 +110,7 @@ public class DelegatingDecompressorFrameListenerTest {
 
     @Test
     public void truncatedGzipStreamIsNotReportedAsEndOfStream() throws Exception {
+        initDecompressor("gzip");
         byte[] gz = gzip("hello, world");
         // drop the CRC32 and ISIZE footer
         final byte[] truncated = Arrays.copyOf(gz, gz.length - 8);
@@ -124,6 +129,7 @@ public class DelegatingDecompressorFrameListenerTest {
 
     @Test
     public void removingStreamWithTruncatedGzipStreamDoesNotFail() throws Exception {
+        initDecompressor("gzip");
         byte[] gz = gzip("hello, world");
         // drop the CRC32 and ISIZE footer, the stream is then reset before the data was complete
         byte[] truncated = Arrays.copyOf(gz, gz.length - 8);
@@ -134,6 +140,55 @@ public class DelegatingDecompressorFrameListenerTest {
         assertThat(connection.stream(STREAM_ID)).isNull();
         assertThat(removalFailure).isNull();
         assertThat(endOfStreamCount).isZero();
+    }
+
+    static Object[][] zstdStreamCases() {
+        return new Object[][] {
+                { false, true },
+                { true, true },
+                { true, false }
+        };
+    }
+
+    @ParameterizedTest(name = "truncated={0}, endOfStream={1}")
+    @MethodSource("zstdStreamCases")
+    public void zstdStreamHandlesEndOfInputAndCancellation(boolean truncated, boolean endOfStream)
+            throws Exception {
+        initDecompressor("zstd");
+        byte[] compressed;
+        ZstdCompressCtx compressor = new ZstdCompressCtx();
+        try {
+            compressed = compressor.setChecksum(true).compress("hello, world".getBytes(CharsetUtil.US_ASCII));
+        } finally {
+            compressor.close();
+        }
+        if (truncated) {
+            compressed = Arrays.copyOf(compressed, compressed.length - 1);
+        }
+        final ByteBuf data = Unpooled.wrappedBuffer(compressed);
+        try {
+            if (truncated && endOfStream) {
+                assertThatThrownBy(new ThrowingCallable() {
+                    @Override
+                    public void call() throws Throwable {
+                        listener.onDataRead(ctx, STREAM_ID, data, 0, true);
+                    }
+                }).isInstanceOf(Http2Exception.StreamException.class);
+            } else {
+                listener.onDataRead(ctx, STREAM_ID, data, 0, endOfStream);
+            }
+            assertThat(received.toString()).isEqualTo("hello, world");
+        } finally {
+            data.release();
+            connection.stream(STREAM_ID).close();
+        }
+        assertThat(endOfStreamCount).isEqualTo(!truncated && endOfStream ? 1 : 0);
+        assertThat(removalFailure).isNull();
+    }
+
+    private void initDecompressor(String contentEncoding) throws Http2Exception {
+        Http2Headers headers = new DefaultHttp2Headers().set("content-encoding", contentEncoding);
+        listener.onHeadersRead(ctx, STREAM_ID, headers, 0, false);
     }
 
     private static byte[] gzip(String text) throws Exception {

@@ -29,6 +29,8 @@ import java.util.List;
 /**
  * Decompresses a compressed block {@link ByteBuf} using the Zstandard algorithm.
  * See <a href="https://facebook.github.io/zstd">Zstandard</a>.
+ * <p>
+ * If the input ends in the middle of a frame, a {@link DecompressionException} is raised.
  */
 public final class ZstdDecoder extends ByteToMessageDecoder {
     // Don't use static here as we want to still allow to load the classes.
@@ -179,6 +181,26 @@ public final class ZstdDecoder extends ByteToMessageDecoder {
             throw new DecompressionException(e);
         } finally {
             inputStream.current = null;
+        }
+    }
+
+    @Override
+    protected void decodeLast(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+        super.decodeLast(ctx, in, out);
+        if (ctx.isRemoved() || currentState == State.CORRUPTED) {
+            return;
+        }
+
+        try {
+            // The native decoder can still be inside a frame after consuming all bytes from the input buffer.
+            zstdIs.setContinuous(false);
+            if (zstdIs.read() != -1) {
+                currentState = State.CORRUPTED;
+                throw new DecompressionException("Unexpected output after end of input");
+            }
+        } catch (IOException e) {
+            currentState = State.CORRUPTED;
+            throw new DecompressionException(e);
         }
     }
 

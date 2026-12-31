@@ -42,6 +42,10 @@ import java.util.Queue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -192,6 +196,35 @@ public class HttpContentDecoderTest {
             }
             assertFalse(o instanceof LastHttpContent);
             ReferenceCountUtil.release(o);
+        }
+    }
+
+    @Test
+    public void testTruncatedZstdResponseFails() {
+        final EmbeddedChannel channel = new EmbeddedChannel(new HttpResponseDecoder(), new HttpContentDecompressor(0));
+        byte[] headers = "HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\n\r\n".getBytes(CharsetUtil.US_ASCII);
+        try {
+            channel.writeInbound(Unpooled.buffer(headers.length + SAMPLE_ZSTD_BYTES.length - 1)
+                    .writeBytes(headers).writeBytes(SAMPLE_ZSTD_BYTES, 0, SAMPLE_ZSTD_BYTES.length - 1));
+
+            assertThatThrownBy(new ThrowingCallable() {
+                @Override
+                public void call() {
+                    channel.finish();
+                }
+            }).isInstanceOf(DecompressionException.class);
+            Object msg;
+            while ((msg = channel.readInbound()) != null) {
+                try {
+                    if (msg instanceof LastHttpContent) {
+                        assertThat(((LastHttpContent) msg).decoderResult().isFailure()).isTrue();
+                    }
+                } finally {
+                    ReferenceCountUtil.release(msg);
+                }
+            }
+        } finally {
+            channel.finishAndReleaseAll();
         }
     }
 
