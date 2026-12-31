@@ -101,25 +101,25 @@ public final class HttpConversionUtil {
 
     /**
      * This will be the method used for {@link HttpRequest} objects generated out of the HTTP message flow defined in <a
-     * href="https://tools.ietf.org/html/rfc7540#section-8.1">[RFC 7540], Section 8.1</a>
+     * href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1">[RFC 9113], Section 8.1</a>
      */
     public static final HttpMethod OUT_OF_MESSAGE_SEQUENCE_METHOD = HttpMethod.OPTIONS;
 
     /**
      * This will be the path used for {@link HttpRequest} objects generated out of the HTTP message flow defined in <a
-     * href="https://tools.ietf.org/html/rfc7540#section-8.1">[RFC 7540], Section 8.1</a>
+     * href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1">[RFC 9113], Section 8.1</a>
      */
     public static final String OUT_OF_MESSAGE_SEQUENCE_PATH = "";
 
     /**
      * This will be the status code used for {@link HttpResponse} objects generated out of the HTTP message flow defined
-     * in <a href="https://tools.ietf.org/html/rfc7540#section-8.1">[RFC 7540], Section 8.1</a>
+     * in <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1">[RFC 9113], Section 8.1</a>
      */
     public static final HttpResponseStatus OUT_OF_MESSAGE_SEQUENCE_RETURN_CODE = HttpResponseStatus.OK;
 
     /**
-     * <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.3">[RFC 7540], 8.1.2.3</a> states the path must not
-     * be empty, and instead should be {@code /}.
+     * The default path for an HTTP or HTTPS URI with no path component, subject to the exceptions in
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1">RFC 9113, Section 8.3.1</a>.
      */
     private static final AsciiString EMPTY_REQUEST_PATH = AsciiString.cached("/");
 
@@ -567,7 +567,7 @@ public final class HttpConversionUtil {
 
     /**
      * Filter the {@link HttpHeaderNames#TE} header according to the
-     * <a href="https://tools.ietf.org/html/rfc7540#section-8.1.2.2">special rules in the HTTP/2 RFC</a>.
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.2">special rules in the HTTP/2 RFC</a>.
      * @param entry An entry whose name is {@link HttpHeaderNames#TE}.
      * @param out the resulting HTTP/2 headers.
      */
