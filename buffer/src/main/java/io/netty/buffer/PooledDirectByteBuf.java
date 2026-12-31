@@ -152,7 +152,16 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
 
     @Override
     public ByteBuf getBytes(int index, ByteBuffer dst) {
-        dst.put(duplicateInternalNioBuffer(index, dst.remaining()));
+        int length = dst.remaining();
+        if (PlatformDependent.hasAbsolutePutBufferMethod()) {
+            checkIndex(index, length);
+            // Doesn't need a duplicate, and doesn't change the position or limit of memory.
+            int position = dst.position();
+            PlatformDependent.absolutePut(dst, position, memory, idx(index), length);
+            dst.position(position + length);
+        } else {
+            dst.put(duplicateInternalNioBuffer(index, length));
+        }
         return this;
     }
 
@@ -244,11 +253,10 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
         if (src.hasArray()) {
             _internalNioBuffer(index, length, false).put(src.array(), src.arrayOffset() + srcIndex, length);
         } else if (src.nioBufferCount() > 0) {
-            for (ByteBuffer bb: src.nioBuffers(srcIndex, length)) {
-                int bbLen = bb.remaining();
-                setBytes(index, bb);
-                index += bbLen;
-            }
+            // Let src copy into our internal NIO buffer. This needs no ByteBuffer[] and no ByteBuffer per component
+            // of src. We must not use the internal NIO buffer of src, as src may be read by other threads at the
+            // same time, and getBytes(int, ByteBuffer) does not change the state of src.
+            src.getBytes(srcIndex, _internalNioBuffer(index, length, false));
         } else {
             src.getBytes(srcIndex, this, index, length);
         }

@@ -427,13 +427,17 @@ public class UnpooledDirectByteBuf extends AbstractReferenceCountedByteBuf {
     void getBytes(int index, ByteBuffer dst, boolean internal) {
         checkIndex(index, dst.remaining());
 
-        ByteBuffer tmpBuf;
         if (internal) {
-            tmpBuf = internalNioBuffer(index, dst.remaining());
+            dst.put(internalNioBuffer(index, dst.remaining()));
+        } else if (PlatformDependent.hasAbsolutePutBufferMethod()) {
+            // Doesn't need a duplicate, and doesn't change the position or limit of buffer.
+            int position = dst.position();
+            int length = dst.remaining();
+            PlatformDependent.absolutePut(dst, position, buffer, index, length);
+            dst.position(position + length);
         } else {
-            tmpBuf = (ByteBuffer) buffer.duplicate().clear().position(index).limit(index + dst.remaining());
+            dst.put((ByteBuffer) buffer.duplicate().clear().position(index).limit(index + dst.remaining()));
         }
-        dst.put(tmpBuf);
     }
 
     @Override
@@ -584,12 +588,13 @@ public class UnpooledDirectByteBuf extends AbstractReferenceCountedByteBuf {
     @Override
     public ByteBuf setBytes(int index, ByteBuf src, int srcIndex, int length) {
         checkSrcIndex(index, length, srcIndex, src.capacity());
-        if (src.nioBufferCount() > 0) {
-            for (ByteBuffer bb: src.nioBuffers(srcIndex, length)) {
-                int bbLen = bb.remaining();
-                setBytes(index, bb);
-                index += bbLen;
-            }
+        if (src.hasArray()) {
+            internalNioBuffer(index, length).put(src.array(), src.arrayOffset() + srcIndex, length);
+        } else if (src.nioBufferCount() > 0) {
+            // Let src copy into our internal NIO buffer. This needs no ByteBuffer[] and no ByteBuffer per component
+            // of src. We must not use the internal NIO buffer of src, as src may be read by other threads at the
+            // same time, and getBytes(int, ByteBuffer) does not change the state of src.
+            src.getBytes(srcIndex, internalNioBuffer(index, length));
         } else {
             src.getBytes(srcIndex, this, index, length);
         }
