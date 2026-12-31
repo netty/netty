@@ -6444,6 +6444,37 @@ public abstract class AbstractByteBufTest {
         }
     }
 
+    @Test
+    public void testGetBytesIntoCompositeByteBuf() {
+        ByteBuf src = newBuffer(32);
+        CompositeByteBuf direct = Unpooled.compositeBuffer()
+                .addComponents(true, directBuffer(8).writeZero(8), directBuffer(24).writeZero(24));
+        CompositeByteBuf mixed = Unpooled.compositeBuffer()
+                .addComponents(true, buffer(10).writeZero(10), directBuffer(10).writeZero(10),
+                        directBuffer(12).writeZero(12));
+        ByteBuf wrapped = unreleasableBuffer(direct.retain());
+        try {
+            assumeFalse(src.isReadOnly());
+            assumeTrue(src.capacity() >= 32);
+            for (int i = 0; i < 32; i++) {
+                src.setByte(i, i);
+            }
+            for (ByteBuf dst : new ByteBuf[] { direct, mixed, wrapped }) {
+                dst.setZero(0, dst.capacity());
+                src.getBytes(2, dst, 3, 26);
+                for (int i = 0; i < 26; i++) {
+                    assertEquals(2 + i, dst.getByte(3 + i), dst.toString());
+                }
+                assertEquals(0, dst.getByte(2));
+                assertEquals(0, dst.getByte(29));
+            }
+        } finally {
+            src.release();
+            direct.release(2);
+            mixed.release();
+        }
+    }
+
     private void testRefCnt0(final boolean parameter) throws Exception {
         for (int i = 0; i < 10; i++) {
             final CountDownLatch latch = new CountDownLatch(1);

@@ -376,7 +376,9 @@ public class UnpooledDirectByteBuf extends AbstractReferenceCountedByteBuf {
             getBytes(index, dst.array(), dst.arrayOffset() + dstIndex, length);
         } else {
             ByteBuf unwrapped = dst instanceof WrappedByteBuf ? dst.unwrap() : dst;
-            if (unwrapped instanceof AbstractByteBuf) {
+            // internalNioBuffer(...) is only supported if there is exactly one NIO buffer, for example a
+            // CompositeByteBuf with more than one component throws an UnsupportedOperationException.
+            if (unwrapped instanceof AbstractByteBuf && unwrapped.nioBufferCount() == 1) {
                 ByteBuffer dstBuf = unwrapped.internalNioBuffer(dstIndex, length);
                 PlatformDependent.absolutePut(dstBuf, dstBuf.position(), buffer, index, length);
             } else if (dst.nioBufferCount() > 0) {
