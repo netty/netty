@@ -469,7 +469,7 @@ final class UnsafeByteBufUtil {
         try {
             byte[] tmp = tmpBuf.array();
             int offset = tmpBuf.arrayOffset();
-            int readBytes = in.read(tmp, offset, length);
+            int readBytes = ByteBufUtil.readBytes(in, tmp, offset, length);
             if (readBytes > 0) {
                 PlatformDependent.copyMemory(tmp, offset, addr, readBytes);
             }
@@ -485,6 +485,7 @@ final class UnsafeByteBufUtil {
         if (isOutOfBounds(dstIndex, length, dst.capacity())) {
             throw new IndexOutOfBoundsException("dstIndex: " + dstIndex);
         }
+        ByteBufUtil.checkNotReadOnly(dst);
 
         if (dst.hasMemoryAddress()) {
             PlatformDependent.copyMemory(addr, dst.memoryAddress() + dstIndex, length);

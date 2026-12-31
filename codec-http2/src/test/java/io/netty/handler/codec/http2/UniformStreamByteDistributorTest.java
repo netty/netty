@@ -20,6 +20,8 @@ import io.netty.util.collection.IntObjectMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -29,6 +31,7 @@ import org.mockito.verification.VerificationMode;
 
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_MIN_ALLOCATION_CHUNK;
 import static io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_PRIORITY_WEIGHT;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -216,6 +219,196 @@ public class UniformStreamByteDistributorTest {
         verifyWrite(STREAM_A, 10);
         verifyWrite(STREAM_B, 0);
         verifyWrite(STREAM_C, 0);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @Test
+    public void emptyFramesBehindBlockedStreamsAreWrittenWithZeroBudget() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 0, true);
+        initState(STREAM_C, 10, true);
+        initState(STREAM_D, 0, true);
+
+        assertThat(write(0)).isTrue();
+        verifyWrite(STREAM_B, 0);
+        verifyWrite(STREAM_D, 0);
+        verifyNoMoreInteractions(writer);
+
+        resetWriter();
+
+        assertThat(write(0)).isTrue();
+        verifyNoMoreInteractions(writer);
+
+        assertThat(write(10)).isTrue();
+        verifyWrite(STREAM_A, 10);
+        verifyNoMoreInteractions(writer);
+
+        resetWriter();
+
+        assertThat(write(10)).isFalse();
+        verifyWrite(STREAM_C, 10);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @Test
+    public void emptyFramesBehindBlockedStreamsAreWrittenAfterBudgetExhausted() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 10, true);
+        initState(STREAM_C, 0, true);
+        initState(STREAM_D, 0, true);
+
+        assertThat(write(10)).isTrue();
+        verifyWrite(STREAM_A, 10);
+        verifyWrite(STREAM_C, 0);
+        verifyWrite(STREAM_D, 0);
+        verifyNoMoreInteractions(writer);
+
+        resetWriter();
+
+        assertThat(write(10)).isFalse();
+        verifyWrite(STREAM_B, 10);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @Test
+    public void queuedStreamBecomingEmptyIsWrittenWithZeroBudget() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 10, true);
+
+        TestStreamByteDistributorStreamState state = stateMap.get(STREAM_B);
+        state.pendingBytes = 0;
+        distributor.updateStreamableBytes(state);
+
+        assertThat(write(0)).isTrue();
+        verifyWrite(STREAM_B, 0);
+        verifyNoMoreInteractions(writer);
+
+        resetWriter();
+
+        assertThat(write(10)).isFalse();
+        verifyWrite(STREAM_A, 10);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @Test
+    public void queuedStreamLeavingNegativeWindowIsWrittenWithZeroBudget() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 0, true);
+
+        TestStreamByteDistributorStreamState state = stateMap.get(STREAM_B);
+        state.isWriteAllowed = false;
+        distributor.updateStreamableBytes(state);
+
+        assertThat(write(0)).isTrue();
+        verifyNoMoreInteractions(writer);
+
+        state.isWriteAllowed = true;
+        distributor.updateStreamableBytes(state);
+
+        assertThat(write(0)).isTrue();
+        verifyWrite(STREAM_B, 0);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @Test
+    public void closingQueuedEmptyStreamDoesNotHideOtherEmptyStreams() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 0, true);
+        initState(STREAM_C, 10, true);
+        initState(STREAM_D, 0, true);
+        stream(STREAM_B).close();
+
+        assertThat(write(0)).isTrue();
+        verifyWrite(STREAM_D, 0);
+        verifyNoMoreInteractions(writer);
+
+        resetWriter();
+
+        assertThat(write(20)).isFalse();
+        verifyWrite(STREAM_A, 10);
+        verifyWrite(STREAM_C, 10);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void zeroBudgetWritesEmptyFramesEnqueuedDuringWrite(boolean blockedStream) throws Http2Exception {
+        if (blockedStream) {
+            initState(STREAM_A, 10, true);
+        }
+        initState(STREAM_B, 0, true);
+
+        final Answer<Void> answer = writeAnswer();
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock invocation) throws Throwable {
+                initState(STREAM_C, 0, true);
+                return answer.answer(invocation);
+            }
+        }).when(writer).write(same(stream(STREAM_B)), eq(0));
+
+        assertThat(write(0)).isEqualTo(blockedStream);
+        verifyWrite(STREAM_B, 0);
+        verifyWrite(STREAM_C, 0);
+        verifyNoMoreInteractions(writer);
+
+        if (blockedStream) {
+            resetWriter();
+
+            assertThat(write(10)).isFalse();
+            verifyWrite(STREAM_A, 10);
+            verifyNoMoreInteractions(writer);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {STREAM_A, STREAM_C})
+    public void zeroBudgetScanHandlesStreamClosure(final int closedStreamId) throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 0, true);
+        initState(STREAM_C, 10, true);
+        initState(STREAM_D, 0, true);
+
+        final Answer<Void> answer = writeAnswer();
+        doAnswer(new Answer<Void>() {
+            @Override
+            public Void answer(InvocationOnMock invocation) throws Throwable {
+                stream(closedStreamId).close();
+                return answer.answer(invocation);
+            }
+        }).when(writer).write(same(stream(STREAM_B)), eq(0));
+
+        assertThat(write(0)).isTrue();
+        verifyWrite(STREAM_B, 0);
+        verifyWrite(STREAM_D, 0);
+        verifyNoMoreInteractions(writer);
+
+        resetWriter();
+
+        assertThat(write(10)).isFalse();
+        verifyWrite(closedStreamId == STREAM_A ? STREAM_C : STREAM_A, 10);
+        verifyNoMoreInteractions(writer);
+    }
+
+    @Test
+    public void zeroBudgetScanPreservesBlockedStreamsOnWriterFailure() throws Http2Exception {
+        initState(STREAM_A, 10, true);
+        initState(STREAM_B, 0, true);
+
+        doThrow(Http2TestUtil.FAKE_EXCEPTION).when(writer).write(same(stream(STREAM_B)), eq(0));
+
+        Http2Exception cause = assertThrows(Http2Exception.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                write(0);
+            }
+        });
+        assertThat(cause.getCause()).isSameAs(Http2TestUtil.FAKE_EXCEPTION);
+
+        resetWriter();
+
+        assertThat(write(10)).isFalse();
+        verifyWrite(STREAM_A, 10);
         verifyNoMoreInteractions(writer);
     }
 

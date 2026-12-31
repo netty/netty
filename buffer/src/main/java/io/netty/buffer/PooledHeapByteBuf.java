@@ -97,6 +97,7 @@ class PooledHeapByteBuf extends PooledByteBuf<byte[]> {
     @Override
     public final ByteBuf getBytes(int index, ByteBuf dst, int dstIndex, int length) {
         checkDstIndex(index, length, dstIndex, dst.capacity());
+        ByteBufUtil.checkNotReadOnly(dst);
         if (dst.hasMemoryAddress() && PlatformDependent.hasUnsafe()) {
             PlatformDependent.copyMemory(memory, idx(index), dst.memoryAddress() + dstIndex, length);
         } else if (dst.hasArray()) {
@@ -205,7 +206,7 @@ class PooledHeapByteBuf extends PooledByteBuf<byte[]> {
     @Override
     public final int setBytes(int index, InputStream in, int length) throws IOException {
         checkIndex(index, length);
-        return in.read(memory, idx(index), length);
+        return ByteBufUtil.readBytes(in, memory, idx(index), length);
     }
 
     @Override
