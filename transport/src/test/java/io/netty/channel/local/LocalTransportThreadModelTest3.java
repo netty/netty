@@ -189,6 +189,10 @@ public class LocalTransportThreadModelTest3 {
             }
 
             l.register(ch).sync().channel().connect(localAddr).sync();
+            // The connect promise is completed before channelActive is fired, so wait until the recorder received
+            // REGISTERED and ACTIVE. Otherwise outbound events, which do not pass the event loop of the channel
+            // before reaching the forwarders, could be received before ACTIVE.
+            awaitReceived(h6, 2, expectedEvents, events);
 
             // Keep moving the forwarders to other executors while the events travel through the pipeline. A
             // forwarder is always moved next to the recorder, so the events still pass all of them.
@@ -236,7 +240,7 @@ public class LocalTransportThreadModelTest3 {
 
             // Wait until all fired events were received before closing the channel. Events that are still in
             // flight when the channel is unregistered might be dropped, as the pipeline is destroyed then.
-            awaitReceived(h6, expectedEvents.size() - 2, expectedEvents, events);
+            awaitReceived(h6, expectedEvents.size() - 4, expectedEvents, events);
             ch.close().sync();
             awaitReceived(h6, 2, expectedEvents, events);
 
