@@ -52,6 +52,7 @@ final class DnsQueryEncoder {
         if (query.isRecursionDesired()) {
             flags |= 1 << 8;
         }
+        flags |= query.z() << 4;
         buf.writeShort(flags);
         buf.writeShort(query.count(DnsSection.QUESTION));
         buf.writeShort(0); // answerCount

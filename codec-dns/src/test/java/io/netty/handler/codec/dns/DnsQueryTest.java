@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
@@ -174,5 +175,29 @@ public class DnsQueryTest {
                 assertFalse(channel.finish());
             }
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 1, 2, 4, 7 })
+    public void testZSurvivesEncodeAndDecode(int z) throws Exception {
+        InetSocketAddress addr = SocketUtils.socketAddress("8.8.8.8", 53);
+        EmbeddedChannel writeChannel = new EmbeddedChannel(new DatagramDnsQueryEncoder());
+        EmbeddedChannel readChannel = new EmbeddedChannel(new DatagramDnsQueryDecoder());
+
+        DnsQuery query = new DatagramDnsQuery(null, addr, 1).setZ(z).setRecord(
+                DnsSection.QUESTION,
+                new DefaultDnsQuestion("example.com", DnsRecordType.A));
+
+        assertTrue(writeChannel.writeOutbound(query));
+        DatagramPacket packet = writeChannel.readOutbound();
+        assertEquals(z << 4, packet.content().getUnsignedShort(2));
+        assertTrue(readChannel.writeInbound(packet));
+
+        DnsQuery decodedDnsQuery = readChannel.readInbound();
+        assertEquals(z, decodedDnsQuery.z());
+        assertTrue(decodedDnsQuery.release());
+
+        assertFalse(writeChannel.finish());
+        assertFalse(readChannel.finish());
     }
 }
