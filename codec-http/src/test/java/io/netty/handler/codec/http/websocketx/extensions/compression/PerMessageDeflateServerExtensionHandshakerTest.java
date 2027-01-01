@@ -273,6 +273,16 @@ public class PerMessageDeflateServerExtensionHandshakerTest {
     }
 
     @Test
+    public void testEightBitServerWindowDeclinesCompressionDuringNegotiation() {
+        PerMessageDeflateServerExtensionHandshaker handshaker = new PerMessageDeflateServerExtensionHandshaker(
+                6, true, MAX_WINDOW_SIZE, false, false, 8, DEFAULT_MEM_LEVEL, 0);
+        assertThat(handshaker.handshakeExtension(new WebSocketExtensionData(PERMESSAGE_DEFLATE_EXTENSION,
+                Collections.<String, String>emptyMap()))).isNull();
+        assertThat(handshaker.handshakeExtension(new WebSocketExtensionData(PERMESSAGE_DEFLATE_EXTENSION,
+                Collections.singletonMap(SERVER_MAX_WINDOW, "12")))).isNull();
+    }
+
+    @Test
     public void testServerWindowSizeOutOfRangeRejected() {
         assertThrows(IllegalArgumentException.class, new Executable() {
             @Override
