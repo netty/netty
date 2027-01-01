@@ -34,6 +34,7 @@ import java.util.Map;
 final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements DatagramChannelConfig {
     private boolean activeOnOpen;
     private volatile int maxDatagramSize;
+    private volatile boolean udpGro;
 
     IoUringDatagramChannelConfig(AbstractIoUringChannel channel) {
         super(channel, new FixedRecvByteBufAllocator(2048));
@@ -50,7 +51,7 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
                 ChannelOption.IP_TOS, ChannelOption.DATAGRAM_CHANNEL_ACTIVE_ON_REGISTRATION,
                 IoUringChannelOption.SO_REUSEPORT, IoUringChannelOption.IP_FREEBIND,
                 IoUringChannelOption.IP_TRANSPARENT, IoUringChannelOption.MAX_DATAGRAM_PAYLOAD_SIZE,
-                IoUringChannelOption.IP_MULTICAST_ALL);
+                IoUringChannelOption.IP_MULTICAST_ALL, IoUringChannelOption.UDP_GRO);
     }
 
     @SuppressWarnings({ "unchecked", "deprecation" })
@@ -101,6 +102,9 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
         if (option == IoUringChannelOption.IP_MULTICAST_ALL) {
             return (T) Boolean.valueOf(isIpMulticastAll());
         }
+        if (option == IoUringChannelOption.UDP_GRO) {
+            return (T) Boolean.valueOf(isUdpGro());
+        }
         return super.getOption(option);
     }
 
@@ -139,6 +143,8 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
             setMaxDatagramPayloadSize((Integer) value);
         } else if (option == IoUringChannelOption.IP_MULTICAST_ALL) {
             setIpMulticastAll((Boolean) value);
+        } else if (option == IoUringChannelOption.UDP_GRO) {
+            setUdpGro((Boolean) value);
         } else {
             return super.setOption(option, value);
         }
@@ -519,5 +525,39 @@ final class IoUringDatagramChannelConfig extends IoUringChannelConfig implements
         } catch (IOException e) {
             throw new ChannelException(e);
         }
+    }
+
+    /**
+     * Enable / disable <a href="https://lwn.net/Articles/768995/">UDP_GRO</a>. If enabled, the kernel may coalesce
+     * multiple datagrams of the same flow into one. We split it up again, so each datagram is still passed to the
+     * pipeline as its own {@link io.netty.channel.socket.DatagramPacket}.
+     * <p>
+     * The buffer we receive into must be large enough for all the datagrams the kernel coalesced (up to 64KB), as
+     * otherwise the ones that don't fit are dropped, including the one that is cut off. Configure the
+     * {@link RecvByteBufAllocator} accordingly, and keep {@link IoUringChannelOption#MAX_DATAGRAM_PAYLOAD_SIZE} at
+     * {@code 0} or set it to at least 64KB.
+     *
+     * @param gro {@code true} if {@code UDP_GRO} should be enabled, {@code false} otherwise.
+     * @return this instance.
+     */
+    public IoUringDatagramChannelConfig setUdpGro(boolean gro) {
+        try {
+            ((IoUringDatagramChannel) channel).socket.setUdpGro(gro);
+        } catch (IOException e) {
+            throw new ChannelException(e);
+        }
+        this.udpGro = gro;
+        return this;
+    }
+
+    /**
+     * Returns if {@code UDP_GRO} is enabled.
+     *
+     * @return {@code true} if enabled, {@code false} otherwise.
+     */
+    public boolean isUdpGro() {
+        // We don't do a syscall here but just return the cached value due a kernel bug, the same as the epoll
+        // transport: https://lore.kernel.org/netdev/20210325195614.800687-1-norman_maurer@apple.com/T/#u
+        return udpGro;
     }
 }

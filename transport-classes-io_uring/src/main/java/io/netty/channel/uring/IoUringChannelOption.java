@@ -73,4 +73,11 @@ public final class IoUringChannelOption<T> extends UnixChannelOption<T> {
             ChannelOption.valueOf(IoUringChannelOption.class, "IO_URING_WRITE_ZERO_COPY_THRESHOLD");
 
     public static final ChannelOption<Boolean> IP_MULTICAST_ALL = valueOf("IP_MULTICAST_ALL");
+
+    /**
+     * Enable or disable <a href="https://lwn.net/Articles/768995/">UDP_GRO</a>. If enabled, the kernel may coalesce
+     * multiple datagrams of the same flow into one, which we then split up again and so still pass to the pipeline
+     * as one {@link io.netty.channel.socket.DatagramPacket} per datagram.
+     */
+    public static final ChannelOption<Boolean> UDP_GRO = valueOf("UDP_GRO");
 }
