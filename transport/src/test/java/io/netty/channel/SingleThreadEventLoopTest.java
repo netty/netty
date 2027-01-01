@@ -20,6 +20,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.Appender;
 import io.netty.channel.local.LocalChannel;
 import io.netty.util.concurrent.EventExecutor;
+import io.netty.util.concurrent.MockTicker;
+import io.netty.util.concurrent.Ticker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -473,48 +475,71 @@ public class SingleThreadEventLoopTest {
     }
 
     @Test
-    @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(60)
     public void testGracefulShutdownQuietPeriod() throws Exception {
-        loopA.shutdownGracefully(1, Integer.MAX_VALUE, TimeUnit.SECONDS);
-        // Keep Scheduling tasks for another 2 seconds.
-        for (int i = 0; i < 20; i ++) {
-            Thread.sleep(100);
-            loopA.execute(NOOP);
+        // Use a mock ticker so the test does not depend on how fast the machine is. The ticker is only advanced after
+        // the previous task was executed, so the time between two tasks is always well below the quiet period.
+        MockTicker ticker = Ticker.newMockTicker();
+        // Do not start at 0 as this is used as "not set" marker for the shutdown start time.
+        ticker.advanceMillis(1000);
+        SingleThreadEventLoopWithTicker loop = new SingleThreadEventLoopWithTicker(ticker);
+        try {
+            loop.submit(NOOP).sync();
+            loop.shutdownGracefully(1, Integer.MAX_VALUE, TimeUnit.SECONDS);
+            // Keep scheduling tasks for another 2 seconds (of mock time). Every task restarts the quiet period, so
+            // none of them may be rejected.
+            for (int i = 0; i < 20; i ++) {
+                ticker.advanceMillis(100);
+                loop.submit(NOOP).sync();
+            }
+
+            assertTrue(loop.isShuttingDown());
+            assertFalse(loop.isShutdown());
+            // The quiet period has not elapsed since the last task.
+            assertFalse(loop.isTerminated());
+
+            // Once no task was submitted for longer than the quiet period the event loop terminates.
+            ticker.advanceMillis(1100);
+            assertTrue(loop.awaitTermination(30, TimeUnit.SECONDS));
+        } finally {
+            loop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+            ticker.advance(1, TimeUnit.DAYS);
+            assertTrue(loop.awaitTermination(30, TimeUnit.SECONDS));
         }
-
-        long startTime = System.nanoTime();
-
-        assertTrue(loopA.isShuttingDown());
-        assertFalse(loopA.isShutdown());
-
-        while (!loopA.isTerminated()) {
-            loopA.awaitTermination(Integer.MAX_VALUE, TimeUnit.SECONDS);
-        }
-
-        assertThat(System.nanoTime() - startTime).
-                   isGreaterThanOrEqualTo(TimeUnit.SECONDS.toNanos(1));
     }
 
     @Test
-    @Timeout(value = 5000, unit = TimeUnit.MILLISECONDS)
+    @Timeout(60)
     public void testGracefulShutdownTimeout() throws Exception {
-        loopA.shutdownGracefully(2, 2, TimeUnit.SECONDS);
-        // Keep Scheduling tasks for another 3 seconds.
-        // Submitted tasks must be rejected after 2 second timeout.
-        for (int i = 0; i < 10; i ++) {
-            Thread.sleep(100);
-            loopA.execute(NOOP);
-        }
-
-        assertThrows(RejectedExecutionException.class, () -> {
-            for (int i = 0; i < 20; i ++) {
-                Thread.sleep(100);
-                loopA.execute(NOOP);
+        // Use a mock ticker so the test does not depend on how fast the machine is.
+        MockTicker ticker = Ticker.newMockTicker();
+        // Do not start at 0 as this is used as "not set" marker for the shutdown start time.
+        ticker.advanceMillis(1000);
+        SingleThreadEventLoopWithTicker loop = new SingleThreadEventLoopWithTicker(ticker);
+        try {
+            loop.submit(NOOP).sync();
+            loop.shutdownGracefully(2, 2, TimeUnit.SECONDS);
+            // Keep scheduling tasks for another second (of mock time). The quiet period is restarted by every task
+            // and the timeout is not reached yet, so none of them may be rejected.
+            for (int i = 0; i < 10; i ++) {
+                ticker.advanceMillis(100);
+                loop.submit(NOOP).sync();
             }
-        });
+            assertTrue(loop.isShuttingDown());
+            assertFalse(loop.isShutdown());
 
-        assertTrue(loopA.isShuttingDown());
-        assertTrue(loopA.isShutdown());
+            // Once the timeout elapsed the event loop terminates although tasks were submitted all the time, and
+            // further tasks must be rejected.
+            ticker.advanceMillis(2100);
+            assertTrue(loop.awaitTermination(30, TimeUnit.SECONDS));
+            assertTrue(loop.isShuttingDown());
+            assertTrue(loop.isShutdown());
+            assertThrows(RejectedExecutionException.class, () -> loop.execute(NOOP));
+        } finally {
+            loop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+            ticker.advance(1, TimeUnit.DAYS);
+            assertTrue(loop.awaitTermination(30, TimeUnit.SECONDS));
+        }
     }
 
     @Test
@@ -575,6 +600,37 @@ public class SingleThreadEventLoopTest {
         @Override
         protected void cleanup() {
             cleanedUp.incrementAndGet();
+        }
+    }
+
+    private static final class SingleThreadEventLoopWithTicker extends SingleThreadEventLoop {
+
+        private final Ticker ticker;
+
+        SingleThreadEventLoopWithTicker(Ticker ticker) {
+            super(null, Executors.defaultThreadFactory(), true);
+            this.ticker = ticker;
+        }
+
+        @Override
+        public Ticker ticker() {
+            // ticker() is also called by the super constructor, before the field is set.
+            return ticker == null ? super.ticker() : ticker;
+        }
+
+        @Override
+        protected void run() {
+            for (;;) {
+                Runnable task = takeTask();
+                if (task != null) {
+                    task.run();
+                    updateLastExecutionTime();
+                }
+
+                if (confirmShutdown()) {
+                    break;
+                }
+            }
         }
     }
 
