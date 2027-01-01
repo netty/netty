@@ -106,6 +106,11 @@ public class SocksCmdRequestDecoderTest {
     }
 
     @Test
+    public void testCmdRequestDecoderPortZero() {
+        testSocksCmdRequestDecoderWithDifferentParams(SocksCmdType.UDP, SocksAddressType.IPv4, "0.0.0.0", 0);
+    }
+
+    @Test
     public void testCmdRequestDecoderUnknown() {
         String host = "google.com";
         int port = 80;
