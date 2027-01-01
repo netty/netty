@@ -44,7 +44,8 @@ public class IoUringBufferRingSocketHalfClosedTest extends SocketHalfClosedTest 
         return IoUringSocketTestPermutation.INSTANCE.socket();
     }
 
-    @Disabled
+    @Disabled("io_uring can complete the pending read with ECONNRESET before the failing write, so the channel "
+            + "is closed before the output is shut down")
     @Test
     public void testAutoCloseFalseDoesShutdownOutput(TestInfo testInfo) throws Throwable {
         // This test only works on Linux / BSD / MacOS as we assume some semantics that are not true for Windows.
