@@ -148,6 +148,7 @@ public final class NioIoHandler implements IoHandler {
         }
 
         if (DISABLE_KEY_SET_OPTIMIZATION) {
+            selectedKeys = null;
             return new SelectorTuple(unwrappedSelector);
         }
 
@@ -159,11 +160,18 @@ public final class NioIoHandler implements IoHandler {
                     PlatformDependent.getSystemClassLoader());
             if (!cls.isAssignableFrom(unwrappedSelector.getClass())) {
                 // ensure the current selector implementation is what we can instrument.
+                // Don't use Selector.select(Consumer, long) here, for selectors that are not a
+                // sun.nio.ch.SelectorImpl its default implementation is built on top of select(long) and copies
+                // the selected keys.
+                selectedKeys = null;
                 return new SelectorTuple(unwrappedSelector);
             }
             selectorImplClass = cls;
         } catch (Throwable cause) {
             logger.trace("failed to instrument a special java.util.Set into: {}", unwrappedSelector, cause);
+            // Don't use Selector.select(Consumer, long) here, for selectors that are not a sun.nio.ch.SelectorImpl
+            // its default implementation is built on top of select(long) and copies the selected keys.
+            selectedKeys = null;
             return new SelectorTuple(unwrappedSelector);
         }
 
@@ -200,15 +208,31 @@ public final class NioIoHandler implements IoHandler {
                 publicSelectedKeysField.set(unwrappedSelector, selectedKeySet);
             }
         } catch (Throwable throwable) {
-            selectedKeys = null;
             logger.trace("failed to instrument a special java.util.Set into: {}", unwrappedSelector, throwable);
-            return new SelectorTuple(unwrappedSelector);
+            return fallbackSelectorTuple(unwrappedSelector);
         }
 
         selectedKeys = selectedKeySet;
         logger.trace("instrumented a special java.util.Set into: {}", unwrappedSelector);
         return new SelectorTuple(unwrappedSelector,
                 new SelectedSelectionKeySetSelector(unwrappedSelector, selectedKeySet));
+    }
+
+    /**
+     * Used when the selected-key set of the {@link Selector} could not be replaced. On Java 11+ the selected keys are
+     * collected with {@code Selector.select(Consumer, long)}, so the JDK does not need to add every selected key to
+     * its own {@link java.util.HashSet} and we don't need to create an {@link Iterator} for every select.
+     */
+    private SelectorTuple fallbackSelectorTuple(Selector unwrappedSelector) {
+        if (!SelectedSelectionKeySetConsumerSelector.isSupported()) {
+            selectedKeys = null;
+            return new SelectorTuple(unwrappedSelector);
+        }
+        SelectedSelectionKeySet selectedKeySet = new SelectedSelectionKeySet();
+        selectedKeys = selectedKeySet;
+        logger.trace("using Selector.select(Consumer, long) for: {}", unwrappedSelector);
+        return new SelectorTuple(unwrappedSelector,
+                new SelectedSelectionKeySetConsumerSelector(unwrappedSelector, selectedKeySet));
     }
 
     /**

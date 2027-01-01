@@ -23,12 +23,16 @@ import io.netty.channel.SingleThreadIoEventLoop;
 import io.netty.util.NetUtil;
 import io.netty.util.concurrent.ThreadAwareExecutor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.channels.Pipe;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
@@ -246,13 +250,79 @@ public class NioIoHandlerTest {
         }
     }
 
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_11)
+    void testSelectedKeySetOptimizationIsUsedByDefault() throws Exception {
+        // Even if the selected-key set of the JDK Selector can't be replaced (no Unsafe, which is the default on
+        // Java 25+, and no --add-opens java.base/sun.nio.ch) we must not fall back to the HashSet based
+        // selected-key set of the JDK as it creates garbage for every selected key.
+        NioIoHandler handler = (NioIoHandler) NioIoHandler.newFactory().newHandler(currentThreadExecutor());
+        try {
+            assertThat(handler.selector()).isInstanceOfAny(
+                    SelectedSelectionKeySetSelector.class, SelectedSelectionKeySetConsumerSelector.class);
+        } finally {
+            handler.destroy();
+        }
+    }
+
+    @Test
+    void testReadEventIsDeliveredForPipe() throws Exception {
+        IoHandler handler = NioIoHandler.newFactory().newHandler(currentThreadExecutor());
+        Pipe pipe = Pipe.open();
+        try {
+            pipe.source().configureBlocking(false);
+            AtomicInteger reads = new AtomicInteger();
+            IoRegistration registration = handler.register(
+                    new NioSelectableChannelIoHandle<Pipe.SourceChannel>(pipe.source()) {
+                @Override
+                protected void handle(Pipe.SourceChannel channel, SelectionKey key) {
+                    if (key.isReadable()) {
+                        try {
+                            ByteBuffer buffer = ByteBuffer.allocate(16);
+                            while (channel.read(buffer) > 0) {
+                                reads.incrementAndGet();
+                                buffer.clear();
+                            }
+                        } catch (IOException e) {
+                            throw new RuntimeException(e);
+                        }
+                    }
+                }
+            });
+            registration.submit(NioIoOps.READ);
+
+            pipe.sink().write(ByteBuffer.wrap(new byte[] { 1 }));
+            // The data is already in the pipe, so this select returns right away.
+            assertThat(handler.run(context(true))).isOne();
+            assertThat(reads.get()).isOne();
+
+            // Nothing more to read.
+            assertThat(handler.run(context(false))).isZero();
+
+            pipe.sink().write(ByteBuffer.wrap(new byte[] { 2 }));
+            assertThat(handler.run(context(true))).isOne();
+            assertThat(reads.get()).isEqualTo(2);
+
+            assertTrue(registration.cancel());
+        } finally {
+            pipe.sink().close();
+            pipe.source().close();
+            handler.prepareToDestroy();
+            handler.destroy();
+        }
+    }
+
     private static NioIoHandler newHandler(AbstractSelector selector, AbstractSelector... replacements)
             throws IOException {
         // Use a deterministic selector without implementing unrelated provider methods.
         SelectorProvider provider = mock(SelectorProvider.class);
         when(provider.openSelector()).thenReturn(selector, replacements);
+        return (NioIoHandler) NioIoHandler.newFactory(provider).newHandler(currentThreadExecutor());
+    }
+
+    private static ThreadAwareExecutor currentThreadExecutor() {
         Thread owner = Thread.currentThread();
-        ThreadAwareExecutor executor = new ThreadAwareExecutor() {
+        return new ThreadAwareExecutor() {
             @Override
             public boolean isExecutorThread(Thread thread) {
                 return thread == owner;
@@ -263,7 +333,6 @@ public class NioIoHandlerTest {
                 throw new UnsupportedOperationException();
             }
         };
-        return (NioIoHandler) NioIoHandler.newFactory(provider).newHandler(executor);
     }
 
     private static IoHandlerContext context(boolean canBlock) {
