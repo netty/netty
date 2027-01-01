@@ -31,6 +31,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Don't restore a Maven cache here, the published artifacts are always built from freshly downloaded dependencies.
 jobs:
   prepare-release:
     runs-on: ubuntu-latest
@@ -58,18 +59,6 @@ jobs:
         with:
           key: ${{ secrets.SSH_PRIVATE_KEY_PEM }}
           known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-
-      # Cache .m2/repository
-      # Pinned to v6.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        continue-on-error: true
-        with:
-          path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
 
       - name: Prepare release with Maven
         run: |
@@ -147,18 +136,6 @@ jobs:
               "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
             }]
 
-      # Cache .m2/repository
-      # Pinned to v6.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        continue-on-error: true
-        with:
-          path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
-
       - name: Create local staging directory
         run: mkdir -p ~/local-staging
 
@@ -193,8 +170,13 @@ jobs:
       - name: Rollback release on failure
         working-directory: ./prepare-release-workspace/
         if: ${{ failure() }}
-        # Rollback the release in case of an failure
-        run: bash ./.github/scripts/release_rollback.sh netty/netty 4.2
+        # Rollback the release in case of an failure. The build container runs as root, so take over the files it created
+        # in the local Maven repository first.
+        run: |
+          if [ -d ~/.m2 ]; then
+            sudo chown -R "$(id -u):$(id -g)" ~/.m2
+          fi
+          bash ./.github/scripts/release_rollback.sh netty/netty 4.2
 
   stage-release-macos:
     needs: prepare-release
@@ -257,18 +239,6 @@ jobs:
               "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
               "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
             }]
-
-      # Cache .m2/repository
-      # Pinned to v6.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        continue-on-error: true
-        with:
-          path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
 
       - name: Install tools via brew
         working-directory: ./prepare-release-workspace/
@@ -361,18 +331,6 @@ jobs:
         with:
           args: install ninja nasm
 
-      # Cache .m2/repository
-      # Pinned to v6.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        continue-on-error: true
-        with:
-          path: ~/.m2/repository
-          key: cache-windows-maven-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            cache-windows-maven-${{ hashFiles('**/pom.xml') }}
-            cache-windows-maven-
-
       # Pinned to v4.0.0
       - uses: s4u/maven-settings-action@894661b3ddae382f1ae8edbeab60987e08cf0788
         with:
@@ -453,18 +411,6 @@ jobs:
               "username": "${{ secrets.MAVEN_CENTRAL_USERNAME }}",
               "password": "${{ secrets.MAVEN_CENTRAL_PASSWORD }}"
             }]
-
-      # Cache .m2/repository
-      # Pinned to v6.1.0
-      - name: Cache local Maven repository
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        continue-on-error: true
-        with:
-          path: ~/.m2/repository
-          key: cache-maven-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            cache-maven-${{ hashFiles('**/pom.xml') }}
-            cache-maven-
 
       # Hardcode the staging artifacts that need to be downloaded.
       # These must match the matrix setups. There is currently no way to pull this out of the config.
