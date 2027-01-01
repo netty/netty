@@ -24,11 +24,15 @@ import io.netty.channel.socket.DatagramPacket;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public abstract class QuicheQuicCodecTest<B extends QuicCodecBuilder<B>> extends AbstractQuicTest {
@@ -39,6 +43,46 @@ public abstract class QuicheQuicCodecTest<B extends QuicCodecBuilder<B>> extends
     public void testDefaultVersionIsV1() {
         B builder = newCodecBuilder();
         assertEquals(0x0000_0001, builder.version);
+    }
+
+    @Test
+    public void testCodecsBuiltWithTheSameSettingsShareTheirConfig() {
+        B builder = newCodecBuilder();
+        QuicheQuicCodec codec1 = (QuicheQuicCodec) builder.build();
+        QuicheQuicCodec codec2 = (QuicheQuicCodec) builder.build();
+        QuicheConfig config = codec1.config();
+        assertSame(config, codec2.config());
+
+        EmbeddedChannel channel1 = new EmbeddedChannel(codec1);
+        EmbeddedChannel channel2 = new EmbeddedChannel(codec2);
+        assertFalse(channel1.finish());
+        // still used by codec2
+        assertNotEquals(-1, config.nativeAddress());
+        assertFalse(channel2.finish());
+        // freed with the last codec that used it
+        assertEquals(-1, config.nativeAddress());
+
+        // a freed config isn't reused
+        QuicheQuicCodec codec3 = (QuicheQuicCodec) builder.build();
+        assertNotSame(config, codec3.config());
+        assertNotEquals(-1, codec3.config().nativeAddress());
+        assertFalse(new EmbeddedChannel(codec3).finish());
+    }
+
+    @Test
+    public void testCodecsBuiltWithDifferentSettingsDontShareTheirConfig() {
+        B builder = newCodecBuilder();
+        QuicheQuicCodec codec1 = (QuicheQuicCodec) builder.build();
+        builder.maxIdleTimeout(1, TimeUnit.SECONDS);
+        QuicheQuicCodec codec2 = (QuicheQuicCodec) builder.build();
+        assertNotSame(codec1.config(), codec2.config());
+
+        EmbeddedChannel channel1 = new EmbeddedChannel(codec1);
+        EmbeddedChannel channel2 = new EmbeddedChannel(codec2);
+        assertFalse(channel1.finish());
+        assertEquals(-1, codec1.config().nativeAddress());
+        assertNotEquals(-1, codec2.config().nativeAddress());
+        assertFalse(channel2.finish());
     }
 
     @Test

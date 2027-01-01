@@ -17,6 +17,8 @@ package io.netty.handler.codec.quic;
 
 import io.netty.channel.ChannelHandler;
 
+import java.lang.ref.WeakReference;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -59,6 +61,12 @@ public abstract class QuicCodecBuilder<B extends QuicCodecBuilder<B>> {
     private Integer sendQueueLen;
     private Long activeConnectionIdLimit;
     private byte[] statelessResetToken;
+
+    // The config of the last built codec, shared with the next codecs built with the same settings. Weakly referenced
+    // so that the builder doesn't keep it from being finalized if its codecs were never added to a pipeline.
+    // Guarded by this.
+    private WeakReference<QuicheConfig> sharedConfig;
+    private Object[] sharedConfigSettings;
 
     private Executor sslTaskExecutor;
 
@@ -533,14 +541,39 @@ public abstract class QuicCodecBuilder<B extends QuicCodecBuilder<B>> {
         return self();
     }
 
-    private QuicheConfig createConfig() {
-        return new QuicheConfig(version, grease,
+    /**
+     * Returns a config for the current settings: the one of the previous codec, if it was built with the same settings
+     * and is still in use, otherwise a new one.
+     * <p>
+     * Creating a native config is expensive: quiche also creates a TLS context for it, which loads the system CA store,
+     * although we never use it as we bring our own. Sharing configs makes building many codecs, e.g. one per UDP
+     * socket, cheap.
+     */
+    private QuicheConfig retainOrCreateConfig() {
+        // the builder is mutable: only reuse the config if the settings didn't change since it was created
+        Object[] configSettings = { version, grease,
                 maxIdleTimeout, maxSendUdpPayloadSize, maxRecvUdpPayloadSize, initialMaxData,
                 initialMaxStreamDataBidiLocal, initialMaxStreamDataBidiRemote,
                 initialMaxStreamDataUni, initialMaxStreamsBidi, initialMaxStreamsUni,
                 ackDelayExponent, maxAckDelay, disableActiveMigration, enableHystart, discoverPmtu,
                 congestionControlAlgorithm, initialCongestionWindowPackets, pacing, maxPacingRate,
-                recvQueueLen, sendQueueLen, activeConnectionIdLimit, statelessResetToken);
+                recvQueueLen, sendQueueLen, activeConnectionIdLimit, statelessResetToken };
+        synchronized (this) {
+            QuicheConfig config = sharedConfig == null ? null : sharedConfig.get();
+            if (config != null && Arrays.deepEquals(configSettings, sharedConfigSettings) && config.tryRetain()) {
+                return config;
+            }
+            config = new QuicheConfig(version, grease,
+                    maxIdleTimeout, maxSendUdpPayloadSize, maxRecvUdpPayloadSize, initialMaxData,
+                    initialMaxStreamDataBidiLocal, initialMaxStreamDataBidiRemote,
+                    initialMaxStreamDataUni, initialMaxStreamsBidi, initialMaxStreamsUni,
+                    ackDelayExponent, maxAckDelay, disableActiveMigration, enableHystart, discoverPmtu,
+                    congestionControlAlgorithm, initialCongestionWindowPackets, pacing, maxPacingRate,
+                    recvQueueLen, sendQueueLen, activeConnectionIdLimit, statelessResetToken);
+            sharedConfig = new WeakReference<>(config);
+            sharedConfigSettings = configSettings;
+            return config;
+        }
     }
 
     /**
@@ -560,11 +593,11 @@ public abstract class QuicCodecBuilder<B extends QuicCodecBuilder<B>> {
      */
     public final ChannelHandler build() {
         validate();
-        QuicheConfig config = createConfig();
+        QuicheConfig config = retainOrCreateConfig();
         try {
             return build(config, sslEngineProvider, sslTaskExecutor, localConnIdLength, flushStrategy);
         } catch (Throwable cause) {
-            config.free();
+            config.release();
             throw cause;
         }
     }

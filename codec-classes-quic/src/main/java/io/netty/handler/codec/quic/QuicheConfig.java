@@ -17,9 +17,17 @@ package io.netty.handler.codec.quic;
 
 import org.jetbrains.annotations.Nullable;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Wraps a native {@code quiche_config}. It can be shared by several codecs: each of them holds a reference, and the
+ * native config is freed when the last one is released.
+ */
 final class QuicheConfig {
     private final boolean isDatagramSupported;
     private final boolean isPacingEnabled;
+    // starts with the reference of the codec that the config is created for
+    private final AtomicInteger refCnt = new AtomicInteger(1);
     private long config = -1;
 
     QuicheConfig(int version,
@@ -167,7 +175,33 @@ final class QuicheConfig {
         }
     }
 
-    void free() {
+    /**
+     * Takes a new reference, unless the config was already released by all its users.
+     *
+     * @return {@code true} if a reference was taken
+     */
+    boolean tryRetain() {
+        for (;;) {
+            int cnt = refCnt.get();
+            if (cnt == 0) {
+                return false;
+            }
+            if (refCnt.compareAndSet(cnt, cnt + 1)) {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * Releases a reference, and frees the native config if it was the last one.
+     */
+    void release() {
+        if (refCnt.decrementAndGet() == 0) {
+            free();
+        }
+    }
+
+    private synchronized void free() {
         if (config != -1) {
             try {
                 Quiche.quiche_config_free(config);

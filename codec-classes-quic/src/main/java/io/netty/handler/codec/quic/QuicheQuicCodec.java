@@ -124,6 +124,11 @@ abstract class QuicheQuicCodec extends ChannelDuplexHandler {
         }
     }
 
+    // package-private for testing only
+    QuicheConfig config() {
+        return config;
+    }
+
     @Override
     public final void handlerAdded(ChannelHandlerContext ctx) {
         senderSockaddrMemory = allocateNativeOrder(Quiche.SIZEOF_SOCKADDR_STORAGE);
@@ -158,7 +163,7 @@ abstract class QuicheQuicCodec extends ChannelDuplexHandler {
             needsFireChannelReadComplete.clear();
             delayedRemoval.clear();
 
-            config.free();
+            config.release();
             if (senderSockaddrMemory != null) {
                 senderSockaddrMemory.release();
             }
