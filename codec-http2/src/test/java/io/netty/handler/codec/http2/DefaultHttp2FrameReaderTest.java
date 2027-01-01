@@ -25,6 +25,8 @@ import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.util.Arrays;
+
 import static io.netty.handler.codec.http2.Http2CodecUtil.*;
 import static io.netty.handler.codec.http2.Http2FrameTypes.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -544,6 +546,156 @@ public class DefaultHttp2FrameReaderTest {
             verify(listener).onHeadersRead(ctx, 5, headers, 0, true);
         } finally {
             input.release();
+        }
+    }
+
+    @Test
+    public void readPaddedHeaderFramesFollowedByDataFrame() throws Http2Exception {
+        ByteBuf input = Unpooled.buffer();
+        try {
+            Http2Headers headers = new DefaultHttp2Headers().method("get").path("/").scheme("https");
+            Http2Headers headers2 = new DefaultHttp2Headers().method("post").path("/foo").scheme("https");
+            writePaddedHeaderBlockFrame(input, HEADERS, 1, headers, new Http2Flags().endOfHeaders(true), 3, null);
+            // With priority.
+            writePaddedHeaderBlockFrame(input, HEADERS, 3, headers2,
+                    new Http2Flags().endOfHeaders(true).endOfStream(true).priorityPresent(true), 5, 1);
+            writeFrameHeader(input, 4, DATA, new Http2Flags().endOfStream(true), 1);
+            input.writeInt(42);
+
+            frameReader.readFrame(ctx, input, listener);
+
+            // The padding includes the pad length field.
+            verify(listener).onHeadersRead(ctx, 1, headers, 4, false);
+            verify(listener).onHeadersRead(ctx, 3, headers2, 1, (short) 16, false, 6, true);
+            verify(listener).onDataRead(ctx, 1, Unpooled.copyInt(42), 0, true);
+        } finally {
+            input.release();
+        }
+    }
+
+    @Test
+    public void readPaddedPushPromiseFrame() throws Http2Exception {
+        ByteBuf input = Unpooled.buffer();
+        try {
+            Http2Headers headers = new DefaultHttp2Headers().method("get").path("/").scheme("https");
+            writePaddedHeaderBlockFrame(input, PUSH_PROMISE, 1, headers, new Http2Flags().endOfHeaders(true), 7, 2);
+            writeFrameHeader(input, 4, DATA, new Http2Flags().endOfStream(true), 1);
+            input.writeInt(42);
+
+            frameReader.readFrame(ctx, input, listener);
+
+            verify(listener).onPushPromiseRead(ctx, 1, 2, headers, 8);
+            verify(listener).onDataRead(ctx, 1, Unpooled.copyInt(42), 0, true);
+        } finally {
+            input.release();
+        }
+    }
+
+    @Test
+    public void failedWhenCompleteHeaderBlockExceedsMaxHeaderListSizeGoAway() throws Http2Exception {
+        // HEADERS without priority, HEADERS with priority and PUSH_PROMISE.
+        assertHeaderBlockExceedsMaxHeaderListSizeGoAway(HEADERS, new Http2Flags().endOfHeaders(true), null);
+        assertHeaderBlockExceedsMaxHeaderListSizeGoAway(HEADERS,
+                new Http2Flags().endOfHeaders(true).priorityPresent(true), 0);
+        assertHeaderBlockExceedsMaxHeaderListSizeGoAway(PUSH_PROMISE, new Http2Flags().endOfHeaders(true), 2);
+    }
+
+    private void assertHeaderBlockExceedsMaxHeaderListSizeGoAway(byte type, Http2Flags flags, Integer extra)
+            throws Http2Exception {
+        final DefaultHttp2FrameReader reader = new DefaultHttp2FrameReader(
+                new DefaultHttp2HeadersDecoder(true, 64), DEFAULT_MAX_SMALL_CONTINUATION_FRAME);
+        final ByteBuf input = Unpooled.buffer();
+        try {
+            char[] value = new char[256];
+            Arrays.fill(value, '0');
+            Http2Headers headers = new DefaultHttp2Headers().add("foo", new String(value));
+            // Use a new encoder, so the header is not just referenced from the dynamic table.
+            hpackEncoder = new HpackEncoder();
+            writePaddedHeaderBlockFrame(input, type, 1, headers, flags.paddingPresent(false), 0, extra);
+            Http2Exception ex = assertThrows(Http2Exception.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    reader.readFrame(ctx, input, listener);
+                }
+            });
+            assertFalse(ex instanceof Http2Exception.StreamException);
+            assertEquals(Http2Error.PROTOCOL_ERROR, ex.error());
+            verifyNoInteractions(listener);
+        } finally {
+            input.release();
+            reader.close();
+        }
+    }
+
+    @Test
+    public void failedWhenPaddingOfCompleteHeaderBlockTooLarge() throws Http2Exception {
+        final ByteBuf input = Unpooled.buffer();
+        try {
+            // Pad length of 10 in a frame whose payload is only 3 bytes long.
+            writeFrameHeader(input, 3, HEADERS, new Http2Flags().endOfHeaders(true).paddingPresent(true), 1);
+            input.writeByte(10).writeShort(0);
+            Http2Exception ex = assertThrows(Http2Exception.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    frameReader.readFrame(ctx, input, listener);
+                }
+            });
+            assertFalse(ex instanceof Http2Exception.StreamException);
+            assertEquals(Http2Error.PROTOCOL_ERROR, ex.error());
+            verifyNoInteractions(listener);
+        } finally {
+            input.release();
+        }
+    }
+
+    @Test
+    public void failedWhenContinuationFrameFollowsCompleteHeaderBlock() throws Http2Exception {
+        final ByteBuf input = Unpooled.buffer();
+        try {
+            Http2Headers headers = new DefaultHttp2Headers().method("get").path("/").scheme("https");
+            writeHeaderFrame(input, 1, headers, new Http2Flags().endOfHeaders(true));
+            writeContinuationFrame(input, 1, new DefaultHttp2Headers().add("foo", "bar"),
+                    new Http2Flags().endOfHeaders(true));
+            Http2Exception ex = assertThrows(Http2Exception.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    frameReader.readFrame(ctx, input, listener);
+                }
+            });
+            assertEquals(Http2Error.PROTOCOL_ERROR, ex.error());
+            verify(listener).onHeadersRead(ctx, 1, headers, 0, false);
+        } finally {
+            input.release();
+        }
+    }
+
+    /**
+     * Writes a HEADERS or PUSH_PROMISE frame. If {@code padLength} is greater than 0 padding is added.
+     * {@code extra} is the stream dependency for a HEADERS frame with priority and the promised stream id for a
+     * PUSH_PROMISE frame.
+     */
+    private void writePaddedHeaderBlockFrame(ByteBuf output, byte type, int streamId, Http2Headers headers,
+                                             Http2Flags flags, int padLength, Integer extra)
+            throws Http2Exception {
+        ByteBuf payload = Unpooled.buffer();
+        try {
+            if (padLength > 0) {
+                flags.paddingPresent(true);
+                payload.writeByte(padLength);
+            }
+            if (extra != null) {
+                payload.writeInt(extra);
+                if (type == HEADERS) {
+                    // The weight.
+                    payload.writeByte(15);
+                }
+            }
+            hpackEncoder.encodeHeaders(streamId, payload, headers, Http2HeadersEncoder.NEVER_SENSITIVE);
+            payload.writeZero(padLength);
+            writeFrameHeader(output, payload.readableBytes(), type, flags, streamId);
+            output.writeBytes(payload);
+        } finally {
+            payload.release();
         }
     }
 
