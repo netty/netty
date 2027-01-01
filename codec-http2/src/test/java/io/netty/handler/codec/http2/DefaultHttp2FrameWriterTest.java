@@ -24,6 +24,7 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.DefaultChannelPromise;
+import io.netty.channel.VoidChannelPromise;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.ImmediateEventExecutor;
 import org.junit.jupiter.api.AfterEach;
@@ -47,6 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -451,14 +453,14 @@ public class DefaultHttp2FrameWriterTest {
     }
 
     @Test
-    public void writeHeadersReleasesHeaderBlockWhenFrameHeaderAllocationFails() {
+    public void writeHeadersReleasesHeaderBlockWhenFrameHeaderAllocationFails() throws Exception {
         TrackingFailingAllocator allocator =
                 new TrackingFailingAllocator(Http2CodecUtil.HEADERS_FRAME_HEADER_LENGTH);
         when(ctx.alloc()).thenReturn(allocator);
 
         int streamId = 1;
-        Http2Headers headers = new DefaultHttp2Headers()
-                .method("GET").path("/").authority("foo.com").scheme("https");
+        // The frame header is only allocated separately if the header block needs CONTINUATION frames.
+        Http2Headers headers = largeHeaders();
 
         assertThrows(OutOfMemoryError.class,
                 () -> frameWriter.writeHeaders(ctx, streamId, headers, 0, true, promise));
@@ -467,15 +469,15 @@ public class DefaultHttp2FrameWriterTest {
     }
 
     @Test
-    public void writePushPromiseReleasesHeaderBlockWhenFrameHeaderAllocationFails() {
+    public void writePushPromiseReleasesHeaderBlockWhenFrameHeaderAllocationFails() throws Exception {
         TrackingFailingAllocator allocator =
                 new TrackingFailingAllocator(Http2CodecUtil.PUSH_PROMISE_FRAME_HEADER_LENGTH);
         when(ctx.alloc()).thenReturn(allocator);
 
         int streamId = 1;
         int promisedStreamId = 2;
-        Http2Headers headers = new DefaultHttp2Headers()
-                .method("GET").path("/").authority("foo.com").scheme("https");
+        // The frame header is only allocated separately if the header block needs CONTINUATION frames.
+        Http2Headers headers = largeHeaders();
 
         assertThrows(OutOfMemoryError.class,
                 () -> frameWriter.writePushPromise(ctx, streamId, promisedStreamId, headers, 0, promise));
@@ -502,6 +504,190 @@ public class DefaultHttp2FrameWriterTest {
                 () -> frameWriter.writeHeaders(ctx, streamId, largeHeaders, 0, true, promise));
 
         assertAllTrackedBuffersReleased(allocator);
+    }
+
+    private Http2Headers largeHeaders() throws Http2Exception {
+        Http2Headers headers = new DefaultHttp2Headers()
+                .method("GET").path("/").authority("foo.com").scheme("https");
+        http2HeadersEncoder.configuration().maxHeaderListSize(Integer.MAX_VALUE);
+        frameWriter.headersConfiguration().maxHeaderListSize(Integer.MAX_VALUE);
+        frameWriter.maxFrameSize(Http2CodecUtil.MAX_FRAME_SIZE_LOWER_BOUND);
+        return dummyHeaders(headers, 60);
+    }
+
+    @Test
+    public void writeHeadersThatFitIntoOneFrameUsesASingleWrite() throws Exception {
+        Http2Headers headers = new DefaultHttp2Headers()
+                .method("GET").path("/").authority("foo.com").scheme("https");
+        // Without padding and priority, with padding, with priority and with both.
+        frameWriter.writeHeaders(ctx, 1, headers, 0, true, promise);
+        ChannelPromise promise2 = newPromise();
+        frameWriter.writeHeaders(ctx, 3, headers, 10, false, promise2);
+        ChannelPromise promise3 = newPromise();
+        frameWriter.writeHeaders(ctx, 5, headers, 3, (short) 16, true, 0, true, promise3);
+        ChannelPromise promise4 = newPromise();
+        frameWriter.writeHeaders(ctx, 7, headers, 3, (short) 256, false, 256, false, promise4);
+
+        verify(ctx).write(any(ByteBuf.class), same(promise));
+        verify(ctx).write(any(ByteBuf.class), same(promise2));
+        verify(ctx).write(any(ByteBuf.class), same(promise3));
+        verify(ctx).write(any(ByteBuf.class), same(promise4));
+        verify(ctx, times(4)).write(any(), any(ChannelPromise.class));
+        // Use the same reader for all frames, as HPACK is stateful.
+        DefaultHttp2FrameReader reader = new DefaultHttp2FrameReader();
+        try {
+            assertReadHeaders(reader, outbound, 1, headers, 0, true, null);
+            assertReadHeaders(reader, outbound, 3, headers, 10, false, null);
+            assertReadHeaders(reader, outbound, 5, headers, 0, true, new int[] {3, 16, 1});
+            assertReadHeaders(reader, outbound, 7, headers, 256, false, new int[] {3, 256, 0});
+        } finally {
+            reader.close();
+        }
+        assertFalse(outbound.isReadable());
+    }
+
+    @Test
+    public void writePushPromiseThatFitsIntoOneFrameUsesASingleWrite() throws Exception {
+        Http2Headers headers = new DefaultHttp2Headers()
+                .method("GET").path("/").authority("foo.com").scheme("https");
+        frameWriter.writePushPromise(ctx, 1, 2, headers, 0, promise);
+        ChannelPromise promise2 = newPromise();
+        frameWriter.writePushPromise(ctx, 1, 4, headers, 20, promise2);
+
+        verify(ctx).write(any(ByteBuf.class), same(promise));
+        verify(ctx).write(any(ByteBuf.class), same(promise2));
+        verify(ctx, times(2)).write(any(), any(ChannelPromise.class));
+
+        final List<Object[]> read = new ArrayList<Object[]>();
+        DefaultHttp2FrameReader reader = new DefaultHttp2FrameReader();
+        try {
+            reader.readFrame(ctx, outbound, new Http2FrameAdapter() {
+                @Override
+                public void onPushPromiseRead(ChannelHandlerContext ctx, int streamId, int promisedStreamId,
+                                              Http2Headers headers, int padding) {
+                    read.add(new Object[] {streamId, promisedStreamId, headers, padding});
+                }
+            });
+        } finally {
+            reader.close();
+        }
+        assertEquals(2, read.size());
+        assertArrayEquals(new Object[] {1, 2, headers, 0}, read.get(0));
+        assertArrayEquals(new Object[] {1, 4, headers, 20}, read.get(1));
+    }
+
+    @Test
+    public void writeHeadersWithEncoderThatDiscardsReadBytes() throws Exception {
+        final Http2HeadersEncoder delegate = new DefaultHttp2HeadersEncoder(
+                Http2HeadersEncoder.NEVER_SENSITIVE, new HpackEncoder(false, 16, 0));
+        frameWriter = new DefaultHttp2FrameWriter(new Http2HeadersEncoder() {
+            @Override
+            public void encodeHeaders(int streamId, Http2Headers headers, ByteBuf buffer) throws Http2Exception {
+                // Overwrites the bytes that were reserved in front of the header block.
+                buffer.discardReadBytes();
+                delegate.encodeHeaders(streamId, headers, buffer);
+            }
+
+            @Override
+            public Configuration configuration() {
+                return delegate.configuration();
+            }
+        });
+        Http2Headers headers = new DefaultHttp2Headers()
+                .method("GET").path("/").authority("foo.com").scheme("https");
+        frameWriter.writeHeaders(ctx, 1, headers, 5, (short) 16, false, 10, true, promise);
+
+        DefaultHttp2FrameReader reader = new DefaultHttp2FrameReader();
+        try {
+            assertReadHeaders(reader, outbound, 1, headers, 10, true, new int[] {5, 16, 0});
+        } finally {
+            reader.close();
+        }
+        assertFalse(outbound.isReadable());
+    }
+
+    @Test
+    public void writeHeadersWithVoidPromise() throws Exception {
+        ChannelPromise voidPromise = new VoidChannelPromise(channel, false);
+        Http2Headers headers = new DefaultHttp2Headers()
+                .method("GET").path("/").authority("foo.com").scheme("https");
+        frameWriter.writeHeaders(ctx, 1, headers, 0, true, voidPromise);
+        verify(ctx).write(any(ByteBuf.class), same(voidPromise));
+
+        DefaultHttp2FrameReader reader = new DefaultHttp2FrameReader();
+        try {
+            assertReadHeaders(reader, outbound, 1, headers, 0, true, null);
+        } finally {
+            reader.close();
+        }
+    }
+
+    @Test
+    public void writeHeadersFailsPromiseAndReleasesHeaderBlockWhenEncodingFails() throws Exception {
+        TrackingFailingAllocator allocator = new TrackingFailingAllocator();
+        when(ctx.alloc()).thenReturn(allocator);
+        Http2Headers headers = new DefaultHttp2Headers().add("foo", "bar");
+        frameWriter.headersConfiguration().maxHeaderListSize(4);
+
+        ChannelFuture f = frameWriter.writeHeaders(ctx, 1, headers, 0, true, promise);
+        assertInstanceOf(Http2Exception.class, promise.cause());
+        assertSame(promise.cause(), f.cause());
+        verify(ctx, never()).write(any(), any(ChannelPromise.class));
+        assertAllTrackedBuffersReleased(allocator);
+    }
+
+    @Test
+    public void writePushPromiseWithVoidPromiseReturnsFailedFutureWhenEncodingFails() throws Exception {
+        TrackingFailingAllocator allocator = new TrackingFailingAllocator();
+        when(ctx.alloc()).thenReturn(allocator);
+        when(ctx.newFailedFuture(any(Throwable.class))).then(new Answer<ChannelFuture>() {
+            @Override
+            public ChannelFuture answer(InvocationOnMock in) {
+                return newPromise().setFailure((Throwable) in.getArgument(0));
+            }
+        });
+        Http2Headers headers = new DefaultHttp2Headers().add("foo", "bar");
+        frameWriter.headersConfiguration().maxHeaderListSize(4);
+
+        ChannelFuture f = frameWriter.writePushPromise(ctx, 1, 2, headers, 0,
+                new VoidChannelPromise(channel, false));
+        assertInstanceOf(Http2Exception.class, f.cause());
+        verify(ctx, never()).write(any(), any(ChannelPromise.class));
+        assertAllTrackedBuffersReleased(allocator);
+    }
+
+    private ChannelPromise newPromise() {
+        return new DefaultChannelPromise(channel, ImmediateEventExecutor.INSTANCE);
+    }
+
+    /**
+     * Reads a HEADERS frame and checks it. {@code priority} contains the stream dependency, the weight and 1 if the
+     * dependency is exclusive, or is {@code null} if there is no priority.
+     */
+    private void assertReadHeaders(DefaultHttp2FrameReader reader, ByteBuf in, int streamId, Http2Headers headers,
+                                   int padding, boolean endStream, int[] priority) throws Http2Exception {
+        final List<Object[]> read = new ArrayList<Object[]>();
+        // Only read the next frame.
+        int length = in.getUnsignedMedium(in.readerIndex()) + Http2CodecUtil.FRAME_HEADER_LENGTH;
+        reader.readFrame(ctx, in.readSlice(length), new Http2FrameAdapter() {
+            @Override
+            public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers,
+                                      int padding, boolean endStream) {
+                read.add(new Object[] {streamId, headers, padding, endStream});
+            }
+
+            @Override
+            public void onHeadersRead(ChannelHandlerContext ctx, int streamId, Http2Headers headers,
+                                      int streamDependency, short weight, boolean exclusive, int padding,
+                                      boolean endStream) {
+                read.add(new Object[] {streamId, headers, padding, endStream,
+                        streamDependency, (int) weight, exclusive ? 1 : 0});
+            }
+        });
+        assertEquals(1, read.size());
+        Object[] expected = priority == null ? new Object[] {streamId, headers, padding, endStream} :
+                new Object[] {streamId, headers, padding, endStream, priority[0], priority[1], priority[2]};
+        assertArrayEquals(expected, read.get(0));
     }
 
     private static void assertAllTrackedBuffersReleased(TrackingFailingAllocator allocator) {
