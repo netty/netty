@@ -64,6 +64,7 @@ public final class DnsNameResolverBuilder {
     private boolean completeOncePreferredResolved;
     private boolean recursionDesired = true;
     private int maxQueriesPerResolve = -1;
+    private int queryAttempts = DnsNameResolver.DEFAULT_QUERY_ATTEMPTS;
     private boolean traceEnabled;
     private int maxPayloadSize = 4096;
     private boolean optResourceEnabled = true;
@@ -463,12 +464,34 @@ public final class DnsNameResolverBuilder {
 
     /**
      * Sets the maximum allowed number of DNS queries to send when resolving a host name.
+     * All record types share this limit, including retries configured with {@link #queryAttempts(int)}.
+     * The limit applies separately to each search domain and to resolving a name server's address.
+     * By default, the resolver uses the {@code attempts} option of {@code /etc/resolv.conf} if present.
      *
      * @param maxQueriesPerResolve the max number of queries
      * @return {@code this}
      */
     public DnsNameResolverBuilder maxQueriesPerResolve(int maxQueriesPerResolve) {
         this.maxQueriesPerResolve = maxQueriesPerResolve;
+        return this;
+    }
+
+    /**
+     * Sets the maximum number of passes through the name server list per DNS question, including the initial
+     * pass. The default is {@code 1}. A and AAAA questions count attempts independently but share the
+     * {@link #maxQueriesPerResolve(int)} limit.
+     * <p>
+     * If the last server times out or returns {@code SERVFAIL} and no record type has produced a result,
+     * the resolver immediately starts another pass, subject to both limits. A server whose address cannot
+     * be resolved or whose address family the channel does not support leaves the previous failure unchanged.
+     * During an additional pass, a response such as {@code REFUSED} or {@code NXDOMAIN} ends the query
+     * without trying the remaining servers. The {@link DnsServerAddressStream} must repeat its elements.
+     *
+     * @param queryAttempts the number of attempts, must be positive
+     * @return {@code this}
+     */
+    public DnsNameResolverBuilder queryAttempts(int queryAttempts) {
+        this.queryAttempts = ObjectUtil.checkPositive(queryAttempts, "queryAttempts");
         return this;
     }
 
@@ -736,6 +759,7 @@ public final class DnsNameResolverBuilder {
                 resolvedAddressTypes,
                 recursionDesired,
                 maxQueriesPerResolve,
+                queryAttempts,
                 traceEnabled,
                 maxPayloadSize,
                 optResourceEnabled,
@@ -797,6 +821,7 @@ public final class DnsNameResolverBuilder {
         copiedBuilder.resolvedAddressTypes(resolvedAddressTypes);
         copiedBuilder.recursionDesired(recursionDesired);
         copiedBuilder.maxQueriesPerResolve(maxQueriesPerResolve);
+        copiedBuilder.queryAttempts(queryAttempts);
         copiedBuilder.traceEnabled(traceEnabled);
         copiedBuilder.maxPayloadSize(maxPayloadSize);
         copiedBuilder.optResourceEnabled(optResourceEnabled);

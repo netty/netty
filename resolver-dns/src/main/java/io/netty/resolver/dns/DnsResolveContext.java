@@ -446,7 +446,7 @@ abstract class DnsResolveContext<T> {
                        final boolean flush,
                        final Promise<List<T>> promise,
                        final Throwable cause) {
-        if (completeEarly || nameServerAddrStreamIndex >= nameServerAddrStream.size() ||
+        if (completeEarly || nameServerAddrStreamIndex >= maxQueriesPerQuestion(nameServerAddrStream, cause) ||
                 allowedQueries == 0 || originalPromise.isCancelled() || promise.isCancelled()) {
             tryToFinishResolve(nameServerAddrStream, zone, nameServerAddrStreamIndex, question,
                                queryLifecycleObserver, promise, cause);
@@ -538,6 +538,16 @@ abstract class DnsResolveContext<T> {
                 }
             }
         });
+    }
+
+    private long maxQueriesPerQuestion(DnsServerAddressStream nameServers, Throwable cause) {
+        int size = nameServers.size();
+        // Do not delay a result for one record type by retrying another.
+        if (finalResult == null &&
+                (cause instanceof DnsNameResolverTimeoutException || cause == SERVFAIL_QUERY_FAILED_EXCEPTION)) {
+            return (long) size * parent.queryAttempts();
+        }
+        return size;
     }
 
     private void queryUnresolvedNameServer(final InetSocketAddress nameServerAddr,

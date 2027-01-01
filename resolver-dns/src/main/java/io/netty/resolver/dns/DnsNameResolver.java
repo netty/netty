@@ -153,6 +153,7 @@ public class DnsNameResolver extends InetNameResolver {
     @VisibleForTesting
     static boolean resolveLocalhostWithoutDns;
 
+    static final int DEFAULT_QUERY_ATTEMPTS = 1;
     static final ResolvedAddressTypes DEFAULT_RESOLVE_ADDRESS_TYPES;
     static final String[] DEFAULT_SEARCH_DOMAINS;
     private static final UnixResolverOptions DEFAULT_OPTIONS;
@@ -317,6 +318,7 @@ public class DnsNameResolver extends InetNameResolver {
 
     private final long queryTimeoutMillis;
     private final int maxQueriesPerResolve;
+    private final int queryAttempts;
     private final ResolvedAddressTypes resolvedAddressTypes;
     private final SocketProtocolFamily[] resolvedInternetProtocolFamilies;
     private final boolean recursionDesired;
@@ -445,8 +447,9 @@ public class DnsNameResolver extends InetNameResolver {
         this(eventLoop, channelFactory, null, false, resolveCache,
                 NoopDnsCnameCache.INSTANCE, authoritativeDnsServerCache, null,
              dnsQueryLifecycleObserverFactory, queryTimeoutMillis, resolvedAddressTypes, recursionDesired,
-             maxQueriesPerResolve, traceEnabled, maxPayloadSize, optResourceEnabled, hostsFileEntriesResolver,
-             dnsServerAddressStreamProvider, new ThreadLocalNameServerAddressStream(dnsServerAddressStreamProvider),
+             maxQueriesPerResolve, DEFAULT_QUERY_ATTEMPTS, traceEnabled, maxPayloadSize, optResourceEnabled,
+             hostsFileEntriesResolver, dnsServerAddressStreamProvider,
+             new ThreadLocalNameServerAddressStream(dnsServerAddressStreamProvider),
              searchDomains, ndots, decodeIdn, false, 0, DnsNameResolverChannelStrategy.ChannelPerResolver,
              false, false);
     }
@@ -479,8 +482,8 @@ public class DnsNameResolver extends InetNameResolver {
             int maxNumConsolidation, DnsNameResolverChannelStrategy datagramChannelStrategy) {
         this(eventLoop, channelFactory, socketChannelFactory, retryWithTcpOnTimeout, resolveCache, cnameCache,
                 authoritativeDnsServerCache, localAddress, dnsQueryLifecycleObserverFactory, queryTimeoutMillis,
-                resolvedAddressTypes, recursionDesired, maxQueriesPerResolve, traceEnabled, maxPayloadSize,
-                optResourceEnabled, hostsFileEntriesResolver, dnsServerAddressStreamProvider,
+                resolvedAddressTypes, recursionDesired, maxQueriesPerResolve, DEFAULT_QUERY_ATTEMPTS, traceEnabled,
+                maxPayloadSize, optResourceEnabled, hostsFileEntriesResolver, dnsServerAddressStreamProvider,
                 queryDnsServerAddressStream, searchDomains, ndots, decodeIdn, completeOncePreferredResolved,
                 maxNumConsolidation, datagramChannelStrategy, false, false);
     }
@@ -500,6 +503,7 @@ public class DnsNameResolver extends InetNameResolver {
             ResolvedAddressTypes resolvedAddressTypes,
             boolean recursionDesired,
             int maxQueriesPerResolve,
+            int queryAttempts,
             boolean traceEnabled,
             final int maxPayloadSize,
             boolean optResourceEnabled,
@@ -519,6 +523,7 @@ public class DnsNameResolver extends InetNameResolver {
         this.resolvedAddressTypes = resolvedAddressTypes != null ? resolvedAddressTypes : DEFAULT_RESOLVE_ADDRESS_TYPES;
         this.recursionDesired = recursionDesired;
         this.maxQueriesPerResolve = maxQueriesPerResolve > 0 ? maxQueriesPerResolve : DEFAULT_OPTIONS.attempts();
+        this.queryAttempts = checkPositive(queryAttempts, "queryAttempts");
         this.maxPayloadSize = checkPositive(maxPayloadSize, "maxPayloadSize");
         this.optResourceEnabled = optResourceEnabled;
         this.hostsFileEntriesResolver = checkNotNull(hostsFileEntriesResolver, "hostsFileEntriesResolver");
@@ -758,6 +763,10 @@ public class DnsNameResolver extends InetNameResolver {
      */
     public int maxQueriesPerResolve() {
         return maxQueriesPerResolve;
+    }
+
+    final int queryAttempts() {
+        return queryAttempts;
     }
 
     /**
