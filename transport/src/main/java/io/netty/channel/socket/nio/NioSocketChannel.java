@@ -166,6 +166,11 @@ public class NioSocketChannel extends AbstractNioByteChannel implements io.netty
                     promise.setFailure(cause);
                     return;
                 }
+                // The outbound buffer is discarded once the shutdown completed, so nothing will clear OP_WRITE later
+                // on. The socket is always writable after the shutdown, which would make the selector spin.
+                if (isRegistered()) {
+                    clearOpWrite();
+                }
                 promise.setSuccess(null);
                 return;
             case Inbound:
