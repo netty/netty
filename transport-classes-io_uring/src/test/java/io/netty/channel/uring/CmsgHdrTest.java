@@ -20,6 +20,8 @@ import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.JRE;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for {@link CmsgHdr#numFds(long, int, int)}, the pure fd-count computation used to detect a peer packing
@@ -41,6 +43,28 @@ public class CmsgHdrTest {
     private static final int CMSG_LEN_FOR_FD_64BIT = 20;
     // CMSG_LEN(sizeof(int)) on 32-bit Linux: CMSG_ALIGN(sizeof(struct cmsghdr)) [12] + sizeof(int) [4].
     private static final int CMSG_LEN_FOR_FD_32BIT = 16;
+
+    @Test
+    public void udpGroCmsgMustFitIntoWhatTheKernelReturned() {
+        // CMSG_DATA(cmsg) - cmsg is CMSG_ALIGN(sizeof(struct cmsghdr)), so 16 on 64-bit Linux.
+        int dataOffset64Bit = 16;
+        assertTrue(CmsgHdr.isUdpGroCmsgInBounds(dataOffset64Bit + SIZEOF_INT, dataOffset64Bit, SIZEOF_INT));
+        assertTrue(CmsgHdr.isUdpGroCmsgInBounds(24, dataOffset64Bit, SIZEOF_INT));
+        // msg_controllen is 0 if the kernel did not return any control message.
+        assertFalse(CmsgHdr.isUdpGroCmsgInBounds(0, dataOffset64Bit, SIZEOF_INT));
+        assertFalse(CmsgHdr.isUdpGroCmsgInBounds(dataOffset64Bit + SIZEOF_INT - 1, dataOffset64Bit, SIZEOF_INT));
+    }
+
+    @Test
+    public void udpGroSegmentSizeMustFitIntoADatagram() {
+        assertEquals(1, CmsgHdr.validUdpGroSegmentSize(1));
+        assertEquals(1472, CmsgHdr.validUdpGroSegmentSize(1472));
+        assertEquals(0xFFFF, CmsgHdr.validUdpGroSegmentSize(0xFFFF));
+        assertEquals(0, CmsgHdr.validUdpGroSegmentSize(0));
+        assertEquals(0, CmsgHdr.validUdpGroSegmentSize(-1));
+        assertEquals(0, CmsgHdr.validUdpGroSegmentSize(0x10000));
+        assertEquals(0, CmsgHdr.validUdpGroSegmentSize(Integer.MAX_VALUE));
+    }
 
     @Test
     public void singleFdIsAccepted() {

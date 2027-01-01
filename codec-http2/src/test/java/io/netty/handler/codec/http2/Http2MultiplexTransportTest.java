@@ -66,7 +66,6 @@ import io.netty.util.concurrent.FutureListener;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -364,14 +363,12 @@ public class Http2MultiplexTransportTest {
         testSslException(SslProvider.OPENSSL, true);
     }
 
-    @Disabled("JDK SSLEngine does not produce an alert")
     @Test
     @Timeout(value = 5000L, unit = MILLISECONDS)
     public void testSSLExceptionJDKTLSv12() throws Exception {
         testSslException(SslProvider.JDK, false);
     }
 
-    @Disabled("JDK SSLEngine does not produce an alert")
     @Test
     @Timeout(value = 5000L, unit = MILLISECONDS)
     public void testSSLExceptionJDKTLSv13() throws Exception {
