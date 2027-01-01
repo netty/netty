@@ -16,7 +16,6 @@
 package io.netty.channel;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.ThreadAwareExecutor;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -29,12 +28,14 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public class SingleThreadIoEventLoopTest {
 
@@ -185,34 +186,82 @@ public class SingleThreadIoEventLoopTest {
         }
     }
 
-    @Disabled("This test is flaky and will often stall the build")
     @Test
+    @Timeout(60)
     void testSuspendingWhileRegistrationActive() throws Exception {
         TestThreadFactory threadFactory = new TestThreadFactory();
-        EventLoop loop = new SingleThreadIoEventLoop(null, threadFactory,
-                eventLoop -> new TestIoHandler(eventLoop) {
+        AtomicInteger runs = new AtomicInteger();
+        TestIoHandler[] handlers = new TestIoHandler[1];
+        EventLoop loop = new SingleThreadIoEventLoop(null, threadFactory, new IoHandlerFactory() {
             @Override
-            public boolean isCompatible(Class<? extends IoHandle> handleType) {
+            public IoHandler newHandler(ThreadAwareExecutor executor) {
+                return handlers[0] = new TestIoHandler(executor) {
+                    @Override
+                    public boolean isCompatible(Class<? extends IoHandle> handleType) {
+                        return true;
+                    }
+
+                    @Override
+                    public int run(IoHandlerContext context) {
+                        runs.incrementAndGet();
+                        return super.run(context);
+                    }
+                };
+            }
+
+            @Override
+            public boolean isChangingThreadSupported() {
                 return true;
             }
         });
-        assertFalse(loop.isSuspended());
-        IoRegistration registration = loop.register(new TestIoHandle()).get();
-        Thread currentThread = threadFactory.threads.take();
-        assertTrue(currentThread.isAlive());
-        assertTrue(loop.trySuspend());
+        try {
+            assertFalse(loop.isSuspended());
+            IoRegistration registration = loop.register(new TestIoHandle()).get();
+            Thread currentThread = threadFactory.threads.take();
+            assertTrue(currentThread.isAlive());
 
-        // Still should be alive as until the registration is cancelled we can not suspend the loop.
-        assertTrue(currentThread.isAlive());
+            // Wait until the event loop is blocked in the IoHandler and consumed all wakeups, then request the
+            // suspension and wait until the event loop either went back to blocking or stopped.
+            awaitCondition(() -> !currentThread.isAlive() || isBlocked(handlers[0]));
+            assertTrue(currentThread.isAlive());
+            int runsBeforeSuspend = runs.get();
+            assertTrue(loop.trySuspend());
+            awaitCondition(() -> !currentThread.isAlive() ||
+                    runs.get() != runsBeforeSuspend && isBlocked(handlers[0]));
 
-        registration.cancel();
-        assertFalse(registration.isValid());
+            // Still should be alive as until the registration is cancelled we can not suspend the loop.
+            assertTrue(currentThread.isAlive());
 
-        // The current thread should be able to die now.
-        currentThread.join();
+            // Cancel from the event loop, like a Channel does when it deregisters. TestIoHandler does not wake up the
+            // event loop on cancel(), so cancelling from another thread could leave it blocked forever.
+            // Submitting the task cancels the pending suspension, so request it again once the registration is gone.
+            loop.submit(() -> assertTrue(registration.cancel())).sync();
+            assertFalse(registration.isValid());
+            assertTrue(loop.trySuspend());
 
-        assertTrue(threadFactory.threads.isEmpty());
-        loop.shutdownGracefully();
+            // The current thread should be able to die now.
+            currentThread.join(TimeUnit.SECONDS.toMillis(10));
+            assertFalse(currentThread.isAlive(), "The event loop thread should have been suspended");
+            assertTrue(loop.isSuspended());
+            assertTrue(threadFactory.threads.isEmpty());
+        } finally {
+            loop.shutdownGracefully(0, 0, TimeUnit.SECONDS).await(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static boolean isBlocked(TestIoHandler handler) {
+        return handler.semaphore.hasQueuedThreads();
+    }
+
+    private static void awaitCondition(BooleanSupplier condition) {
+        // Busy-wait with a deadline, as @Timeout only interrupts the test thread and would not stop the loop.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() - deadline > 0) {
+                fail("Condition not met within 10 seconds");
+            }
+            Thread.yield();
+        }
     }
 
     @Test
