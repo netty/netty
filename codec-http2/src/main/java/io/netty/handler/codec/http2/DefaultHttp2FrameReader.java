@@ -448,6 +448,13 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
             final short weight = (short) (payload.readUnsignedByte() + 1);
             final int lenToRead = lengthWithoutTrailingPadding(payload.readableBytes(), padding);
 
+            if (flags.endOfHeaders()) {
+                // The header block is complete, so there is no need for a HeadersContinuation.
+                listener.onHeadersRead(ctx, headersStreamId, decodeHeaderBlock(payload, lenToRead),
+                        streamDependency, weight, exclusive, padding, flags.endOfStream());
+                return;
+            }
+
             // Create a handler that invokes the listener when the header block is complete.
             headersContinuation = new HeadersContinuation() {
                 @Override
@@ -470,6 +477,14 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
             // Process the initial fragment, invoking the listener's callback if end of headers.
             headersContinuation.processFragment(flags.endOfHeaders(), payload, lenToRead, listener);
             resetHeadersContinuationIfEnd(flags.endOfHeaders());
+            return;
+        }
+
+        if (flags.endOfHeaders()) {
+            // The header block is complete, so there is no need for a HeadersContinuation.
+            int len = lengthWithoutTrailingPadding(payload.readableBytes(), padding);
+            listener.onHeadersRead(ctx, headersStreamId, decodeHeaderBlock(payload, len), padding,
+                    flags.endOfStream());
             return;
         }
 
@@ -497,6 +512,24 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
         int len = lengthWithoutTrailingPadding(payload.readableBytes(), padding);
         headersContinuation.processFragment(flags.endOfHeaders(), payload, len, listener);
         resetHeadersContinuationIfEnd(flags.endOfHeaders());
+    }
+
+    /**
+     * Decodes a header block that is contained in a single frame, without copying or retaining it.
+     *
+     * @param payload the payload of the frame, positioned at the start of the header block.
+     * @param len the length of the header block, which excludes the trailing padding.
+     */
+    private Http2Headers decodeHeaderBlock(ByteBuf payload, int len) throws Http2Exception {
+        // Enforce the same limit as HeadersBlockBuilder.addFragment(...).
+        long maxHeaderListSizeGoAway = headersDecoder.configuration().maxHeaderListSizeGoAway();
+        if (len > maxHeaderListSizeGoAway) {
+            headerListSizeExceeded(maxHeaderListSizeGoAway);
+        }
+        // Exclude the trailing padding. The payload is a slice that only covers this frame, so this doesn't
+        // affect the following frames.
+        payload.writerIndex(payload.readerIndex() + len);
+        return headersDecoder.decodeHeaders(streamId, payload);
     }
 
     private void resetHeadersContinuationIfEnd(boolean endOfHeaders) {
@@ -552,6 +585,14 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
         final int pushPromiseStreamId = streamId;
         final int padding = readPadding(payload);
         final int promisedStreamId = readUnsignedInt(payload);
+
+        if (flags.endOfHeaders()) {
+            // The header block is complete, so there is no need for a HeadersContinuation.
+            int len = lengthWithoutTrailingPadding(payload.readableBytes(), padding);
+            listener.onPushPromiseRead(ctx, pushPromiseStreamId, promisedStreamId,
+                    decodeHeaderBlock(payload, len), padding);
+            return;
+        }
 
         // Create a handler that invokes the listener when the header block is complete.
         headersContinuation = new HeadersContinuation() {
