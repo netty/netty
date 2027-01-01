@@ -176,11 +176,7 @@ final class SslUtils {
         defaultCiphers.add("TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA");
         // AES256 requires JCE unlimited strength jurisdiction policy files.
         defaultCiphers.add("TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA");
-        // GCM (Galois/Counter Mode) requires JDK 8.
-        defaultCiphers.add("TLS_RSA_WITH_AES_128_GCM_SHA256");
-        defaultCiphers.add("TLS_RSA_WITH_AES_128_CBC_SHA");
-        // AES256 requires JCE unlimited strength jurisdiction policy files.
-        defaultCiphers.add("TLS_RSA_WITH_AES_256_CBC_SHA");
+        // No cipher suites with RSA key exchange (TLS_RSA_*), RFC 10015 forbids them for clients and servers.
 
         Collections.addAll(defaultCiphers, DEFAULT_TLSV13_CIPHER_SUITES);
 
