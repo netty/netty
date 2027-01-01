@@ -15,6 +15,7 @@
  */
 package io.netty.buffer;
 
+import io.netty.util.internal.PlatformDependent;
 import io.netty.util.internal.StringUtil;
 
 import java.io.IOException;
@@ -219,9 +220,14 @@ class ReadOnlyByteBufferBuf extends AbstractReferenceCountedByteBuf {
     protected ByteBuf getBytes(int index, byte[] dst, int dstIndex, int length, boolean internal) {
         checkDstIndex(index, length, dstIndex, dst.length);
 
-        final ByteBuffer tmpBuf = nioBuffer(internal);
-        tmpBuf.clear().position(index).limit(index + length);
-        tmpBuf.get(dst, dstIndex, length);
+        if (internal) {
+            final ByteBuffer tmpBuf = internalNioBuffer();
+            tmpBuf.clear().position(index).limit(index + length);
+            tmpBuf.get(dst, dstIndex, length);
+        } else {
+            // Doesn't need a duplicate on Java 13+, and doesn't change the position or limit of buffer.
+            PlatformDependent.absoluteGet(buffer, index, dst, dstIndex, length);
+        }
         return this;
     }
 

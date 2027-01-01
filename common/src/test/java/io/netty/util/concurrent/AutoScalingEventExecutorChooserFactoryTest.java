@@ -85,11 +85,13 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                 if (highLoad.get()) {
                     runAllTasks(TimeUnit.MILLISECONDS.toNanos(20));
                     long busyWorkStart = ticker().nanoTime();
-                    busyTask(35, TimeUnit.MILLISECONDS);
+                    // Be busy for most of the utilization window (50 ms in these tests), so the measured utilization
+                    // stays well above the scale up threshold of 0.7 even if the monitor runs a bit early or late.
+                    busyTask(45, TimeUnit.MILLISECONDS);
                     long busyWorkEnd = ticker().nanoTime();
                     reportActiveIoTime(busyWorkEnd - busyWorkStart);
                     try {
-                        Thread.sleep(10);
+                        Thread.sleep(5);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         break;
@@ -190,6 +192,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
                 }
             }
 
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (group.activeExecutorCount() < 3 && System.nanoTime() < deadline) {
                 Thread.sleep(50);
             }
@@ -330,6 +333,7 @@ public class AutoScalingEventExecutorChooserFactoryTest {
 
             activeExecutor.setHighLoad(true);
 
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (System.nanoTime() < deadline) {
                 List<AutoScalingUtilizationMetric> utilizationMetrics = group.executorUtilizations();
                 TestEventExecutor finalActiveExecutor = activeExecutor;
@@ -472,7 +476,8 @@ public class AutoScalingEventExecutorChooserFactoryTest {
             assertNotNull(pausedExecutor, "Did not find an executor which should have been paused.");
 
             // Wait a few cycles and ensure that the executor is now suspended
-            while (!pausedExecutor.isSuspended() && System.nanoTime() < deadline) {
+            final long suspendDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!pausedExecutor.isSuspended() && System.nanoTime() < suspendDeadline) {
                 Thread.sleep(timeWindowMs);
             }
             assertTrue(pausedExecutor.isSuspended(), "Executor that was paused after idle cycles was not suspended.");
@@ -573,6 +578,6 @@ public class AutoScalingEventExecutorChooserFactoryTest {
         for (EventExecutor executor : group) {
             executor.execute(startLatch::countDown);
         }
-        startLatch.await();
+        assertTrue(startLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for startLatch");
     }
 }

@@ -72,9 +72,8 @@ public class DefaultHttp2HeadersDecoder implements Http2HeadersDecoder, Http2Hea
      * @param validateHeaders {@code true} to validate headers are valid according to the RFC.
      * Validates both header name and header value.
      * @param maxHeaderListSize This is the only setting that can be configured before notifying the peer.
-     *  This is because <a href="https://tools.ietf.org/html/rfc7540#section-6.5.1">SETTINGS_MAX_HEADER_LIST_SIZE</a>
-     *  allows a lower than advertised limit from being enforced, and the default limit is unlimited
-     *  (which is dangerous).
+     *  <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     *  is initially unlimited, but the decoder may enforce a lower limit than it advertises.
      */
     public DefaultHttp2HeadersDecoder(boolean validateHeaders, long maxHeaderListSize) {
         this(validateHeaders, validateHeaders, new HpackDecoder(maxHeaderListSize));
@@ -87,9 +86,8 @@ public class DefaultHttp2HeadersDecoder implements Http2HeadersDecoder, Http2Hea
      * @param validateHeaderValues {@code true} to validate that header <em>values</em> are valid according to the RFC.
      * Since this is potentially expensive, it can be enabled separately from {@code validateHeaders}.
      * @param maxHeaderListSize This is the only setting that can be configured before notifying the peer.
-     *  This is because <a href="https://tools.ietf.org/html/rfc7540#section-6.5.1">SETTINGS_MAX_HEADER_LIST_SIZE</a>
-     *  allows a lower than advertised limit from being enforced, and the default limit is unlimited
-     *  (which is dangerous).
+     *  <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     *  is initially unlimited, but the decoder may enforce a lower limit than it advertises.
      */
     public DefaultHttp2HeadersDecoder(boolean validateHeaders, boolean validateHeaderValues, long maxHeaderListSize) {
         this(validateHeaders, validateHeaderValues, new HpackDecoder(maxHeaderListSize));
@@ -100,9 +98,8 @@ public class DefaultHttp2HeadersDecoder implements Http2HeadersDecoder, Http2Hea
      * @param validateHeaders {@code true} to validate headers are valid according to the RFC.
      * Validates both header name and header value.
      * @param maxHeaderListSize This is the only setting that can be configured before notifying the peer.
-     *  This is because <a href="https://tools.ietf.org/html/rfc7540#section-6.5.1">SETTINGS_MAX_HEADER_LIST_SIZE</a>
-     *  allows a lower than advertised limit from being enforced, and the default limit is unlimited
-     *  (which is dangerous).
+     *  <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2">SETTINGS_MAX_HEADER_LIST_SIZE</a>
+     *  is initially unlimited, but the decoder may enforce a lower limit than it advertises.
      * @param initialHuffmanDecodeCapacity Does nothing, do not use.
      */
     public DefaultHttp2HeadersDecoder(boolean validateHeaders, long maxHeaderListSize,

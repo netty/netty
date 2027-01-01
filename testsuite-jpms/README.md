@@ -41,6 +41,7 @@ historical reasons. They are listed below:
 * `io.netty.resolver`
 * `io.netty.resolver.dns`
 * `io.netty.resolver.dns.classes.macos`
+* `io.netty.resolver.dns.classes.windows`
 * `io.netty.tcnative.classes.openssl`
 * `io.netty.transport`
 * `io.netty.transport.classes.${transport}` (`native` omitted - reserved keyword in Java)

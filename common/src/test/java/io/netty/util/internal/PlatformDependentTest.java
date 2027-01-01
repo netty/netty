@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.JRE;
 
+import java.nio.ByteBuffer;
 import java.util.Random;
 import java.util.SplittableRandom;
 
@@ -29,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -201,6 +204,56 @@ public class PlatformDependentTest {
         assertNotEquals(0, PlatformDependent.directBufferAddress(buffer.buffer()));
         assertEquals(0, buffer.buffer().capacity());
         buffer.clean();
+    }
+
+    @Test
+    void testAbsoluteGetHeap() {
+        testAbsoluteGet(ByteBuffer.allocate(16), false);
+    }
+
+    @Test
+    void testAbsoluteGetDirect() {
+        testAbsoluteGet(ByteBuffer.allocateDirect(16), false);
+    }
+
+    @Test
+    void testAbsoluteGetReadOnly() {
+        testAbsoluteGet(ByteBuffer.allocateDirect(16), true);
+    }
+
+    private static void testAbsoluteGet(ByteBuffer backing, boolean readOnly) {
+        for (int i = 0; i < backing.capacity(); i++) {
+            backing.put(i, (byte) i);
+        }
+        ByteBuffer src = readOnly ? backing.asReadOnlyBuffer() : backing;
+        src.position(3).limit(14);
+        byte[] dst = new byte[8];
+        assertSame(src, PlatformDependent.absoluteGet(src, 2, dst, 1, 6));
+        assertArrayEquals(new byte[] { 0, 2, 3, 4, 5, 6, 7, 0 }, dst);
+        // The position and limit are not used and not changed.
+        assertEquals(3, src.position());
+        assertEquals(14, src.limit());
+
+        PlatformDependent.absoluteGet(src, 0, dst, 0, 0);
+        assertEquals(3, src.position());
+        assertEquals(14, src.limit());
+    }
+
+    @Test
+    void testAbsoluteGetOutOfBounds() {
+        ByteBuffer src = ByteBuffer.allocateDirect(16);
+        byte[] dst = new byte[8];
+        assertThrows(IndexOutOfBoundsException.class, () -> PlatformDependent.absoluteGet(src, 10, dst, 0, 8));
+        assertThrows(IndexOutOfBoundsException.class, () -> PlatformDependent.absoluteGet(src, 0, dst, 4, 8));
+        assertThrows(IndexOutOfBoundsException.class, () -> PlatformDependent.absoluteGet(src, -1, dst, 0, 1));
+        assertEquals(0, src.position());
+        assertEquals(16, src.limit());
+    }
+
+    @EnabledForJreRange(min = JRE.JAVA_13)
+    @Test
+    void testAbsoluteGetUsesByteBufferMethodOnJava13() {
+        assertTrue(PlatformDependent0.hasAbsoluteGetArrayMethod());
     }
 
     @EnabledForJreRange(min = JRE.JAVA_25)

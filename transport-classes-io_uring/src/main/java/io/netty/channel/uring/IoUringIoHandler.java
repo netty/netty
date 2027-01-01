@@ -62,27 +62,33 @@ public final class IoUringIoHandler implements IoHandler {
 
     private final AtomicBoolean eventfdAsyncNotify = new AtomicBoolean();
     private final AtomicInteger wakeupWriters = new AtomicInteger();
+    // Non-blocking, as we read it ourselves once the poll told us it's readable.
     private final FileDescriptor eventfd;
-    private final CleanableDirectBuffer eventfdReadBufCleanable;
-    private final ByteBuffer eventfdReadBuf;
-    private final long eventfdReadBufAddress;
+    // If true we use a multishot poll for the eventfd, otherwise we submit a new poll after each completion.
+    private final boolean eventfdPollMultishot;
+    // A zeroed __kernel_timespec for the IORING_OP_TIMEOUT that we link to the eventfd poll if the minimum wait time is
+    // used, see submitEventFdPoll(). null otherwise.
+    private final CleanableDirectBuffer timespecBuf;
     private final IoUringSharedIovArray iovArray;
     // See IoUringIoHandlerConfig.setMinWaitTimeout(...). 0 if disabled.
     private final int minWaitTimeoutMicros;
     private final long minWaitTimeoutNanos;
     private final int minWaitBatchSize;
-    private long eventfdReadSubmitted;
+    // Set while the poll for the eventfd is armed.
+    private boolean eventfdPollArmed;
+    // So we only log the first failed eventfd poll at warn level.
+    private boolean eventfdPollFailureLogged;
     private boolean eventFdClosing;
     private volatile boolean shuttingDown;
-    // Number of IOSQE_IO_DRAIN NOPs (submitted with RINGFD_TOKEN) for which we did not see the completion yet.
-    private int pendingDrains;
     private boolean closeCompleted;
+    private final long channelDrainTimeoutNanos;
+    private final long customHandleDrainTimeoutNanos;
+    private long remainingChannelDrainNanos;
     private final PendingOpMap pendingOps;
     private int nextRegistrationId = 1;
 
     private static final long INVALID_ID = 0;
     private static final long EVENTFD_TOKEN = PendingOpMap.token(1);
-    private static final long RINGFD_TOKEN = PendingOpMap.token(2);
     // Used for the IORING_OP_TIMEOUT that we link to the eventfd read if the minimum wait time is used.
     private static final long WAKEUP_TIMEOUT_TOKEN = PendingOpMap.token(3);
     // The tokens above must not be handed out by PendingOpMap.nextToken(), see PendingOpMap.FIRST_SEQUENCE. If you add
@@ -90,7 +96,6 @@ public final class IoUringIoHandler implements IoHandler {
     static final long MAX_INTERNAL_TOKEN_SEQUENCE = PendingOpMap.tokenSequence(WAKEUP_TIMEOUT_TOKEN);
     // A __kernel_timespec is two 64-bit fields.
     private static final int KERNEL_TIMESPEC_SIZE = 16;
-    private static final long DESTROY_DRAIN_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
 
     private final ThreadAwareExecutor executor;
 
@@ -102,6 +107,9 @@ public final class IoUringIoHandler implements IoHandler {
         IoUring.ensureAvailability();
         this.executor = requireNonNull(executor, "executor");
         requireNonNull(config, "config");
+        channelDrainTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(config.getChannelDrainTimeoutMillis());
+        customHandleDrainTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(config.getCustomHandleDrainTimeoutMillis());
+        remainingChannelDrainNanos = channelDrainTimeoutNanos;
         int setupFlags = Native.setupFlags(config.singleIssuer());
 
         //The default cq size is always twice the ringSize.
@@ -144,18 +152,21 @@ public final class IoUringIoHandler implements IoHandler {
 
         registrations = new IntObjectHashMap<>();
         pendingOps = new PendingOpMap(IoUring.DEFAULT_PENDING_OPS_INITIAL_CAPACITY);
-        eventfd = Native.newBlockingEventFd();
-        // The 8 bytes for the eventfd read are followed by a zeroed __kernel_timespec for the IORING_OP_TIMEOUT that
-        // we link to the read if the minimum wait time is used, see submitEventFdRead().
-        eventfdReadBufCleanable = Buffer.allocateDirectBufferWithNativeOrder(Long.BYTES + KERNEL_TIMESPEC_SIZE);
-        eventfdReadBuf = eventfdReadBufCleanable.buffer();
-        // The memory may not be zeroed, so set tv_sec and tv_nsec of the __kernel_timespec explicitly.
-        eventfdReadBuf.putLong(Long.BYTES, 0).putLong(Long.BYTES * 2, 0);
-        eventfdReadBufAddress = Buffer.memoryAddress(eventfdReadBuf);
+        eventfd = Native.newNonBlockingEventFd();
         iovArray = new IoUringSharedIovArray(IoUring.NUM_ELEMENTS_IOVEC);
         minWaitTimeoutMicros = config.minWaitTimeoutMicros();
         minWaitTimeoutNanos = TimeUnit.MICROSECONDS.toNanos(minWaitTimeoutMicros);
         minWaitBatchSize = config.getMinWaitBatchSize();
+        if (minWaitTimeoutMicros > 0) {
+            // See submitEventFdPoll() for why we can't use a multishot poll if the minimum wait time is used.
+            eventfdPollMultishot = false;
+            timespecBuf = Buffer.allocateDirectBufferWithNativeOrder(KERNEL_TIMESPEC_SIZE);
+            // The memory may not be zeroed, so set tv_sec and tv_nsec explicitly.
+            timespecBuf.buffer().putLong(0, 0).putLong(Long.BYTES, 0);
+        } else {
+            eventfdPollMultishot = config.eventFdPollMultishot();
+            timespecBuf = null;
+        }
     }
 
     @Override
@@ -178,8 +189,8 @@ public final class IoUringIoHandler implements IoHandler {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
         if (!completionQueue.hasCompletions() && context.canBlockUntilNextDeadline()) {
-            if (eventfdReadSubmitted == 0) {
-                submitEventFdRead();
+            if (!eventfdPollArmed) {
+                submitEventFdPoll();
             }
             long timeoutNanos = context.deadlineNanos() == -1 ? -1 : context.delayNanos(System.nanoTime());
             submitAndWait(submissionQueue, timeoutNanos);
@@ -299,23 +310,12 @@ public final class IoUringIoHandler implements IoHandler {
     private boolean handle(int res, int flags, long udata, ByteBuffer extraCqeData) {
         try {
             if (udata == EVENTFD_TOKEN) {
-                // We never cancel the eventfd read ourselves, but the kernel may still complete it with -ECANCELED
-                // (for example when the request was punted to io-wq and gets cancelled there). Anything else than
-                // a successful read means we submitted an invalid request.
-                assert res == Long.BYTES || res == Native.ERRNO_ECANCELED_NEGATIVE :
-                        "Unexpected result for eventfd read: " + res;
-                handleEventFdRead();
-                return false;
-            }
-            if (udata == RINGFD_TOKEN) {
-                // A NOP can't fail, anything else means we submitted an invalid request.
-                assert res == 0 : "Unexpected result for drain NOP: " + res;
-                pendingDrains--;
+                handleEventFdPoll(res, flags);
                 return false;
             }
             if (udata == WAKEUP_TIMEOUT_TOKEN) {
-                // Only there to wake us up, see submitEventFdRead(). It expires with -ETIME, or is cancelled with
-                // -ECANCELED if the read it is linked to failed. Anything else means we submitted an invalid request.
+                // Only there to wake us up, see submitEventFdPoll(). It expires with -ETIME, or is cancelled with
+                // -ECANCELED if the poll it is linked to failed. Anything else means we submitted an invalid request.
                 assert res == Native.ERRNO_ETIME_NEGATIVE || res == Native.ERRNO_ECANCELED_NEGATIVE :
                         "Unexpected result for wakeup timeout: " + res;
                 return false;
@@ -397,39 +397,66 @@ public final class IoUringIoHandler implements IoHandler {
         }
     }
 
-    private void handleEventFdRead() {
-        eventfdReadSubmitted = 0;
-        if (!eventFdClosing) {
+    private void handleEventFdPoll(int res, int flags) {
+        if ((flags & Native.IORING_CQE_F_MORE) == 0) {
+            // Either a single shot poll, or the multishot poll was terminated (for example because the completion
+            // queue overflowed). We need to submit a new one.
+            eventfdPollArmed = false;
+        }
+        if (eventFdClosing) {
+            // The eventfd is closed once the ring is closed, so there is no need to read it or poll it again.
+            return;
+        }
+        if (res < 0 && res != Native.ERRNO_ECANCELED_NEGATIVE) {
+            // This should not happen. Don't submit a new poll directly, as it might fail the same way again and so
+            // keep us busy here. run() submits a new one before it blocks the next time.
+            if (!eventfdPollFailureLogged) {
+                eventfdPollFailureLogged = true;
+                logger.warn("Unexpected result for eventfd poll: {}", res);
+            } else {
+                logger.debug("Unexpected result for eventfd poll: {}", res);
+            }
             eventfdAsyncNotify.set(false);
-            submitEventFdRead();
+            return;
+        }
+        // Read the eventfd ourselves, so the kernel never writes to our memory. This means that there is nothing we
+        // need to wait for when we destroy the ring. Read before we reset the flag: other threads only write after
+        // they set the flag, so the poll sees every write that happens once we reset it. The eventfd is non-blocking,
+        // so -EAGAIN just means that there was nothing to read.
+        Native.eventFdRead(eventfd.intValue());
+        eventfdAsyncNotify.set(false);
+        if (!eventfdPollArmed) {
+            submitEventFdPoll();
         }
     }
 
-    private void submitEventFdRead() {
+    private void submitEventFdPoll() {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
         if (minWaitTimeoutMicros > 0) {
-            // While we wait for a batch of completions, the completion of the eventfd read alone does not wake us up
+            // While we wait for a batch of completions, the completion of the eventfd poll alone does not wake us up
             // before the minimum wait time expired. As wakeup() must make us return as soon as possible, for example
             // because a task was scheduled from another thread that needs to run before the minimum wait time expired,
-            // we link an IORING_OP_TIMEOUT with a timeout of 0 to the read. It is only started once the read completed,
+            // we link an IORING_OP_TIMEOUT with a timeout of 0 to the poll. It is only started once the poll completed,
             // and the expiry of a timeout always wakes up the waiter, no matter how many completions it waits for
-            // (see io_should_wake(...) in the kernel). As the read is linked, the kernel also doesn't use a lazy wakeup
+            // (see io_should_wake(...) in the kernel). As the poll is linked, the kernel also doesn't use a lazy wakeup
             // for it, so it completes and starts the timeout right away.
             //
-            // Linking batchSize - 1 NOPs to the read would also work, but would need batchSize - 1 submissions and
+            // This is why we use a single shot poll if the minimum wait time is used: the link is only followed once
+            // the poll terminated, which a multishot poll does not do after each completion.
+            //
+            // Linking batchSize - 1 NOPs to the poll would also work, but would need batchSize - 1 submissions and
             // completions for every wakeup, and may not even fit in the submission queue. The timeout needs just one.
             //
             // If the eventfd was written to just before we block, the kernel may start the timeout before it begins
             // to wait, and it may expire before the kernel remembers how many timeouts expired so far. We then only
             // wake up once the minimum wait time expired, like without the timeout. This needs a very small window,
             // and is still bounded by the minimum wait time.
-            eventfdReadSubmitted = submissionQueue.addEventFdReadWithLinkedTimeout(
-                    eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN,
-                    eventfdReadBufAddress + Long.BYTES, WAKEUP_TIMEOUT_TOKEN);
+            submissionQueue.addEventFdPollWithLinkedTimeout(eventfd.intValue(), EVENTFD_TOKEN,
+                    Buffer.memoryAddress(timespecBuf.buffer()), WAKEUP_TIMEOUT_TOKEN);
         } else {
-            eventfdReadSubmitted = submissionQueue.addEventFdRead(
-                    eventfd.intValue(), eventfdReadBufAddress, 0, 8, EVENTFD_TOKEN);
+            submissionQueue.addEventFdPoll(eventfd.intValue(), eventfdPollMultishot, EVENTFD_TOKEN);
         }
+        eventfdPollArmed = true;
     }
 
     private void submitAndWait(SubmissionQueue submissionQueue, long timeoutNanos) {
@@ -475,94 +502,92 @@ public final class IoUringIoHandler implements IoHandler {
             registration.close();
         }
 
-        // Write to the eventfd to ensure that if we submitted a read for the eventfd we will see the completion event.
-        Native.eventFdWrite(eventfd.intValue(), 1L);
+        submitAndClearNow(submissionQueue);
+        processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
 
-        // Ensure all previously submitted IOs get to complete before tearing down everything.
-        submitDrain(submissionQueue);
-
-        // Submit everything and wait until we could drain i.
-        submissionQueue.submitAndGet();
-
-        while (completionQueue.hasCompletions()) {
-            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
-            if (submissionQueue.count() > 0) {
-                submissionQueue.submitAndGetNow();
+        // Let closeNow() enqueue deregistration while the event loop still accepts tasks. Share one
+        // budget across all channels and calls to prepareToDestroy(), excluding time between calls.
+        long startNanos = System.nanoTime();
+        for (DefaultIoUringIoRegistration registration : copy) {
+            while (registration.isCloseDelayed()) {
+                long remainingNanos = remainingDrainNanos(startNanos, remainingChannelDrainNanos);
+                if (remainingNanos == 0) {
+                    remainingChannelDrainNanos = 0;
+                    return;
+                }
+                submitAndWaitWithTimeout(submissionQueue, remainingNanos);
+                processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
             }
         }
+        remainingChannelDrainNanos = remainingDrainNanos(startNanos, remainingChannelDrainNanos);
     }
 
     @Override
     public void destroy() {
+        closeEventFd();
+        drain(true, remainingChannelDrainNanos);
+        // Only custom handles can extend the wait beyond the channel deadline.
+        drain(false, customHandleDrainTimeoutNanos);
+        // The last completion in either drain may have queued a CLOSE. Submit it and reap ready CQEs
+        // without waiting. Late completions can still prevent this best-effort pass from releasing all resources.
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
-        CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
-        drainEventFd();
-        // Try to drain all the IO from the queue first, but only wait for 200 milliseconds on this.
-        // The drain submitted by prepareToDestroy() may also still be pending, we wait for all of them.
-        //
-        // We don't use an IORING_OP_LINK_TIMEOUT that is linked to the drain NOP here: the NOP is only issued once all
-        // previous requests completed, and the linked timeout is only armed when the NOP is issued. So it would not
-        // limit how long we wait for the drain at all.
-        submitDrain(submissionQueue);
-        long deadlineNanos = System.nanoTime() + DESTROY_DRAIN_TIMEOUT_NANOS;
-        long remainingNanos = DESTROY_DRAIN_TIMEOUT_NANOS;
-        do {
-            submitAndWaitWithTimeout(submissionQueue, remainingNanos);
-            completionQueue.process(completionCallback);
-            remainingNanos = deadlineNanos - System.nanoTime();
-        } while (pendingDrains > 0 && remainingNanos > 0);
+        submitAndClearNow(submissionQueue);
+        processCompletionsAndHandleOverflow(submissionQueue, ringBuffer.ioUringCompletionQueue(), completionCallback);
         for (IoUringBufferRing ioUringBufferRing : registeredIoUringBufferRing.values()) {
             ioUringBufferRing.close();
         }
         completeRingClose();
     }
 
-    private void submitDrain(SubmissionQueue submissionQueue) {
-        submissionQueue.addNop((byte) Native.IOSQE_IO_DRAIN, RINGFD_TOKEN);
-        pendingDrains++;
+    private static long remainingDrainNanos(long startNanos, long timeoutNanos) {
+        // submitAndWaitWithTimeout expects exactly -1 for an unbounded wait, even after converting ms to ns.
+        return timeoutNanos < 0 ? -1 : Math.max(0, timeoutNanos - (System.nanoTime() - startNanos));
     }
 
-    // We need to prevent the race condition where a wakeup event is submitted to a file descriptor that has
-    // already been freed (and potentially reallocated by the OS). Because submitted events is gated on the
-    // `eventfdAsyncNotify` flag we can close the gate but may need to read any outstanding events that have
-    // (or will) be written.
-    private void drainEventFd() {
-        CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+    private void drain(boolean channels, long timeoutNanos) {
         SubmissionQueue submissionQueue = ringBuffer.ioUringSubmissionQueue();
+        CompletionQueue completionQueue = ringBuffer.ioUringCompletionQueue();
+        long startNanos = System.nanoTime();
+        while (needsDrain(channels)) {
+            long remainingNanos = remainingDrainNanos(startNanos, timeoutNanos);
+            // Even with no time left, submit queued closes and reap any ready completions once.
+            submitAndWaitWithTimeout(submissionQueue, remainingNanos);
+            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
+            if (remainingNanos == 0) {
+                for (DefaultIoUringIoRegistration registration : registrations.values()) {
+                    if (registration.needsDrain(channels)) {
+                        registration.warnDrainTimeout();
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    private boolean needsDrain(boolean channels) {
+        for (DefaultIoUringIoRegistration registration : registrations.values()) {
+            if (registration.needsDrain(channels)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Stop other threads from waking us up. The wakeup gate makes sure that no other thread still sends a wakeup once
+    // we close the ring and the eventfd, as their fd numbers may be reused.
+    //
+    // The kernel never writes to our memory for the eventfd poll, so there is nothing we need to wait for here and
+    // we can keep the poll armed until we close the ring, which makes the kernel cancel it. Completions that still
+    // arrive until then are ignored, see handleEventFdPoll().
+    private void closeEventFd() {
         assert !eventFdClosing;
         eventFdClosing = true;
-        boolean eventPending = eventfdAsyncNotify.getAndSet(true);
-        if (eventPending) {
-            // There is an event that has been or will be written by another thread, so we must wait for the event.
-            // Make sure we're actually listening for writes to the event fd.
-            if (eventfdReadSubmitted == 0) {
-                submitEventFdRead();
-            }
-        } else if (eventfdReadSubmitted != 0) {
-            // `eventfdAsyncNotify` will never transition back to false, thus no other thread will write to the
-            // eventfd anymore. Write to it ourselves so the pending read is guaranteed to complete.
-            Native.eventFdWrite(eventfd.intValue(), 1L);
-        }
-        // Wait for the completion of the eventfd read before eventfdReadBuf is freed. Cancelling the read is not
-        // enough: the kernel may run it in an io-wq worker (for example when it was submitted while an
-        // IOSQE_IO_DRAIN request was in flight), which copies into eventfdReadBuf independently of this thread, may
-        // already be executing, and is not stopped by closing the ring.
-        // As eventFdClosing is set, handleEventFdRead() will not submit another read.
-        // See https://github.com/netty/netty/issues/18483
-        while (eventfdReadSubmitted != 0) {
-            submissionQueue.submitAndGet();
-            processCompletionsAndHandleOverflow(submissionQueue, completionQueue, completionCallback);
-        }
+        eventfdAsyncNotify.set(true);
     }
 
     // Visible for testing.
-    boolean isEventFdReadPending() {
-        return eventfdReadSubmitted != 0;
-    }
-
-    // Visible for testing.
-    int pendingDrains() {
-        return pendingDrains;
+    boolean isEventFdPollArmed() {
+        return eventfdPollArmed;
     }
 
     private void completeRingClose() {
@@ -578,7 +603,9 @@ public final class IoUringIoHandler implements IoHandler {
         } catch (IOException e) {
             logger.warn("Failed to close eventfd", e);
         }
-        eventfdReadBufCleanable.clean();
+        if (timespecBuf != null) {
+            timespecBuf.clean();
+        }
         iovArray.release();
     }
 
@@ -720,6 +747,33 @@ public final class IoUringIoHandler implements IoHandler {
             return true;
         }
 
+        boolean isCloseDelayed() {
+            return needsDrain(true) && !((AbstractIoUringChannel.AbstractUringUnsafe) handle).canCloseNow();
+        }
+
+        boolean needsDrain(boolean channels) {
+            return outstandingCompletions > 0 &&
+                    channels == (handle instanceof AbstractIoUringChannel.AbstractUringUnsafe);
+        }
+
+        void warnDrainTimeout() {
+            if (!logger.isWarnEnabled()) {
+                return;
+            }
+            long timeoutNanos;
+            Object details;
+            if (handle instanceof AbstractIoUringChannel.AbstractUringUnsafe) {
+                timeoutNanos = channelDrainTimeoutNanos;
+                details = ((AbstractIoUringChannel.AbstractUringUnsafe) handle).describePendingOperations();
+            } else {
+                timeoutNanos = customHandleDrainTimeoutNanos;
+                details = handle;
+            }
+            logger.warn("Timed out after {} ms draining io_uring (registrationId={}, outstandingCompletions={}). " +
+                            "File descriptors or other resources may leak. {}",
+                    TimeUnit.NANOSECONDS.toMillis(timeoutNanos), id, outstandingCompletions, details);
+        }
+
         private void tryRemove() {
             if (outstandingCompletions > 0) {
                 // We have some completions outstanding, we will remove the id <-> registration mapping
@@ -749,13 +803,15 @@ public final class IoUringIoHandler implements IoHandler {
 
         void handle(int res, int flags, byte op, long userData, ByteBuffer extraCqeData) {
             event.update(res, flags, op, userData, extraCqeData);
-            handle.handle(this, event);
-            // Only decrement outstandingCompletions if IORING_CQE_F_MORE is not set as otherwise we know that we will
-            // receive more completions for the initial request.
-            if ((flags & Native.IORING_CQE_F_MORE) == 0 && --outstandingCompletions == 0 && removeLater) {
-                // No more outstanding completions, remove the registration now.
-                removeLater = false;
-                remove();
+            try {
+                handle.handle(this, event);
+            } finally {
+                // Count each SQE once, after the callback has had a chance to submit CLOSE. Multishot
+                // requests and zero-copy writes can produce several CQEs before the one without F_MORE.
+                if ((flags & Native.IORING_CQE_F_MORE) == 0 && --outstandingCompletions == 0 && removeLater) {
+                    removeLater = false;
+                    remove();
+                }
             }
         }
     }
@@ -783,7 +839,7 @@ public final class IoUringIoHandler implements IoHandler {
                 }
             } while (!wakeupWriters.compareAndSet(s, s + 1));
             try {
-                // write to the eventfd which will then trigger an eventfd read completion.
+                // write to the eventfd which will then trigger an eventfd poll completion.
                 Native.eventFdWrite(eventfd.intValue(), 1L);
             } finally {
                 wakeupWriters.decrementAndGet();
