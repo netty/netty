@@ -167,6 +167,36 @@
         <argLine.common>-XX:+AllowRedefinitionToAddDeleteMethods -XX:+EnableDynamicAgentLoading</argLine.common>
       </properties>
     </profile>
+    <profile>
+      <!-- mmap(2) regions need native access (LinuxMmapLinker), which the default execution does not give. -->
+      <id>pagestore-mmap-tests</id>
+      <activation>
+        <jdk>[25,)</jdk>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>test-pagestore-mmap</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <test>PageStoreBlockHoundTest</test>
+                  <forkedProcessTimeoutInSeconds>180</forkedProcessTimeoutInSeconds>
+                  <systemPropertyVariables>
+                    <pagestore.test.nativeAccess>true</pagestore.test.nativeAccess>
+                  </systemPropertyVariables>
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.noUnsafe} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} -Dio.netty.bootstrap.extensions=serviceload -Dio.netty.eventLoopThreads=2 --enable-native-access=ALL-UNNAMED</argLine>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
   </profiles>
 
   <properties>
@@ -190,6 +220,12 @@
       <groupId>${project.groupId}</groupId>
       <artifactId>netty-handler</artifactId>
       <version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty-incubator-allocator</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>${project.groupId}</groupId>

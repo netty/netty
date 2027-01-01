@@ -1,0 +1,71 @@
+[
+  {
+    "name": "io.netty.incubator.allocator.AdaptiveByteBufAllocator",
+    "methods": [
+      {
+        "name": "<init>",
+        "parameterTypes": []
+      }
+    ]
+  },
+  {
+    "name": "io.netty.incubator.allocator.AdaptivePoolingAllocator",
+    "fields": [
+      {
+        "name": "stripes"
+      },
+      {
+        "name": "abandoned"
+      }
+    ]
+  },
+  {
+    "name": "io.netty.incubator.allocator.Chunk",
+    "fields": [
+      {
+        "name": "pendingNext"
+      }
+    ]
+  },
+  {
+    "name": "io.netty.incubator.allocator.Heap$PendingChunks",
+    "fields": [
+      {
+        "name": "head"
+      }
+    ]
+  },
+  {
+    "name": "io.netty.incubator.allocator.SlotFreeList",
+    "fields": [
+      {
+        "name": "remoteFreeList"
+      }
+    ]
+  },
+  {
+    "name": "io.netty.incubator.allocator.PageStore",
+    "fields": [
+      {
+        "name": "purging"
+      },
+      {
+        "name": "purgeState"
+      },
+      {
+        "name": "purgeFailures"
+      }
+    ]
+  },
+  {
+    "name": "io.netty.incubator.allocator.Segment",
+    "fields": [
+      {
+        "name": "free"
+      },
+      {
+        "name": "committed"
+      }
+    ]
+  }
+]

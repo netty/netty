@@ -42,6 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
+      fail-fast: false
       matrix:
         include:
           - setup: linux-x86_64-java11
@@ -50,6 +51,11 @@ jobs:
           - setup: linux-x86_64-java11-boringssl-snapshot
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
             docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-boringssl-snapshot"
+          # Every module on the page store as the default allocator, with leak detection. A pull request runs all of them
+          # only when it changes the page store itself.
+          - setup: linux-x86_64-java25-pagestore
+            docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.25.yaml build"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.25.yaml run build-leak-pagestore"
 
     name: ${{ matrix.setup }}
     permissions:
@@ -99,11 +105,19 @@ jobs:
       - name: Build docker image
         run: docker compose ${{ matrix.docker-compose-build }}
 
-      - name: Build project without leak detection
+      - name: Build project
         run: docker compose ${{ matrix.docker-compose-run }} | tee build.output
 
       - name: Checking for test failures
         run: ./.github/scripts/check_build_result.sh build.output
+
+      - name: Checking for detected leak
+        if: ${{ endsWith(matrix.setup, '-pagestore') }}
+        run: ./.github/scripts/check_leak.sh build.output
+
+      - name: Checking that the page store was the default allocator
+        if: ${{ endsWith(matrix.setup, '-pagestore') }}
+        run: ./.github/scripts/check_pagestore.sh build.output
 
       - name: print JVM thread dumps when cancelled
         uses: ./.github/actions/thread-dump-jvms

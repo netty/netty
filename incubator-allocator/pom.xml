@@ -1,0 +1,544 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ~ Copyright 2026 The Netty Project
+  ~
+  ~ The Netty Project licenses this file to you under the Apache License,
+  ~ version 2.0 (the "License"); you may not use this file except in compliance
+  ~ with the License. You may obtain a copy of the License at:
+  ~
+  ~   https://www.apache.org/licenses/LICENSE-2.0
+  ~
+  ~ Unless required by applicable law or agreed to in writing, software
+  ~ distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+  ~ WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+  ~ License for the specific language governing permissions and limitations
+  ~ under the License.
+  -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/maven-v4_0_0.xsd">
+
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.netty</groupId>
+    <artifactId>netty-parent</artifactId>
+    <version>4.2.23.Final-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>netty-incubator-allocator</artifactId>
+  <packaging>jar</packaging>
+
+  <name>Netty/Incubator/Allocator</name>
+
+  <properties>
+    <javaModuleName>io.netty.incubator.allocator</javaModuleName>
+    <!-- The classes of the whole-module executions; the focused ones name their own. -->
+    <pagestore.tests.common>**/AdaptiveByteBufAllocatorTest.java, **/PageStoreAccountingTest.java, **/PageStoreBufferIntegrityTest.java, **/PageStoreCrossThreadTest.java, **/PageStoreEventLoopSuspensionTest.java, **/PageStoreIndexOfTest.java, **/PageStoreJfrBufferEventTest.java, **/PageStoreJfrEventShapeTest.java, **/PageStoreJfrTest.java, **/PageStoreMmapTest.java, **/PageStoreLoopCleanupTest.java, **/PageStorePurgeTaskTest.java, **/PageStoreAfterUnlockTest.java</pagestore.tests.common>
+    <!-- What reads and writes memory: the ones that Unsafe changes. -->
+    <pagestore.tests.unsafe>**/AdaptiveByteBufAllocatorTest.java, **/PageStoreAccountingTest.java, **/PageStoreBufferIntegrityTest.java, **/PageStoreIndexOfTest.java, **/PageStoreBigEndianDirectByteBufTest.java</pagestore.tests.unsafe>
+    <!-- Ends a forked JVM that hangs, such as one stuck in a deadlock the tests are there to find. -->
+    <pagestore.forkTimeoutSeconds>180</pagestore.forkTimeoutSeconds>
+    <pagestore.tests.lowMemory>**/PageStoreLowMemoryTest.java, **/PageStoreAccountingTest.java, **/PageStoreCrossThreadTest.java, **/PageStoreJfrBufferEventTest.java, **/PageStorePurgeTaskTest.java</pagestore.tests.lowMemory>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty-common</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty-buffer</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.projectreactor.tools</groupId>
+      <artifactId>blockhound</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty-jfr-stub</artifactId>
+      <version>${project.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty-ffm-stub</artifactId>
+      <version>${project.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty-buffer</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
+      <artifactId>netty-testsuite-common</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter-api</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter-engine</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter-params</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>ch.qos.logback</groupId>
+      <artifactId>logback-classic</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <profiles>
+    <!-- The executions that link mmap(2): they need native access and Java 23+ (LinuxMmapLinker).
+         Active from Java 25, the LTS that CI runs; on any JDK from 23 with -Ppagestore-mmap-tests. -->
+    <profile>
+      <id>pagestore-mmap-tests</id>
+      <activation>
+        <jdk>[25,)</jdk>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <!-- The default execution does not link mmap(2): these two do, the second with Unsafe on. The long
+                   purgeDelay keeps the purge from freeing memory that a test expects to be held. -->
+              <execution>
+                <id>test-mmap</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>${pagestore.tests.common}</include>
+                  </includes>
+                  <systemPropertyVariables>
+                    <io.netty.allocator.pagestore.lowMemory>false</io.netty.allocator.pagestore.lowMemory>
+                    <pagestore.test.nativeAccess>true</pagestore.test.nativeAccess>
+                    <io.netty.allocator.pagestore.purgeDelay>600000</io.netty.allocator.pagestore.purgeDelay>
+                  </systemPropertyVariables>
+                  <!-- Give native access to unnamed modules, which will be the case with how the tests are run. -->
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=deny</argLine>
+                </configuration>
+              </execution>
+              <execution>
+                <id>test-mmap-unsafe</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>${pagestore.tests.unsafe}</include>
+                  </includes>
+                  <systemPropertyVariables>
+                    <io.netty.allocator.pagestore.lowMemory>false</io.netty.allocator.pagestore.lowMemory>
+                    <pagestore.test.nativeAccess>true</pagestore.test.nativeAccess>
+                    <io.netty.allocator.pagestore.purgeDelay>600000</io.netty.allocator.pagestore.purgeDelay>
+                  </systemPropertyVariables>
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow</argLine>
+                </configuration>
+              </execution>
+              <!-- Native access, but -Dio.netty.allocator.pagestore.mmap=false: direct regions are malloc'd segments
+                   although mmap(2) could be linked. -->
+              <execution>
+                <id>test-mmap-off</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <test>PageStoreMmapTest</test>
+                  <!-- A -Dio.netty.allocator.pagestore.mmap=true on the command line must not turn its off-case into
+                       a skip. -->
+                  <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+                  <systemPropertyVariables>
+                    <io.netty.allocator.pagestore.mmap>false</io.netty.allocator.pagestore.mmap>
+                    <pagestore.test.nativeAccess>true</pagestore.test.nativeAccess>
+                  </systemPropertyVariables>
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=deny</argLine>
+                </configuration>
+              </execution>
+              <!-- mmap by default but with no regions: they are malloc'd segments all the same. -->
+              <execution>
+                <id>test-mmap-region-zero</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <test>PageStoreMmapTest</test>
+                  <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+                  <systemPropertyVariables>
+                    <io.netty.allocator.pagestore.segmentRegionSize>0</io.netty.allocator.pagestore.segmentRegionSize>
+                    <pagestore.test.nativeAccess>true</pagestore.test.nativeAccess>
+                  </systemPropertyVariables>
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=deny</argLine>
+                </configuration>
+              </execution>
+              <!-- Low-memory mode is read when the class loads, so it has a JVM of its own. -->
+              <execution>
+                <id>test-low-memory-mmap</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>${pagestore.tests.lowMemory}, **/PageStoreBufferIntegrityTest.java, **/PageStoreMmapTest.java</include>
+                  </includes>
+                  <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+                  <systemPropertyVariables>
+                    <io.netty.allocator.pagestore.lowMemory>true</io.netty.allocator.pagestore.lowMemory>
+                    <pagestore.test.lowMemoryExecution>true</pagestore.test.lowMemoryExecution>
+                    <pagestore.test.nativeAccess>true</pagestore.test.nativeAccess>
+                    <io.netty.allocator.pagestore.purgeDelay>600000</io.netty.allocator.pagestore.purgeDelay>
+                  </systemPropertyVariables>
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=deny</argLine>
+                </configuration>
+              </execution>
+              <!-- The same with the property that keeps the threads' own heaps, which then serve the spans too. -->
+              <execution>
+                <id>test-low-memory-thread-local-heaps-mmap</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <includes>
+                    <include>${pagestore.tests.lowMemory}, **/PageStoreBufferIntegrityTest.java, **/PageStoreMmapTest.java, **/PageStoreEventLoopSuspensionTest.java, **/PageStoreLoopCleanupTest.java</include>
+                  </includes>
+                  <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+                  <systemPropertyVariables>
+                    <io.netty.allocator.pagestore.lowMemory>true</io.netty.allocator.pagestore.lowMemory>
+                    <io.netty.allocator.pagestore.disableThreadLocalMagazinesOnLowMemory>false</io.netty.allocator.pagestore.disableThreadLocalMagazinesOnLowMemory>
+                    <pagestore.test.lowMemoryExecution>true</pagestore.test.lowMemoryExecution>
+                    <pagestore.test.nativeAccess>true</pagestore.test.nativeAccess>
+                    <io.netty.allocator.pagestore.purgeDelay>600000</io.netty.allocator.pagestore.purgeDelay>
+                  </systemPropertyVariables>
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=deny</argLine>
+                </configuration>
+              </execution>
+              <execution>
+                <id>test-direct-charge-mmap</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <test>DirectMemoryChargeTest</test>
+                  <!-- Give native access to unnamed modules, which will be the case with how the tests are run. -->
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=deny</argLine>
+                </configuration>
+              </execution>
+              <!-- Netty's counter limited to one region of four mapped segments, so that it refuses what the allocator
+                   commits. A JVM of its own for one test class. -->
+              <execution>
+                <id>test-netty-direct-limit</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <!-- Named, not included: a -Dtest on the command line would otherwise run its tests here. -->
+                  <test>NettyDirectMemoryLimitTest</test>
+                  <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+                  <systemPropertyVariables>
+                    <pagestore.test.nettyDirectLimit>true</pagestore.test.nettyDirectLimit>
+                  </systemPropertyVariables>
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=deny -Dio.netty.maxDirectMemory=16777216</argLine>
+                </configuration>
+              </execution>
+              <execution>
+                <id>test-mmap-counter-off-unsafe</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <test>PageStoreMmapCounterOffTest</test>
+                  <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+                  <systemPropertyVariables>
+                    <pagestore.test.mmapCounterOff>true</pagestore.test.mmapCounterOff>
+                  </systemPropertyVariables>
+                  <argLine>${argLine.common} ${argLine.printGC} ${argLine.leak} ${argLine.coverage} ${argLine.jni} ${argLine.java9} ${argLine.javaProperties} --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow -Dio.netty.maxDirectMemory=0 -XX:MaxDirectMemorySize=16m</argLine>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <!-- A JVM of its own for each of these tests: any other test that records initializes the Flight Recorder and
+         registers the events first. Active from Java 11, where Recording exists. -->
+    <profile>
+      <id>pagestore-jfr-lazy-tests</id>
+      <activation>
+        <jdk>[11,)</jdk>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>test-jfr-lazy</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <!-- Named, not included: a -Dtest on the command line would otherwise run its tests here. -->
+                  <test>PageStoreJfrLazyTest</test>
+                  <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+                  <systemPropertyVariables>
+                    <pagestore.test.jfrLazyExecution>true</pagestore.test.jfrLazyExecution>
+                  </systemPropertyVariables>
+                </configuration>
+              </execution>
+              <execution>
+                <id>test-jfr-first-events</id>
+                <goals>
+                  <goal>test</goal>
+                </goals>
+                <configuration>
+                  <test>PageStoreJfrFirstEventsTest</test>
+                  <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+                  <systemPropertyVariables>
+                    <pagestore.test.jfrFirstEventsExecution>true</pagestore.test.jfrFirstEventsExecution>
+                  </systemPropertyVariables>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+
+  <build>
+    <plugins>
+      <plugin>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <!-- The FFM compile-time stub lives in java.lang and must not be visible to Surefire's forked JVM. -->
+          <classpathDependencyExcludes>
+            <classpathDependencyExclude>io.netty:netty-ffm-stub</classpathDependencyExclude>
+          </classpathDependencyExcludes>
+          <forkedProcessTimeoutInSeconds>${pagestore.forkTimeoutSeconds}</forkedProcessTimeoutInSeconds>
+        </configuration>
+        <executions>
+          <execution>
+            <id>default-test</id>
+            <configuration>
+              <includes>
+                <include>${pagestore.tests.common}, **/PageStoreBigEndianDirectByteBufTest.java, **/PageStoreBigEndianHeapByteBufTest.java</include>
+              </includes>
+              <!-- Normal mode whatever the heap: low-memory mode has executions of its own. -->
+              <systemPropertyVariables>
+                <io.netty.allocator.pagestore.lowMemory>false</io.netty.allocator.pagestore.lowMemory>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <!-- ByteBufUtil picks its default allocator once, so the loader needs a JVM of its own. -->
+          <execution>
+            <id>test-allocator-type-pagestore</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <!-- Named, not included: a -Dtest on the command line would otherwise run its tests here. -->
+              <test>PageStoreDefaultAllocatorTest</test>
+              <!-- A -Dio.netty.allocator.type on the Maven command line (CI's leak job passes pooled) must not
+                   replace the value this execution tests. -->
+              <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+              <systemPropertyVariables>
+                <io.netty.allocator.type>pagestore</io.netty.allocator.type>
+                <pagestore.test.defaultAllocatorExecution>true</pagestore.test.defaultAllocatorExecution>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <!-- AbstractByteBuf reads checkAccessible once, so the released-buffer test needs a JVM of its own. -->
+          <execution>
+            <id>test-unchecked-access</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <!-- Named, not included: a -Dtest on the command line would otherwise run its tests with the
+                   check off, and tests of released buffers read freed memory. -->
+              <test>PageStoreReleasedBufferTest</test>
+              <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+              <systemPropertyVariables>
+                <io.netty.buffer.checkAccessible>false</io.netty.buffer.checkAccessible>
+                <pagestore.test.uncheckedAccessExecution>true</pagestore.test.uncheckedAccessExecution>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <!-- An allocator the finalizer frees, with a buffer never released: a failure crashes the JVM, so it has one
+               of its own. -->
+          <execution>
+            <id>test-finalizer</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <test>PageStoreFinalizerTest</test>
+              <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+              <systemPropertyVariables>
+                <pagestore.test.finalizerExecution>true</pagestore.test.finalizerExecution>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <!-- The size and delay properties are read once: one JVM each for values below, inside and above the ranges. -->
+          <execution>
+            <id>test-config-low</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <test>PageStoreConfigTest</test>
+              <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+              <systemPropertyVariables>
+                <pagestore.test.configExecution>true</pagestore.test.configExecution>
+                <io.netty.allocator.pagestore.segmentSize>1</io.netty.allocator.pagestore.segmentSize>
+                <io.netty.allocator.pagestore.segmentRegionSize>1</io.netty.allocator.pagestore.segmentRegionSize>
+                <io.netty.allocator.pagestore.heapSegmentSize>1</io.netty.allocator.pagestore.heapSegmentSize>
+                <io.netty.allocator.pagestore.purgeDelay>1</io.netty.allocator.pagestore.purgeDelay>
+                <pagestore.test.expect.segmentSize>2097152</pagestore.test.expect.segmentSize>
+                <pagestore.test.expect.segmentRegionSize>4194304</pagestore.test.expect.segmentRegionSize>
+                <pagestore.test.expect.heapSegmentSize>196608</pagestore.test.expect.heapSegmentSize>
+                <pagestore.test.expect.purgeDelayMillis>1000</pagestore.test.expect.purgeDelayMillis>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <execution>
+            <id>test-config-rounded</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <test>PageStoreConfigTest</test>
+              <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+              <systemPropertyVariables>
+                <pagestore.test.configExecution>true</pagestore.test.configExecution>
+                <io.netty.allocator.pagestore.segmentSize>3670016</io.netty.allocator.pagestore.segmentSize>
+                <io.netty.allocator.pagestore.segmentRegionSize>24117248</io.netty.allocator.pagestore.segmentRegionSize>
+                <io.netty.allocator.pagestore.heapSegmentSize>656360</io.netty.allocator.pagestore.heapSegmentSize>
+                <io.netty.allocator.pagestore.purgeDelay>5000</io.netty.allocator.pagestore.purgeDelay>
+                <pagestore.test.expect.segmentSize>4194304</pagestore.test.expect.segmentSize>
+                <pagestore.test.expect.segmentRegionSize>25165824</pagestore.test.expect.segmentRegionSize>
+                <pagestore.test.expect.heapSegmentSize>655360</pagestore.test.expect.heapSegmentSize>
+                <pagestore.test.expect.purgeDelayMillis>5000</pagestore.test.expect.purgeDelayMillis>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <execution>
+            <id>test-config-high</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <test>PageStoreConfigTest</test>
+              <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+              <systemPropertyVariables>
+                <pagestore.test.configExecution>true</pagestore.test.configExecution>
+                <io.netty.allocator.pagestore.segmentSize>2147483647</io.netty.allocator.pagestore.segmentSize>
+                <io.netty.allocator.pagestore.segmentRegionSize>2147483647</io.netty.allocator.pagestore.segmentRegionSize>
+                <io.netty.allocator.pagestore.heapSegmentSize>2147483647</io.netty.allocator.pagestore.heapSegmentSize>
+                <io.netty.allocator.pagestore.purgeDelay>100000000</io.netty.allocator.pagestore.purgeDelay>
+                <io.netty.allocator.pagestore.purgeWhenIdle>false</io.netty.allocator.pagestore.purgeWhenIdle>
+                <pagestore.test.expect.segmentSize>4194304</pagestore.test.expect.segmentSize>
+                <pagestore.test.expect.segmentRegionSize>268435456</pagestore.test.expect.segmentRegionSize>
+                <pagestore.test.expect.heapSegmentSize>4194304</pagestore.test.expect.heapSegmentSize>
+                <pagestore.test.expect.purgeDelayMillis>600000</pagestore.test.expect.purgeDelayMillis>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <!-- Low-memory mode is read when the class loads, so each mode needs a JVM of its own. -->
+          <execution>
+            <id>test-low-memory</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <includes>
+                <include>${pagestore.tests.lowMemory}</include>
+              </includes>
+              <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+              <systemPropertyVariables>
+                <io.netty.allocator.pagestore.lowMemory>true</io.netty.allocator.pagestore.lowMemory>
+                <pagestore.test.lowMemoryExecution>true</pagestore.test.lowMemoryExecution>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+          <!-- These tests fill Netty's counter: a JVM of their own, with the counter on. -->
+          <execution>
+            <id>test-direct-charge</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <test>DirectMemoryChargeTest, PageStoreReclaimEventTest</test>
+            </configuration>
+          </execution>
+          <execution>
+            <id>test-direct-charge-low-memory</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <test>DirectMemoryChargeTest</test>
+              <promoteUserPropertiesToSystemProperties>false</promoteUserPropertiesToSystemProperties>
+              <systemPropertyVariables>
+                <io.netty.allocator.pagestore.lowMemory>true</io.netty.allocator.pagestore.lowMemory>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.felix</groupId>
+        <artifactId>maven-bundle-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>generate-manifest</id>
+            <phase>process-classes</phase>
+            <goals>
+              <goal>manifest</goal>
+            </goals>
+            <configuration>
+              <instructions>
+                <Import-Package>
+                  <!-- JFR is available only in JDK9+ and is optional -->
+                  jdk.jfr;resolution:=optional,
+                  *
+                </Import-Package>
+              </instructions>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>io.github.dmlloyd.module-info</groupId>
+        <artifactId>module-info</artifactId>
+        <executions>
+          <execution>
+            <id>module-info</id>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+</project>

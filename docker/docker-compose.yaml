@@ -116,6 +116,21 @@ services:
       - NETTY_AFFECTED_MODULES
     command: /bin/bash -cl "./.github/scripts/mvn_affected.sh -B -ntp -Pboringssl,leak clean install -Dio.netty.testsuite.badHost=netty.io -Dxml.skip=true -Dio.netty.allocator.type=pooled -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
 
+  build-leak-pagestore:
+    <<: *common
+    command: /bin/bash -cl "./mvnw -B -ntp -Pleak clean install -Dio.netty.testsuite.badHost=netty.io -Dtcnative.classifier=linux-x86_64-fedora -Dxml.skip=true -Dio.netty.allocator.type=pagestore -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
+
+  # Same as "build-leak-pagestore" but only builds and tests the modules affected by a change, see
+  # "build-affected-only". When the page store changed, everything is built and tested on it. When a module it is built on
+  # changed (buffer, common, jfr-stub, ffm-stub, testsuite-common), the page store's own tests run too: it is not part of the affected
+  # modules otherwise. The other modules then run on it after the merge, see ci-build.yml.
+  build-leak-pagestore-affected-only:
+    <<: *common
+    environment:
+      - MAVEN_OPTS
+      - NETTY_AFFECTED_MODULES
+    command: /bin/bash -cl "if ./.github/scripts/affected_includes.sh incubator-allocator; then export NETTY_AFFECTED_MODULES=ALL; elif ./.github/scripts/affected_includes.sh buffer || ./.github/scripts/affected_includes.sh common || ./.github/scripts/affected_includes.sh jfr-stub || ./.github/scripts/affected_includes.sh ffm-stub || ./.github/scripts/affected_includes.sh testsuite-common; then export NETTY_AFFECTED_MODULES=$$NETTY_AFFECTED_MODULES,incubator-allocator; fi && ./.github/scripts/mvn_affected.sh -B -ntp -Pleak clean install -Dio.netty.testsuite.badHost=netty.io -Dtcnative.classifier=linux-x86_64-fedora -Dxml.skip=true -Dio.netty.allocator.type=pagestore -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true"
+
   build-boringssl-snapshot:
     <<: *common
     command: /bin/bash -cl "./mvnw -B -ntp -pl handler -Pboringssl-snapshot clean package -Dxml.skip=true -Dtcnative.classifier=linux-x86_64"
