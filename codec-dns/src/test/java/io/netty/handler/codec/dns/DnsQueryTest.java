@@ -179,7 +179,7 @@ public class DnsQueryTest {
 
     @ParameterizedTest
     @ValueSource(ints = { 1, 2, 4, 7 })
-    public void testZSurvivesEncodeAndDecode(int z) {
+    public void testZSurvivesEncodeAndDecode(int z) throws Exception {
         InetSocketAddress addr = SocketUtils.socketAddress("8.8.8.8", 53);
         EmbeddedChannel writeChannel = new EmbeddedChannel(new DatagramDnsQueryEncoder());
         EmbeddedChannel readChannel = new EmbeddedChannel(new DatagramDnsQueryDecoder());
