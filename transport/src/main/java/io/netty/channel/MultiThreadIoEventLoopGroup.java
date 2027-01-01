@@ -231,6 +231,22 @@ public class MultiThreadIoEventLoopGroup extends MultithreadEventLoopGroup imple
         }
     }
 
+    /**
+     * Sets the {@link SingleThreadEventLoop#setErrorHandler(EventLoopErrorHandler)} for all the
+     * {@link SingleThreadIoEventLoop}s managed by this group.
+     */
+    public void setErrorHandler(EventLoopErrorHandler handler) {
+        for (EventExecutor e: this) {
+            if (!(e instanceof SingleThreadIoEventLoop)) {
+                throw new UnsupportedOperationException("Only support by " +
+                    SingleThreadIoEventLoop.class.getSimpleName() + ": " + e);
+            }
+        }
+        for (EventExecutor e: this) {
+            ((SingleThreadIoEventLoop) e).setErrorHandler(handler);
+        }
+    }
+
     @Override
     public IoEventLoop next() {
         return (IoEventLoop) super.next();

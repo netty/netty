@@ -219,38 +219,49 @@ public class SingleThreadIoEventLoop extends SingleThreadEventLoop implements Io
         assert inEventLoop();
         ioHandler.initialize();
         boolean preparedToDestroy = false;
-        do {
-            final int ioRatio = this.ioRatio;
-            final long taskQuantumNs;
+        for (;;) {
+            try {
+                final int ioRatio = this.ioRatio;
+                final long taskQuantumNs;
 
-            // reset before calling runIo() which is responsible for calling reportActiveIoTime(...).
-            activeIoTimeNanos = -1;
-            runIo();
-            if (ioRatio == 100 || activeIoTimeNanos == -1) {
-                taskQuantumNs = maxTaskProcessingQuantumNs;
-            } else {
-                // Give tasks a budget proportional to the time just spent on IO, still bounded by the
-                // configured maximum so a burst of IO activity cannot starve the task queue indefinitely.
-                long quantum = Math.min(maxTaskProcessingQuantumNs, activeIoTimeNanos * (100 - ioRatio) / ioRatio);
-                if (quantum == 0) {
-                    // Ensure we always use a "deadline"
+                // reset before calling runIo() which is responsible for calling reportActiveIoTime(...).
+                activeIoTimeNanos = -1;
+                runIo();
+                if (ioRatio == 100 || activeIoTimeNanos == -1) {
                     taskQuantumNs = maxTaskProcessingQuantumNs;
                 } else {
-                    taskQuantumNs = quantum;
+                    // Give tasks a budget proportional to the time just spent on IO, still bounded by the
+                    // configured maximum so a burst of IO activity cannot starve the task queue indefinitely.
+                    long quantum = Math.min(maxTaskProcessingQuantumNs, activeIoTimeNanos * (100 - ioRatio) / ioRatio);
+                    if (quantum == 0) {
+                        // Ensure we always use a "deadline"
+                        taskQuantumNs = maxTaskProcessingQuantumNs;
+                    } else {
+                        taskQuantumNs = quantum;
+                    }
+                }
+                if (!preparedToDestroy && isShuttingDown()) {
+                    // Only call this once: confirmShutdown() keeps returning false for the whole quiet period, so we
+                    // would otherwise call it on every iteration. Registrations after this point are rejected in
+                    // registerForIo0, so a second call has nothing left to close.
+                    // Set the flag first, so that it is not called again either if it throws an Error that is handled.
+                    preparedToDestroy = true;
+                    ioHandler.prepareToDestroy();
+                }
+                // Now run tasks for the computed amount of time before trying to run IO again.
+                runAllTasks(taskQuantumNs);
+
+                // We should continue with our loop until we either confirmed a shutdown or we can suspend it.
+                if (confirmShutdown() || canSuspend()) {
+                    break;
+                }
+            } catch (Error e) {
+                // Not only IO can fail here, but also logging the exception of a task.
+                if (!handleError(e)) {
+                    throw e;
                 }
             }
-            if (!preparedToDestroy && isShuttingDown()) {
-                // Only call this once: confirmShutdown() keeps returning false for the whole quiet period, so we
-                // would otherwise call it on every iteration. Registrations after this point are rejected in
-                // registerForIo0, so a second call has nothing left to close.
-                ioHandler.prepareToDestroy();
-                preparedToDestroy = true;
-            }
-            // Now run tasks for the computed amount of time before trying to run IO again.
-            runAllTasks(taskQuantumNs);
-
-            // We should continue with our loop until we either confirmed a shutdown or we can suspend it.
-        } while (!confirmShutdown() && !canSuspend());
+        }
 
         if (isShuttingDown() && !preparedToDestroy) {
             // confirmShutdown() can return true without prepareToDestroy() having run, for example when

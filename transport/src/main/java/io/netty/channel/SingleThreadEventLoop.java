@@ -36,7 +36,10 @@ public abstract class SingleThreadEventLoop extends SingleThreadEventExecutor im
     protected static final int DEFAULT_MAX_PENDING_TASKS = Math.max(16,
             SystemPropertyUtil.getInt("io.netty.eventLoop.maxPendingTasks", Integer.MAX_VALUE));
 
+    private static volatile EventLoopErrorHandler defaultErrorHandler = EventLoopErrorHandler.RETHROW;
+
     private final Queue<Runnable> tailTasks;
+    private volatile EventLoopErrorHandler errorHandler;
 
     protected SingleThreadEventLoop(EventLoopGroup parent, ThreadFactory threadFactory, boolean addTaskWakesUp) {
         this(parent, threadFactory, addTaskWakesUp, DEFAULT_MAX_PENDING_TASKS, RejectedExecutionHandlers.reject());
@@ -96,6 +99,31 @@ public abstract class SingleThreadEventLoop extends SingleThreadEventExecutor im
                                     RejectedExecutionHandler rejectedExecutionHandler) {
         super(parent, executor, addTaskWakesUp, supportSuspension, taskQueue, rejectedExecutionHandler);
         tailTasks = ObjectUtil.checkNotNull(tailTaskQueue, "tailTaskQueue");
+    }
+
+    /**
+     * Sets the {@link EventLoopErrorHandler} of every {@link SingleThreadEventLoop} that has none of its own, including
+     * those that exist already.
+     */
+    public static void setDefaultErrorHandler(EventLoopErrorHandler handler) {
+        defaultErrorHandler = ObjectUtil.checkNotNull(handler, "handler");
+    }
+
+    /**
+     * Sets the {@link EventLoopErrorHandler} of this {@link EventLoop}, or {@code null} to use the default one.
+     */
+    public void setErrorHandler(EventLoopErrorHandler handler) {
+        errorHandler = handler;
+    }
+
+    /**
+     * Must be called on the {@link EventLoop} thread for an {@link Error} that escaped into the run loop.
+     *
+     * @return {@code true} if the {@link EventLoop} should go on, {@code false} if the {@link Error} must be rethrown.
+     */
+    final boolean handleError(Error error) {
+        EventLoopErrorHandler handler = errorHandler;
+        return (handler == null ? defaultErrorHandler : handler).handle(this, error);
     }
 
     @Override
