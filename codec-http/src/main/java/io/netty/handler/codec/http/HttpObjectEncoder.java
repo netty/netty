@@ -36,6 +36,7 @@ import java.util.Map.Entry;
 
 import static io.netty.buffer.Unpooled.directBuffer;
 import static io.netty.buffer.Unpooled.unreleasableBuffer;
+import static io.netty.buffer.Unpooled.wrappedBuffer;
 import static io.netty.handler.codec.http.HttpConstants.CR;
 import static io.netty.handler.codec.http.HttpConstants.LF;
 
@@ -60,9 +61,9 @@ public abstract class HttpObjectEncoder<H extends HttpMessage> extends MessageTo
     private static final int ZERO_CRLF_MEDIUM = ('0' << 16) | CRLF_SHORT;
     private static final byte[] ZERO_CRLF_CRLF = { '0', CR, LF, CR, LF };
     private static final ByteBuf CRLF_BUF = LeakPresenceDetector.staticInitializer(() -> unreleasableBuffer(
-            directBuffer(2).writeByte(CR).writeByte(LF)).asReadOnly());
+            directOrHeapBuffer(new byte[] { CR, LF })).asReadOnly());
     private static final ByteBuf ZERO_CRLF_CRLF_BUF = LeakPresenceDetector.staticInitializer(() -> unreleasableBuffer(
-            directBuffer(ZERO_CRLF_CRLF.length).writeBytes(ZERO_CRLF_CRLF)).asReadOnly());
+            directOrHeapBuffer(ZERO_CRLF_CRLF)).asReadOnly());
     private static final float HEADERS_WEIGHT_NEW = 1 / 5f;
     private static final float HEADERS_WEIGHT_HISTORICAL = 1 - HEADERS_WEIGHT_NEW;
     private static final float TRAILERS_WEIGHT_NEW = HEADERS_WEIGHT_NEW;
@@ -89,6 +90,18 @@ public abstract class HttpObjectEncoder<H extends HttpMessage> extends MessageTo
     private float trailersEncodedSizeAccumulator = 256;
 
     private final List<Object> out = new ArrayList<Object>();
+
+    /**
+     * A static initializer that fails leaves the class unusable for the lifetime of the JVM, so the constants
+     * must not depend on direct memory being available.
+     */
+    private static ByteBuf directOrHeapBuffer(byte[] bytes) {
+        try {
+            return directBuffer(bytes.length).writeBytes(bytes);
+        } catch (OutOfMemoryError e) {
+            return wrappedBuffer(bytes);
+        }
+    }
 
     private static boolean checkContentState(int state) {
         return state == ST_CONTENT_CHUNK || state == ST_CONTENT_NON_CHUNK || state == ST_CONTENT_ALWAYS_EMPTY;
