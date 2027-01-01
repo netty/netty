@@ -340,8 +340,9 @@ public class HttpRequestEncoderTest {
     }
 
     /**
-     * A test that checks for a NPE that would occur if when processing {@link LastHttpContent#EMPTY_LAST_CONTENT}
-     * when a certain initialization order of {@link EmptyHttpHeaders} would occur.
+     * A test that encodes a chunked request that is terminated by {@link LastHttpContent#EMPTY_LAST_CONTENT}.
+     * This used to fail with a NPE if {@link HttpUtil} was initialized before {@link EmptyHttpHeaders}. That
+     * initialization order is tested by {@link EmptyHttpHeadersInitializationTest}.
      */
     @Test
     public void testForChunkedRequestNpe() throws Exception {
@@ -353,9 +354,7 @@ public class HttpRequestEncoderTest {
     }
 
     /**
-     * This class is required to triggered the desired initialization order of {@link EmptyHttpHeaders}.
-     * If {@link DefaultHttpRequest} is used, the {@link HttpHeaders} class will be initialized before {@link HttpUtil}
-     * and the test won't trigger the original issue.
+     * A {@link HttpRequest} that does not extend {@link DefaultHttpRequest}.
      */
     private static final class CustomHttpRequest implements HttpRequest {
 
