@@ -288,6 +288,15 @@ public class LoggingHandlerTest {
         verify(appender).doAppend(argThat(new RegexLogMatcher(".+READ COMPLETE$")));
     }
 
+    @Test
+    public void shouldLogReadRequest() {
+        EmbeddedChannel channel = new EmbeddedChannel();
+        channel.pipeline().addLast(new LoggingHandler(LogLevel.WARN));
+        channel.read();
+        verify(appender).doAppend(argThat(new RegexLogMatcher(".+READ_REQUEST$")));
+        channel.finishAndReleaseAll();
+    }
+
     /**
      * A custom EasyMock matcher that matches on Logback messages.
      */

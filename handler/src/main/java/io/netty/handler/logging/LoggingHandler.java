@@ -304,6 +304,15 @@ public class LoggingHandler extends ChannelDuplexHandler {
         ctx.flush();
     }
 
+    @Override
+    public void read(ChannelHandlerContext ctx) throws Exception {
+        if (logger.isEnabled(internalLevel)) {
+            // Not READ, as this is used for channelRead(...).
+            logger.log(internalLevel, format(ctx, "READ_REQUEST"));
+        }
+        ctx.read();
+    }
+
     /**
      * Formats an event and returns the formatted message.
      *
