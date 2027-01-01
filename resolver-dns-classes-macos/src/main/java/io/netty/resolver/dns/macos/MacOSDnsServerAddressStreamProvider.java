@@ -176,26 +176,36 @@ public final class MacOSDnsServerAddressStreamProvider implements DnsServerAddre
                 resolverMap = currentMappings = retrieveCurrentMappings();
             }
         }
+        return nameServerAddressStream(resolverMap, hostname);
+    }
 
+    // package-private for testing
+    static DnsServerAddressStream nameServerAddressStream(Map<String, DnsServerAddresses> resolverMap,
+                                                          String hostname) {
         final String originalHostname = hostname;
-        for (;;) {
-            int i = hostname.indexOf('.', 1);
-            if (i < 0 || i == hostname.length() - 1) {
-                // Try access default mapping.
-                DnsServerAddresses addresses = resolverMap.get(StringUtil.EMPTY_STRING);
+        // Only names with a dot are matched. DnsResolveContext queries the search-domain expansions of a name on the
+        // stream returned for the name itself, so a bare name must stay on the default name servers.
+        int i = hostname.indexOf('.', 1);
+        if (i >= 0 && i != hostname.length() - 1) {
+            for (;;) {
+                DnsServerAddresses addresses = resolverMap.get(hostname);
                 if (addresses != null) {
                     return addresses.stream();
                 }
-                return DnsServerAddressStreamProviders.unixDefault().nameServerAddressStream(originalHostname);
+                if (i < 0 || i == hostname.length() - 1) {
+                    break;
+                }
+                hostname = hostname.substring(i + 1);
+                i = hostname.indexOf('.', 1);
             }
-
-            DnsServerAddresses addresses = resolverMap.get(hostname);
-            if (addresses != null) {
-                return addresses.stream();
-            }
-
-            hostname = hostname.substring(i + 1);
         }
+
+        // Try access default mapping.
+        DnsServerAddresses addresses = resolverMap.get(StringUtil.EMPTY_STRING);
+        if (addresses != null) {
+            return addresses.stream();
+        }
+        return DnsServerAddressStreamProviders.unixDefault().nameServerAddressStream(originalHostname);
     }
 
     private static native DnsResolver[] resolvers();

@@ -138,6 +138,19 @@ public class UnixResolverDnsServerAddressStreamProviderTest {
     }
 
     @Test
+    public void singleLabelDomainSelectedWhenMatch(@TempDir Path tempDir) throws Exception {
+        File f = buildFile(tempDir, "nameserver 127.0.0.2\n");
+        File f2 = buildFile(tempDir, "domain mydomain\n" +
+                            "nameserver 127.0.0.4\n");
+        UnixResolverDnsServerAddressStreamProvider p =
+                new UnixResolverDnsServerAddressStreamProvider(f, f2);
+
+        assertHostNameEquals("127.0.0.4", p.nameServerAddressStream("test.mydomain").next());
+        // a bare name is expanded with the search domains and stays on the default name servers
+        assertHostNameEquals("127.0.0.2", p.nameServerAddressStream("mydomain").next());
+    }
+
+    @Test
     public void ndotsOptionIsParsedIfPresent(@TempDir Path tempDir) throws IOException {
         File f = buildFile(tempDir, "search localdomain\n" +
             "nameserver 127.0.0.11\n" +
