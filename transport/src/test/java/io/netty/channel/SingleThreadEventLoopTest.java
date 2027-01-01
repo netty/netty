@@ -498,9 +498,12 @@ public class SingleThreadEventLoopTest {
             // The quiet period has not elapsed since the last task.
             assertFalse(loop.isTerminated());
 
-            // Once no task was submitted for longer than the quiet period the event loop terminates.
-            ticker.advanceMillis(1100);
-            assertTrue(loop.awaitTermination(30, TimeUnit.SECONDS));
+            // Once no task was submitted for longer than the quiet period the event loop terminates. The event loop
+            // thread may still be about to record the time of the last task, in which case it records the advanced
+            // time. Advance again until it terminated, the @Timeout prevents this from looping forever.
+            while (!loop.awaitTermination(100, TimeUnit.MILLISECONDS)) {
+                ticker.advanceMillis(1100);
+            }
         } finally {
             loop.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
             ticker.advance(1, TimeUnit.DAYS);
