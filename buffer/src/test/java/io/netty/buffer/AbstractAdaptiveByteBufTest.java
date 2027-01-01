@@ -102,7 +102,7 @@ public abstract class AbstractAdaptiveByteBufTest extends AbstractPooledByteBufT
         if (adaptive.hasArray()) {
             offset = adaptive.arrayOffset();
         } else {
-            assumeTrue(adaptive.hasMemoryAddress());
+            assumeTrue(adaptive.hasMemoryAddress(), "Needs the memory address to detect a reallocation");
             offset = adaptive.memoryAddress();
         }
         return Arrays.asList(adaptive.chunk, offset);
