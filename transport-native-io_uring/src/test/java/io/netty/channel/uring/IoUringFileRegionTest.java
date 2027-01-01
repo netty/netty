@@ -25,6 +25,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
 import io.netty.channel.DefaultFileRegion;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.unix.FileDescriptor;
 import io.netty.util.NetUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -52,6 +53,27 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 
 public class IoUringFileRegionTest {
+
+    @Test
+    public void testSharedFileRegionClosesEachPipe(@TempDir Path dir) throws IOException {
+        assumeTrue(IoUring.isAvailable());
+
+        // ChannelGroup.write() hands each channel a reference to the same file region.
+        DefaultFileRegion region = new DefaultFileRegion(Files.createFile(dir.resolve("file")).toFile(), 0, 0);
+        region.retain();
+        IoUringFileRegion first = new IoUringFileRegion(region);
+        IoUringFileRegion second = new IoUringFileRegion(region);
+        try {
+            first.open();
+            second.open();
+        } finally {
+            first.release();
+            second.release();
+        }
+        assertThat(first.pipe).noneMatch(FileDescriptor::isOpen);
+        assertThat(second.pipe).noneMatch(FileDescriptor::isOpen);
+        assertThat(region.refCnt()).isZero();
+    }
 
     @Test
     public void testSendFile() throws Exception {

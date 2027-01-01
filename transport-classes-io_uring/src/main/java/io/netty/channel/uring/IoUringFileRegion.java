@@ -18,20 +18,22 @@ package io.netty.channel.uring;
 import io.netty.channel.DefaultFileRegion;
 import io.netty.channel.FileRegion;
 import io.netty.channel.unix.FileDescriptor;
+import io.netty.util.AbstractReferenceCounted;
 import io.netty.util.internal.logging.InternalLogger;
 import io.netty.util.internal.logging.InternalLoggerFactory;
 
 import java.io.IOException;
 import java.nio.channels.WritableByteChannel;
 
-final class IoUringFileRegion implements FileRegion {
+final class IoUringFileRegion extends AbstractReferenceCounted implements FileRegion {
     private static final InternalLogger logger = InternalLoggerFactory.getInstance(IoUringFileRegion.class);
 
     private static final short SPLICE_TO_PIPE = 1;
     private static final short SPLICE_TO_SOCKET = 2;
 
     final DefaultFileRegion fileRegion;
-    private FileDescriptor[] pipe;
+    // Visible for testing.
+    FileDescriptor[] pipe;
     private long transferred;
     private int pipeLen = -1;
 
@@ -140,13 +142,13 @@ final class IoUringFileRegion implements FileRegion {
 
     @Override
     public FileRegion retain() {
-        fileRegion.retain();
+        super.retain();
         return this;
     }
 
     @Override
     public FileRegion retain(int increment) {
-        fileRegion.retain(increment);
+        super.retain(increment);
         return this;
     }
 
@@ -163,33 +165,12 @@ final class IoUringFileRegion implements FileRegion {
     }
 
     @Override
-    public int refCnt() {
-        return fileRegion.refCnt();
-    }
-
-    @Override
-    public boolean release() {
-        if (fileRegion.release()) {
-            closePipeIfNeeded();
-            return true;
-        }
-        return false;
-    }
-
-    @Override
-    public boolean release(int decrement) {
-        if (fileRegion.release(decrement)) {
-            closePipeIfNeeded();
-            return true;
-        }
-        return false;
-    }
-
-    private void closePipeIfNeeded() {
+    protected void deallocate() {
         if (pipe != null) {
             closeSilently(pipe[0]);
             closeSilently(pipe[1]);
         }
+        fileRegion.release();
     }
 
     private static void closeSilently(FileDescriptor fd) {
