@@ -267,7 +267,7 @@ public class HttpObjectAggregator
             if (oversized instanceof FullHttpMessage || !ctx.channel().config().isAutoRead() ||
                 !HttpUtil.is100ContinueExpected(oversized) && !HttpUtil.isKeepAlive(oversized)) {
                 ChannelFuture future = ctx.writeAndFlush(TOO_LARGE_CLOSE.retainedDuplicate());
-                future.addListener(f -> {
+                closeAfterResponse(ctx, future, f -> {
                     if (!f.isSuccess()) {
                         logger.debug("Failed to send a 413 Request Entity Too Large.", f.cause());
                     }
