@@ -62,6 +62,11 @@ import io.netty.util.internal.logging.InternalLoggerFactory;
  * }
  * }</pre>
  *
+ * While auto-read is off, each {@code read()} from downstream is answered with exactly one message, and the
+ * {@code read()} stays owed until that message has been delivered, however many upstream read cycles that takes.
+ * A downstream {@code channelReadComplete} follows the delivery of a message. An upstream read cycle that brought
+ * no message is not completed downstream; the handler reads upstream again instead.
+ *
  * @see ChannelConfig#setAutoRead(boolean)
  */
 public class FlowControlHandler extends ChannelDuplexHandler {
@@ -74,26 +79,38 @@ public class FlowControlHandler extends ChannelDuplexHandler {
     private ChannelConfig config;
 
     /**
-     * Number of unsatisfied downstream {@code read()} calls. A downstream {@code read()} is considered unsatisfied
-     * if auto-read is off and if it has not yet been paired with a {@code fireChannelRead} or
-     * a cumulative {@code fireChannelReadComplete}.
+     * Number of downstream {@code read()} calls, made with auto-read off, that have not yet been answered with a
+     * {@code fireChannelRead}. Only a delivered message counts as an answer; it may be delivered from the queue
+     * inside the {@code read()} call itself or later from {@code channelRead()}, so an upstream
+     * {@code channelReadComplete()} never changes it.
      * <p>
-     * A {@code read()} can be satisfied in three ways, whichever comes first:
-     * <ul>
-     *     <li>inside the {@code read()} call itself, by {@code dequeue()}ing a message</li>
-     *     <li>in a {@code channelRead()}</li>
-     *     <li>in a {@code channelReadComplete()}</li>
-     * </ul>
-     * A {@code read()} can be satisfied with auto-read on.
+     * With auto-read off, a downstream {@code channelReadComplete} is fired when the count drops to zero in the
+     * outermost {@code read()} or {@code channelRead()}, or when an upstream {@code channelReadComplete} arrives,
+     * in both cases only if a message was fired downstream since the previous downstream completion. With
+     * auto-read on, every upstream {@code channelReadComplete} is relayed.
      * <p>
-     * When one or more {@code read()} calls are unsatisfied, a downstream {@code channelReadComplete} is fired
-     * only when either of the following happens:
-     * <ul>
-     *     <li>auto-read is off and {@code unsatisfiedReads} returns to zero after {@code dequeue()}ing, or</li>
-     *     <li>an upstream {@code channelReadComplete} arrives</li>
-     * </ul>
+     * If reads are still owed when an upstream {@code channelReadComplete} arrives with auto-read off, this handler
+     * calls {@code read()} upstream, unless it already did so since the last message came in from upstream.
      */
     private int unsatisfiedReads;
+
+    /**
+     * {@code true} once a message has been fired downstream and until the next downstream
+     * {@code channelReadComplete}.
+     */
+    private boolean deliveredSinceReadComplete;
+
+    /**
+     * {@code true} once a message came in from upstream and until the next upstream {@code channelReadComplete}.
+     */
+    private boolean messageSeenInCycle;
+
+    /**
+     * {@code true} once a {@code read()} was forwarded upstream with auto-read off and until the next message comes
+     * in from upstream. Also cleared when an upstream read cycle ends without a message, since that cycle used up
+     * the forwarded read.
+     */
+    private boolean readRequestedSinceLastMessage;
 
     /**
      * {@code true} while a {@link #dequeue(ChannelHandlerContext)} loop is on the stack.
@@ -172,20 +189,28 @@ public class FlowControlHandler extends ChannelDuplexHandler {
             assert unsatisfiedReads > 0 || isAutoRead;
             // We either could not satisfy the read or auto-read is on.
             // In both cases we need to delegate the read upstream.
+            // Turning auto-read off cancels the transport's pending read, so only a read forwarded with auto-read
+            // off is remembered.
+            readRequestedSinceLastMessage = !isAutoRead;
             ctx.read();
-        } else if (unsatisfiedReads == 0 && !dequeuing) {
+        } else if (unsatisfiedReads == 0 && !dequeuing && deliveredSinceReadComplete) {
             // Auto-read is off, and we have satisfied all reads.
             // As such, we can complete the current read cycle. && !dequeueing makes sure we are completing the
             // read cycle only once in the top-most read() call.
+            deliveredSinceReadComplete = false;
             ctx.fireChannelReadComplete();
         } else {
-            // Auto-read is off, and either reads are still unsatisfied or we are nested in a dequeue.
-            // Wait for the outermost call, an upstream channelRead() or a channelReadComplete().
+            // Auto-read is off, and either reads are still unsatisfied, we are nested in a dequeue, or the batch
+            // was already completed. Wait for the outermost call, an upstream channelRead() or a
+            // channelReadComplete().
         }
     }
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        messageSeenInCycle = true;
+        readRequestedSinceLastMessage = false;
+
         if (queue == null) {
             queue = RecyclableArrayDeque.newInstance();
         }
@@ -193,7 +218,8 @@ public class FlowControlHandler extends ChannelDuplexHandler {
         queue.offer(msg);
 
         if (dequeue(ctx)) {
-            if (!config.isAutoRead() && unsatisfiedReads == 0 && !dequeuing) {
+            if (!config.isAutoRead() && unsatisfiedReads == 0 && !dequeuing && deliveredSinceReadComplete) {
+                deliveredSinceReadComplete = false;
                 ctx.fireChannelReadComplete();
             }
         }
@@ -201,11 +227,24 @@ public class FlowControlHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelReadComplete(ChannelHandlerContext ctx) throws Exception {
-        // Upstream closed the read cycle. Collapse every outstanding read() into a single downstream
-        // channelReadComplete; spurious upstream completions with no pending read are dropped.
-        if (config.isAutoRead() || unsatisfiedReads > 0) {
-            unsatisfiedReads = 0;
+        if (!messageSeenInCycle) {
+            // The cycle that just ended used up the read forwarded before it and brought nothing, so a new one
+            // may be forwarded below.
+            readRequestedSinceLastMessage = false;
+        }
+        messageSeenInCycle = false;
+
+        // Owed reads are kept: only a message answers one. With auto-read off, completing an empty cycle downstream
+        // would make a downstream that reads from channelReadComplete ask again for a message it is already owed.
+        if (config.isAutoRead() || deliveredSinceReadComplete) {
+            deliveredSinceReadComplete = false;
             ctx.fireChannelReadComplete();
+        }
+
+        // With auto-read off the transport only reads when asked, so ask again for what is still owed.
+        if (!config.isAutoRead() && unsatisfiedReads > 0 && !readRequestedSinceLastMessage) {
+            readRequestedSinceLastMessage = true;
+            ctx.read();
         }
     }
 
@@ -233,6 +272,7 @@ public class FlowControlHandler extends ChannelDuplexHandler {
                 if (unsatisfiedReads > 0) {
                     unsatisfiedReads--;
                 }
+                deliveredSinceReadComplete = true;
                 ctx.fireChannelRead(msg);
 
                 didSatisfyARead = true;
