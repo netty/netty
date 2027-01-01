@@ -229,6 +229,38 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
                 }
             }
 
+            if (Http2CodecUtil.isConnectTunnelEstablished(stream)) {
+                // Fail fast instead of emitting a HEADERS frame the peer would have to treat as a stream
+                // error and reset (RFC 9113, 8.5): once the CONNECT tunnel is established, only DATA and
+                // stream management frames are permitted on the stream.
+                // Only the stream is affected, so reset it and fail the write instead of treating this as a
+                // connection error. The stream is reset explicitly as only Http2ConnectionHandler does so for
+                // outbound stream errors, but not Http2FrameCodec and Http2MultiplexHandler.
+                promise.tryFailure(streamError(stream.id(), PROTOCOL_ERROR,
+                        "Cannot write a HEADERS frame on stream %d after the CONNECT tunnel was established; " +
+                        "only DATA and stream management frames are permitted (RFC 9113, 8.5)", stream.id()));
+                lifecycleManager.resetStream(ctx, stream.id(), PROTOCOL_ERROR.code(), ctx.newPromise());
+                return promise;
+            }
+            if (!stream.isHeadersSent()) {
+                if (Http2CodecUtil.isOrdinaryConnect(headers)) {
+                    // Remember that this stream's request is an ordinary CONNECT request (RFC 9113, 8.5) so
+                    // that the decoder can reject any HEADERS frame received once the tunnel is established,
+                    // even when this endpoint (the client) never decodes the request itself.
+                    Http2CodecUtil.connectRequested(stream);
+                }
+                // Mirrors the decoder's isInformational computation so that client and server side CONNECT
+                // tunnel tracking stay symmetric, rather than relying on isHeadersSent()'s exact semantics
+                // for informational responses.
+                boolean isInformational = connection.isServer() &&
+                        HttpStatusClass.valueOf(headers.status()) == HttpStatusClass.INFORMATIONAL;
+                if (!isInformational && HttpStatusClass.valueOf(headers.status()) == HttpStatusClass.SUCCESS) {
+                    // A successful (final) response to an ordinary CONNECT request establishes the CONNECT tunnel
+                    // (RFC 9113, 8.5). This does nothing for all other streams.
+                    Http2CodecUtil.successfulResponse(stream);
+                }
+            }
+
             // Trailing headers must go through flow control if there are other frames queued in flow control
             // for this stream.
             Http2RemoteFlowController flowController = flowController();

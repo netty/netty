@@ -22,6 +22,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.DefaultChannelPromise;
+import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.util.AsciiString;
 import io.netty.util.LeakPresenceDetector;
@@ -160,6 +161,69 @@ public final class Http2CodecUtil {
 
     static boolean isStreamIdValid(int streamId, boolean server) {
         return isStreamIdValid(streamId) && server == ((streamId & 1) == 0);
+    }
+
+    /**
+     * The state of the CONNECT tunnel of a stream (RFC 9113, 8.5), see {@link #CONNECT_STREAM_KEY}.
+     */
+    enum ConnectState {
+        /**
+         * The request of the stream is an ordinary CONNECT request, which was not answered with a successful (2xx)
+         * response yet.
+         */
+        REQUESTED,
+        /**
+         * The ordinary CONNECT request was answered with a successful (2xx) response, so the tunnel is established.
+         */
+        ESTABLISHED
+    }
+
+    /**
+     * Stream property that holds the {@link ConnectState} of a stream. It is only set for streams whose request is an
+     * ordinary CONNECT request (RFC 9113, 8.5), whether it was written by the encoder (client side) or decoded by the
+     * decoder (server side), so no state is allocated for all other streams.
+     */
+    static final Http2Connection.PropertyKey CONNECT_STREAM_KEY = Http2ConnectionPropertyKeys.newGlobalKey();
+
+    /**
+     * Remember that the request of the {@code stream} is an ordinary CONNECT request.
+     */
+    static void connectRequested(Http2Stream stream) {
+        stream.setProperty(CONNECT_STREAM_KEY, ConnectState.REQUESTED);
+    }
+
+    /**
+     * Remember that the final response of the {@code stream} was successful (2xx), whether it was written by the
+     * encoder (server side) or decoded by the decoder (client side). This establishes the CONNECT tunnel if the
+     * request was an ordinary CONNECT request, and does nothing otherwise.
+     */
+    static void successfulResponse(Http2Stream stream) {
+        Object state = stream.getProperty(CONNECT_STREAM_KEY);
+        if (state == ConnectState.REQUESTED) {
+            stream.setProperty(CONNECT_STREAM_KEY, ConnectState.ESTABLISHED);
+        }
+    }
+
+    /**
+     * Returns {@code true} if {@code stream} is an established CONNECT tunnel, i.e. an ordinary CONNECT request
+     * (RFC 9113, 8.5) that was answered with a successful (2xx) response. From this point on, RFC 9113, 8.5
+     * forbids any further HEADERS frame on the stream.
+     */
+    static boolean isConnectTunnelEstablished(Http2Stream stream) {
+        Object state = stream.getProperty(CONNECT_STREAM_KEY);
+        return state == ConnectState.ESTABLISHED;
+    }
+
+    /**
+     * Returns {@code true} if {@code headers} represent an ordinary CONNECT request as defined by
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-8.5">RFC 9113, 8.5</a>, i.e. a request whose
+     * {@code :method} is {@code CONNECT} and which does not carry a {@code :protocol} pseudo-header field (which
+     * would instead identify it as an extended CONNECT request per RFC 8441).
+     */
+    static boolean isOrdinaryConnect(Http2Headers headers) {
+        CharSequence method = headers.method();
+        return method != null && HttpMethod.CONNECT.asciiName().contentEquals(method) &&
+                !headers.contains(Http2Headers.PseudoHeaderName.PROTOCOL.value());
     }
 
     /**

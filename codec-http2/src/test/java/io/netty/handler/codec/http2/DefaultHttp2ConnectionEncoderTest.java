@@ -54,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -510,6 +511,84 @@ public class DefaultHttp2ConnectionEncoderTest {
         assertEquals(10, (int) writtenPadding.get(0));
         assertEquals(0, data.refCnt());
         assertTrue(p.isSuccess());
+    }
+
+    @Test
+    public void writeHeadersMarksOrdinaryConnectRequest() throws Exception {
+        createStream(STREAM_ID, false);
+        Http2Headers headers = new DefaultHttp2Headers().method("CONNECT").authority("example.org:443");
+        encoder.writeHeaders(ctx, STREAM_ID, headers, 0, false, newPromise());
+        assertSame(Http2CodecUtil.ConnectState.REQUESTED, stream(STREAM_ID).getProperty(
+                Http2CodecUtil.CONNECT_STREAM_KEY));
+        assertFalse(Http2CodecUtil.isConnectTunnelEstablished(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void writeHeadersDoesNotMarkExtendedConnectRequest() throws Exception {
+        createStream(STREAM_ID, false);
+        Http2Headers headers = new DefaultHttp2Headers().method("CONNECT").scheme("https")
+                .authority("example.org").path("/chat");
+        headers.add(Http2Headers.PseudoHeaderName.PROTOCOL.value(), "websocket");
+        encoder.writeHeaders(ctx, STREAM_ID, headers, 0, false, newPromise());
+        assertNull(stream(STREAM_ID).getProperty(Http2CodecUtil.CONNECT_STREAM_KEY));
+    }
+
+    @Test
+    public void writeHeadersEstablishesTunnelOnSuccessfulResponseToConnect() throws Exception {
+        createStream(STREAM_ID, false);
+        Http2CodecUtil.connectRequested(stream(STREAM_ID));
+        Http2Headers headers = new DefaultHttp2Headers().status("200");
+        encoder.writeHeaders(ctx, STREAM_ID, headers, 0, false, newPromise());
+        assertSame(Http2CodecUtil.ConnectState.ESTABLISHED, stream(STREAM_ID).getProperty(
+                Http2CodecUtil.CONNECT_STREAM_KEY));
+        assertTrue(Http2CodecUtil.isConnectTunnelEstablished(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void writeHeadersDoesNotAllocateStateForSuccessfulResponseToOtherRequests() throws Exception {
+        createStream(STREAM_ID, false);
+        Http2Headers headers = new DefaultHttp2Headers().status("200");
+        encoder.writeHeaders(ctx, STREAM_ID, headers, 0, false, newPromise());
+        assertNull(stream(STREAM_ID).getProperty(Http2CodecUtil.CONNECT_STREAM_KEY));
+        assertFalse(Http2CodecUtil.isConnectTunnelEstablished(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void writeHeadersDoesNotMarkRejectedResponse() throws Exception {
+        createStream(STREAM_ID, false);
+        Http2CodecUtil.connectRequested(stream(STREAM_ID));
+        Http2Headers headers = new DefaultHttp2Headers().status("403");
+        encoder.writeHeaders(ctx, STREAM_ID, headers, 0, true, newPromise());
+        assertFalse(Http2CodecUtil.isConnectTunnelEstablished(stream(STREAM_ID)));
+    }
+
+    @Test
+    public void writeHeadersAfterConnectTunnelEstablishedResetsTheStreamAndFailsThePromise() throws Exception {
+        createStream(STREAM_ID, false);
+        // Simulate that the local decoder already recognized the peer's request as an ordinary CONNECT request;
+        // in practice the encoder only ever writes one side of the request/response pair itself.
+        Http2CodecUtil.connectRequested(stream(STREAM_ID));
+        Http2Headers response = new DefaultHttp2Headers().status("200");
+        encoder.writeHeaders(ctx, STREAM_ID, response, 0, false, newPromise());
+        assertTrue(Http2CodecUtil.isConnectTunnelEstablished(stream(STREAM_ID)));
+
+        // Once the tunnel is established, a local application trying to write more HEADERS should fail fast
+        // instead of emitting an invalid frame the peer would have to reset (RFC 9113, 8.5).
+        Http2Headers laterHeaders = new DefaultHttp2Headers().add("x-after-connect", "1");
+        ChannelPromise promise = newPromise();
+        encoder.writeHeaders(ctx, STREAM_ID, laterHeaders, 0, true, promise);
+        assertTrue(promise.isDone());
+        assertFalse(promise.isSuccess());
+        // Only the stream is affected: it is reset and the write fails with a stream error, which is not a
+        // connection error. The headers are not written.
+        Http2Exception.StreamException cause = assertInstanceOf(Http2Exception.StreamException.class, promise.cause());
+        assertEquals(PROTOCOL_ERROR, cause.error());
+        assertEquals(STREAM_ID, cause.streamId());
+        assertThat(cause.getMessage()).contains("CONNECT tunnel");
+        verify(lifecycleManager).resetStream(eq(ctx), eq(STREAM_ID), eq(PROTOCOL_ERROR.code()), any());
+        verify(lifecycleManager, never()).onError(any(), anyBoolean(), any());
+        verify(writer, never()).writeHeaders(any(), eq(STREAM_ID), eq(laterHeaders), anyInt(), anyShort(), anyBoolean(),
+                anyInt(), anyBoolean(), any());
     }
 
     @Test
