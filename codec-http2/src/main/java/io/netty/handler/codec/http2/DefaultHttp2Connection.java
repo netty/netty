@@ -769,6 +769,7 @@ public class DefaultHttp2Connection implements Http2Connection {
         private int nextReservationStreamId;
         private int lastStreamKnownByPeer = -1;
         private boolean pushToAllowed;
+        private boolean connectProtocolEnabled;
         private F flowController;
         private int maxStreams;
         private int maxActiveStreams;
@@ -909,6 +910,16 @@ public class DefaultHttp2Connection implements Http2Connection {
         @Override
         public boolean allowPushTo() {
             return pushToAllowed;
+        }
+
+        @Override
+        public void connectProtocolEnabled(boolean enabled) {
+            connectProtocolEnabled = enabled;
+        }
+
+        @Override
+        public boolean connectProtocolEnabled() {
+            return connectProtocolEnabled;
         }
 
         @Override

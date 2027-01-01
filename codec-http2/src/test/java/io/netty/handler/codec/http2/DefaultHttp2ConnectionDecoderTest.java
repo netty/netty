@@ -750,8 +750,19 @@ public class DefaultHttp2ConnectionDecoderTest {
     }
 
     @Test
+    public void extendedConnectRejectedWhenNotNegotiated() throws Exception {
+        when(connection.isServer()).thenReturn(true);
+        Http2Headers headers = new DefaultHttp2Headers().method("CONNECT").scheme("https")
+                .authority("example.org").path("/chat");
+        headers.add(Http2Headers.PseudoHeaderName.PROTOCOL.value(), "websocket");
+        assertThat(assertHeadersRejected(strictDecode(), headers, false).getMessage())
+                .contains("SETTINGS_ENABLE_CONNECT_PROTOCOL");
+    }
+
+    @Test
     public void extendedConnectAcceptedWhenEnabled() throws Exception {
         when(connection.isServer()).thenReturn(true);
+        when(local.connectProtocolEnabled()).thenReturn(true);
         Http2Headers headers = new DefaultHttp2Headers().method("CONNECT").scheme("https")
                 .authority("example.org").path("/chat");
         headers.add(Http2Headers.PseudoHeaderName.PROTOCOL.value(), "websocket");
