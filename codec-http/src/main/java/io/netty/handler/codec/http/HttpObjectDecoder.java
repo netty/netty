@@ -1328,7 +1328,11 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
             assert toIndexExclusive >= readerIndex;
             final int indexOfLf = buffer.indexOf(readerIndex, toIndexExclusive, HttpConstants.LF);
             if (indexOfLf == -1) {
-                if (readableBytes > maxBodySize) {
+                // If right at the limit, and the last readable byte is a CR,
+                // then the next byte is needed to determine the outcome.
+                if (readableBytes > maxBodySize &&
+                        !(readableBytes == maxBodySize + 1 &&
+                                buffer.getByte(readerIndex + maxBodySize) == HttpConstants.CR)) {
                     // TODO: Respond with Bad Request and discard the traffic
                     //    or close the connection.
                     //       No need to notify the upstream handlers - just log.
