@@ -29,7 +29,6 @@ import io.netty.util.concurrent.Promise;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
-import java.net.ConnectException;
 import java.util.concurrent.TimeUnit;
 
 import static io.netty.channel.pool.ChannelPoolTestUtils.getLocalAddrId;
@@ -74,7 +73,8 @@ public class AbstractChannelPoolMapTest {
         assertFalse(poolMap.iterator().hasNext());
         assertEquals(0, poolMap.size());
 
-        assertThrows(ConnectException.class, new Executable() {
+        // remove(key) closed the pool, so it does not open new connections anymore.
+        assertThrows(IllegalStateException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 pool.acquire().syncUninterruptibly();
