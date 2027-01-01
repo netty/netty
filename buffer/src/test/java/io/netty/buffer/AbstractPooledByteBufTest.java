@@ -46,6 +46,68 @@ public abstract class AbstractPooledByteBufTest extends AbstractByteBufTest {
     }
 
     @Test
+    public void duplicateOfNonRetainedSliceMustBeBoundedBySlice() {
+        ByteBuf buf = newBuffer(64, 64);
+        for (int i = 0; i < 64; i++) {
+            buf.writeByte(i);
+        }
+        // Holds bytes 16 - 31.
+        ByteBuf retainedSlice = buf.retainedSlice(16, 16);
+        try {
+            // All of these are non-retained derived buffers of a retained slice.
+            ByteBuf[] slices = {
+                    // Holds bytes 20 - 27.
+                    retainedSlice.slice(4, 8),
+                    retainedSlice.duplicate(),
+                    retainedSlice.duplicate().readSlice(8),
+            };
+            for (ByteBuf slice : slices) {
+                slice.setIndex(1, slice.capacity() - 1);
+                assertDuplicateBoundedBy(slice, slice.duplicate());
+                assertDuplicateBoundedBy(slice, slice.duplicate().duplicate());
+                ByteBuf retainedDuplicate = slice.retainedDuplicate();
+                try {
+                    assertDuplicateBoundedBy(slice, retainedDuplicate);
+                    assertDuplicateBoundedBy(slice, retainedDuplicate.duplicate());
+                } finally {
+                    retainedDuplicate.release();
+                }
+            }
+        } finally {
+            retainedSlice.release();
+            buf.release();
+        }
+    }
+
+    private static void assertDuplicateBoundedBy(ByteBuf slice, final ByteBuf duplicate) {
+        assertEquals(slice.capacity(), duplicate.capacity());
+        assertEquals(slice.readerIndex(), duplicate.readerIndex());
+        assertEquals(slice.writerIndex(), duplicate.writerIndex());
+        for (int i = 0; i < slice.capacity(); i++) {
+            assertEquals(slice.getByte(i), duplicate.getByte(i));
+        }
+        final int capacity = slice.capacity();
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                duplicate.getByte(capacity);
+            }
+        });
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                duplicate.setByte(capacity, 1);
+            }
+        });
+        assertThrows(IndexOutOfBoundsException.class, new Executable() {
+            @Override
+            public void execute() {
+                duplicate.writerIndex(capacity + 1);
+            }
+        });
+    }
+
+    @Test
     public void ensureWritableWithEnoughSpaceShouldNotThrow() {
         ByteBuf buf = newBuffer(1, 10);
         buf.ensureWritable(3);
