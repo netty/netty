@@ -366,22 +366,47 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             int promisedStreamId, Http2Headers headers, int padding, ChannelPromise promise) {
         ByteBuf headerBlock = null;
         ByteBuf fragment = null;
-        SimpleChannelPromiseAggregator promiseAggregator =
-                new SimpleChannelPromiseAggregator(promise, ctx.channel(), ctx.executor());
+        SimpleChannelPromiseAggregator promiseAggregator = null;
         try {
             verifyStreamId(streamId, STREAM_ID);
             verifyStreamId(promisedStreamId, "Promised Stream ID");
             verifyPadding(padding);
 
-            // Encode the entire header block into an intermediate buffer.
-            headerBlock = ctx.alloc().buffer();
+            Http2Flags flags = new Http2Flags().paddingPresent(padding > 0);
+
+            // Encode the entire header block, leaving room for the fields in front of it.
+            int prefixLength = FRAME_HEADER_LENGTH + flags.getPaddingPresenceFieldLength() + INT_FIELD_LENGTH;
+            headerBlock = newHeaderBlock(ctx, prefixLength);
             headersEncoder.encodeHeaders(streamId, headers, headerBlock);
 
-            // Read the first fragment (possibly everything).
-            Http2Flags flags = new Http2Flags().paddingPresent(padding > 0);
             // INT_FIELD_LENGTH is for the length of the promisedStreamId
             int nonFragmentLength = INT_FIELD_LENGTH + padding;
             int maxFragmentLength = maxFrameSize - nonFragmentLength;
+
+            // Only use the reserved bytes if the encoder left them alone.
+            if (headerBlock.readerIndex() == prefixLength && headerBlock.readableBytes() <= maxFragmentLength) {
+                // The header block fits into a single frame, so write the fields in front of it and write the
+                // whole frame at once.
+                flags.endOfHeaders(true);
+                int endIndex = headerBlock.writerIndex();
+                headerBlock.setIndex(0, 0);
+                writeFrameHeaderInternal(headerBlock, endIndex - prefixLength + nonFragmentLength, PUSH_PROMISE,
+                        flags, streamId);
+                writePaddingLength(headerBlock, padding);
+                headerBlock.writeInt(promisedStreamId);
+                assert headerBlock.writerIndex() == prefixLength;
+                headerBlock.setIndex(0, endIndex);
+                if (padding > 0) {
+                    headerBlock.writeZero(paddingBytes(padding));
+                }
+                ByteBuf frame = headerBlock;
+                headerBlock = null;
+                return ctx.write(frame, promise);
+            }
+
+            promiseAggregator = new SimpleChannelPromiseAggregator(promise, ctx.channel(), ctx.executor());
+
+            // Read the first fragment (possibly everything).
             fragment = headerBlock.readRetainedSlice(min(headerBlock.readableBytes(), maxFragmentLength));
 
             flags.endOfHeaders(!headerBlock.isReadable());
@@ -408,10 +433,17 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
                 writeContinuationFrames(ctx, streamId, headerBlock, promiseAggregator);
             }
         } catch (Http2Exception e) {
+            if (promiseAggregator == null) {
+                return setFailure(ctx, promise, e);
+            }
             promiseAggregator.setFailure(e);
         } catch (Throwable t) {
-            promiseAggregator.setFailure(t);
-            promiseAggregator.doneAllocatingPromises();
+            if (promiseAggregator == null) {
+                promise.setFailure(t);
+            } else {
+                promiseAggregator.setFailure(t);
+                promiseAggregator.doneAllocatingPromises();
+            }
             PlatformDependent.throwException(t);
         } finally {
             if (fragment != null) {
@@ -521,8 +553,7 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             boolean hasPriority, int streamDependency, short weight, boolean exclusive, ChannelPromise promise) {
         ByteBuf headerBlock = null;
         ByteBuf fragment = null;
-        SimpleChannelPromiseAggregator promiseAggregator =
-                new SimpleChannelPromiseAggregator(promise, ctx.channel(), ctx.executor());
+        SimpleChannelPromiseAggregator promiseAggregator = null;
         try {
             verifyStreamId(streamId, STREAM_ID);
             verifyPadding(padding);
@@ -531,16 +562,44 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
                 verifyWeight(weight);
             }
 
-            // Encode the entire header block.
-            headerBlock = ctx.alloc().buffer();
-            headersEncoder.encodeHeaders(streamId, headers, headerBlock);
-
             Http2Flags flags =
                     new Http2Flags().endOfStream(endStream).priorityPresent(hasPriority).paddingPresent(padding > 0);
 
-            // Read the first fragment (possibly everything).
+            // Encode the entire header block, leaving room for the fields in front of it.
+            int prefixLength = FRAME_HEADER_LENGTH + flags.getPaddingPresenceFieldLength() +
+                    flags.getNumPriorityBytes();
+            headerBlock = newHeaderBlock(ctx, prefixLength);
+            headersEncoder.encodeHeaders(streamId, headers, headerBlock);
+
             int nonFragmentBytes = padding + flags.getNumPriorityBytes();
             int maxFragmentLength = maxFrameSize - nonFragmentBytes;
+
+            // Only use the reserved bytes if the encoder left them alone.
+            if (headerBlock.readerIndex() == prefixLength && headerBlock.readableBytes() <= maxFragmentLength) {
+                // The header block fits into a single frame, so write the fields in front of it and write the
+                // whole frame at once.
+                flags.endOfHeaders(true);
+                int endIndex = headerBlock.writerIndex();
+                headerBlock.setIndex(0, 0);
+                writeFrameHeaderInternal(headerBlock, endIndex - prefixLength + nonFragmentBytes, HEADERS, flags,
+                        streamId);
+                writePaddingLength(headerBlock, padding);
+                if (hasPriority) {
+                    writePriorityFields(headerBlock, streamDependency, weight, exclusive);
+                }
+                assert headerBlock.writerIndex() == prefixLength;
+                headerBlock.setIndex(0, endIndex);
+                if (padding > 0) {
+                    headerBlock.writeZero(paddingBytes(padding));
+                }
+                ByteBuf frame = headerBlock;
+                headerBlock = null;
+                return ctx.write(frame, promise);
+            }
+
+            promiseAggregator = new SimpleChannelPromiseAggregator(promise, ctx.channel(), ctx.executor());
+
+            // Read the first fragment (possibly everything).
             fragment = headerBlock.readRetainedSlice(min(headerBlock.readableBytes(), maxFragmentLength));
 
             // Set the end of headers flag for the first frame.
@@ -552,10 +611,7 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             writePaddingLength(buf, padding);
 
             if (hasPriority) {
-                buf.writeInt(exclusive ? (int) (0x80000000L | streamDependency) : streamDependency);
-
-                // Adjust the weight so that it fits into a single byte on the wire.
-                buf.writeByte(weight - 1);
+                writePriorityFields(buf, streamDependency, weight, exclusive);
             }
             ctx.write(buf, promiseAggregator.newPromise());
 
@@ -572,10 +628,17 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
                 writeContinuationFrames(ctx, streamId, headerBlock, promiseAggregator);
             }
         } catch (Http2Exception e) {
+            if (promiseAggregator == null) {
+                return setFailure(ctx, promise, e);
+            }
             promiseAggregator.setFailure(e);
         } catch (Throwable t) {
-            promiseAggregator.setFailure(t);
-            promiseAggregator.doneAllocatingPromises();
+            if (promiseAggregator == null) {
+                promise.setFailure(t);
+            } else {
+                promiseAggregator.setFailure(t);
+                promiseAggregator.doneAllocatingPromises();
+            }
             PlatformDependent.throwException(t);
         } finally {
             if (fragment != null) {
@@ -586,6 +649,37 @@ public class DefaultHttp2FrameWriter implements Http2FrameWriter, Http2FrameSize
             }
         }
         return promiseAggregator.doneAllocatingPromises();
+    }
+
+    private static void writePriorityFields(ByteBuf buf, int streamDependency, short weight, boolean exclusive) {
+        buf.writeInt(exclusive ? (int) (0x80000000L | streamDependency) : streamDependency);
+        // Adjust the weight so that it fits into a single byte on the wire.
+        buf.writeByte(weight - 1);
+    }
+
+    /**
+     * Allocates the buffer to encode a header block into. The first {@code reservedBytes} bytes are reserved for the
+     * frame header and the other fields in front of the header block. They are already read, so the buffer looks
+     * empty to the {@link Http2HeadersEncoder}.
+     */
+    private static ByteBuf newHeaderBlock(ChannelHandlerContext ctx, int reservedBytes) {
+        ByteBuf headerBlock = ctx.alloc().buffer();
+        try {
+            headerBlock.writeZero(reservedBytes).readerIndex(reservedBytes);
+        } catch (Throwable t) {
+            headerBlock.release();
+            throw t;
+        }
+        return headerBlock;
+    }
+
+    /**
+     * Fails the promise, like {@link SimpleChannelPromiseAggregator} does if no promise was allocated.
+     */
+    private static ChannelFuture setFailure(ChannelHandlerContext ctx, ChannelPromise promise, Throwable cause) {
+        promise.setFailure(cause);
+        // A void promise doesn't keep the cause, so return a future that does.
+        return promise.isVoid() ? ctx.newFailedFuture(cause) : promise;
     }
 
     /**
