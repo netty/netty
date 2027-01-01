@@ -468,9 +468,14 @@ public abstract class AbstractChannel extends DefaultAttributeMap implements Cha
 
             doShutdown(type, AbstractChannel.this.<Void>newPromise().addListener(f -> {
                 if (f.isSuccess()) {
+                    ChannelOutboundBuffer outboundBuffer = null;
                     switch (type.direction()) {
                         case Outbound:
                             outputShutdown = true;
+                            // Disallow adding any messages and flushes to outboundBuffer, so later writes fail
+                            // right away without changing the writability.
+                            outboundBuffer = AbstractChannel.this.outboundBuffer;
+                            AbstractChannel.this.outboundBuffer = null;
                             break;
                         case Inbound:
                             inputShutdown = true;
@@ -478,7 +483,14 @@ public abstract class AbstractChannel extends DefaultAttributeMap implements Cha
                         default:
                             throw new AssertionError();
                     }
-                    handler.success(null);
+                    try {
+                        handler.success(null);
+                    } finally {
+                        if (type.direction() == ChannelShutdownDirection.Outbound) {
+                            Throwable shutdownCause = new ChannelOutputShutdownException("Channel output shutdown");
+                            closeAndUpdateWritability(outboundBuffer, shutdownCause, shutdownCause);
+                        }
+                    }
                     if (type.direction() == ChannelShutdownDirection.Outbound) {
                         pipeline().fireChannelShutdown(ChannelShutdownType.newOutbound());
                     }

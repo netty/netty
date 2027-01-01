@@ -387,6 +387,24 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             // The initial data that was sent by TCP_FASTOPEN_CONNECT must not be failed when shutting down the
             // output.
             removeFastOpenData();
+
+            // Once the shutdown succeeded AbstractChannel fails the messages that are still in the
+            // ChannelOutboundBuffer. In-flight writes may still use the flushed ones, so keep them alive until the
+            // write completions arrived. The listener is notified before the one of AbstractChannel is.
+            Promise<Void> shutdownPromise = this.<Void>newPromise();
+            shutdownPromise.addListener(f -> {
+                if (f.isSuccess()) {
+                    ChannelOutboundBuffer in = outboundBuffer();
+                    if (in != null) {
+                        prepareToDiscardOutboundMessages(in);
+                    }
+                    promise.setSuccess(null);
+                } else {
+                    promise.setFailure(f.cause());
+                }
+            });
+            doShutdown0(type, shutdownPromise);
+            return;
         }
         doShutdown0(type, promise);
     }
