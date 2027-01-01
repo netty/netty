@@ -299,14 +299,15 @@ abstract class AbstractPooledDerivedByteBuf extends AbstractReferenceCountedByte
 
         @Override
         public ByteBuf duplicate() {
+            // A duplicate of the whole unwrapped buffer would also expose the bytes outside of this slice, so
+            // duplicate this slice like PooledSlicedByteBuf does.
             ensureAccessible();
-            return new PooledNonRetainedDuplicateByteBuf(referenceCountDelegate, unwrap())
-                    .setIndex(idx(readerIndex()), idx(writerIndex()));
+            return slice(0, capacity()).setIndex(readerIndex(), writerIndex());
         }
 
         @Override
         public ByteBuf retainedDuplicate() {
-            return PooledDuplicatedByteBuf.newInstance(unwrap(), this, idx(readerIndex()), idx(writerIndex()));
+            return retainedSlice(0, capacity()).setIndex(readerIndex(), writerIndex());
         }
 
         @Override
