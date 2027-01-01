@@ -220,7 +220,19 @@ public class DefaultHttp2ConnectionDecoder implements Http2ConnectionDecoder {
 
     @Override
     public void decodeFrame(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Http2Exception {
-        frameReader.readFrame(ctx, in, internalFrameListener);
+        try {
+            frameReader.readFrame(ctx, in, internalFrameListener);
+        } catch (Http2Exception.StreamException e) {
+            int streamId = e.streamId();
+            // RFC 9113, section 5.1 requires a connection error even if the header block fails to decode.
+            if (e.isHeadersFrameDecodeError() && connection.stream(streamId) == null &&
+                    !connection.streamMayHaveExisted(streamId) &&
+                    (connection.remote().isServer() || !connection.remote().isValidStreamId(streamId))) {
+                throw connectionError(PROTOCOL_ERROR, e, "HEADERS received for idle stream %d", streamId);
+            }
+
+            throw e;
+        }
     }
 
     @Override
