@@ -1527,7 +1527,7 @@ public class PcapWriteHandlerTest {
     }
 
     @Test
-    public void tcpPayloadStartsAtReaderIndex() {
+    public void tcpPayloadStartsAtReaderIndex() throws Exception {
         ByteBuf pcap = Unpooled.buffer();
         EmbeddedChannel channel = new EmbeddedChannel(PcapWriteHandler.builder()
                 .forceTcpChannel(new InetSocketAddress("1.1.1.1", 1234), new InetSocketAddress("2.2.2.2", 3456), false)
