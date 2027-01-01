@@ -18,6 +18,7 @@ package io.netty.buffer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -85,5 +86,67 @@ public class DuplicatedByteBufTest extends AbstractByteBufTest {
         } finally {
             wrapped.release();
         }
+    }
+
+    @Test
+    public void testDuplicateOfPooledSliceIsBoundedBySlice() {
+        ByteBuf buf = PooledByteBufAllocator.DEFAULT.heapBuffer(64, 64);
+        ByteBuf root = unwrapLeakAware(buf);
+        for (int i = 0; i < 64; i++) {
+            root.writeByte(i);
+        }
+        final ByteBuf slice = root.retainedSlice(32, 8);
+        try {
+            assertThat(slice).isInstanceOf(PooledSlicedByteBuf.class);
+            final ByteBuf duplicate = new DuplicatedByteBuf(slice);
+            assertThat(duplicate.unwrap()).isSameAs(slice);
+            assertThat(duplicate.capacity()).isEqualTo(slice.capacity());
+            assertThat(duplicate.readerIndex()).isEqualTo(slice.readerIndex());
+            assertThat(duplicate.writerIndex()).isEqualTo(slice.writerIndex());
+            for (int i = 0; i < 8; i++) {
+                assertThat(duplicate.getByte(i)).isEqualTo((byte) (32 + i));
+            }
+            assertThrows(IndexOutOfBoundsException.class, new Executable() {
+                @Override
+                public void execute() {
+                    duplicate.getByte(8);
+                }
+            });
+
+            duplicate.setByte(0, 100);
+            assertThat(root.getByte(32)).isEqualTo((byte) 100);
+            assertThat(root.getByte(0)).isEqualTo((byte) 0);
+        } finally {
+            slice.release();
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testDuplicateOfPooledDuplicateUnwraps() {
+        ByteBuf buf = PooledByteBufAllocator.DEFAULT.heapBuffer(16, 16);
+        ByteBuf root = unwrapLeakAware(buf);
+        root.writerIndex(8);
+        ByteBuf pooledDuplicate = root.retainedDuplicate();
+        try {
+            assertThat(pooledDuplicate).isInstanceOf(PooledDuplicatedByteBuf.class);
+            ByteBuf duplicate = new DuplicatedByteBuf(pooledDuplicate);
+            assertThat(duplicate.unwrap()).isSameAs(root);
+            assertThat(duplicate.capacity()).isEqualTo(root.capacity());
+            assertThat(duplicate.writerIndex()).isEqualTo(8);
+        } finally {
+            pooledDuplicate.release();
+            buf.release();
+        }
+    }
+
+    /**
+     * The allocator may wrap the buffer for leak detection, return the {@link PooledByteBuf} itself so that
+     * slicing or duplicating it creates a {@link PooledSlicedByteBuf} or {@link PooledDuplicatedByteBuf}.
+     */
+    private static ByteBuf unwrapLeakAware(ByteBuf buf) {
+        ByteBuf root = buf instanceof SimpleLeakAwareByteBuf ? buf.unwrap() : buf;
+        assertThat(root).isInstanceOf(PooledByteBuf.class);
+        return root;
     }
 }
