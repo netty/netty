@@ -425,6 +425,11 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
         listener.onDataRead(ctx, streamId, payload, padding, flags.endOfStream());
     }
 
+    private static ByteBufAllocator allocator(ChannelHandlerContext ctx, ByteBuf fragment) {
+        // A standalone Http2FrameParser has no channel allocator.
+        return ctx == null ? fragment.alloc() : ctx.alloc();
+    }
+
     private void readHeadersFrame(final ChannelHandlerContext ctx, ByteBuf payload,
             Http2FrameListener listener) throws Http2Exception {
         final int headersStreamId = streamId;
@@ -459,7 +464,7 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
                 public void processFragment(boolean endOfHeaders, ByteBuf fragment, int len,
                         Http2FrameListener listener) throws Http2Exception {
                     final HeadersBlockBuilder hdrBlockBuilder = headersBlockBuilder();
-                    hdrBlockBuilder.addFragment(fragment, len, ctx.alloc(), endOfHeaders);
+                    hdrBlockBuilder.addFragment(fragment, len, allocator(ctx, fragment), endOfHeaders);
                     if (endOfHeaders) {
                         listener.onHeadersRead(ctx, headersStreamId, hdrBlockBuilder.headers(), streamDependency,
                                 weight, exclusive, padding, headersFlags.endOfStream());
@@ -485,7 +490,7 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
             public void processFragment(boolean endOfHeaders, ByteBuf fragment, int len,
                     Http2FrameListener listener) throws Http2Exception {
                 final HeadersBlockBuilder hdrBlockBuilder = headersBlockBuilder();
-                hdrBlockBuilder.addFragment(fragment, len, ctx.alloc(), endOfHeaders);
+                hdrBlockBuilder.addFragment(fragment, len, allocator(ctx, fragment), endOfHeaders);
                 if (endOfHeaders) {
                     listener.onHeadersRead(ctx, headersStreamId, hdrBlockBuilder.headers(), padding,
                                     headersFlags.endOfStream());
@@ -563,7 +568,7 @@ public class DefaultHttp2FrameReader implements Http2FrameReader, Http2FrameSize
             @Override
             public void processFragment(boolean endOfHeaders, ByteBuf fragment, int len,
                     Http2FrameListener listener) throws Http2Exception {
-                headersBlockBuilder().addFragment(fragment, len, ctx.alloc(), endOfHeaders);
+                headersBlockBuilder().addFragment(fragment, len, allocator(ctx, fragment), endOfHeaders);
                 if (endOfHeaders) {
                     listener.onPushPromiseRead(ctx, pushPromiseStreamId, promisedStreamId,
                             headersBlockBuilder().headers(), padding);
