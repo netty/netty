@@ -78,7 +78,7 @@ class AdaptiveCalculatorTest {
 
     @ParameterizedTest
     @CsvSource({ "64, 4096, 2047, 2047, 2048", "64, 4096, 1700, 1700, 2048", "64, 4096, 1500, 2048, 2048",
-            "64, 1024, 500, 500, 512", "16, 32, 15, 15, 16" })
+            "64, 1024, 500, 500, 512", "64, 512, 492, 492, 496", "16, 48, 27, 27, 32" })
     void mixedReadsDoNotTriggerShrinkAndGrow(int minimum, int initial, int first, int second, int third) {
         AdaptiveCalculator calculator = new AdaptiveCalculator(minimum, initial, 65536);
         int[] reads = { first, second, third };
@@ -102,6 +102,45 @@ class AdaptiveCalculatorTest {
         assertThat(calculator.nextSize()).isEqualTo(2048);
         calculator.record(2048);
         assertThat(calculator.nextSize()).isEqualTo(32768);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "32, 16, 12", "48, 32, 16", "64, 48, 32", "128, 112, 96",
+            "496, 480, 464", "512, 496, 480", "1024, 512, 496",
+            "2048, 1024, 768", "4096, 2048, 1536" })
+    void shrinksOnlyAfterConsecutiveReadsAtThreshold(int initial, int target, int threshold) {
+        AdaptiveCalculator calculator = new AdaptiveCalculator(16, initial, 65536);
+        // Reads just above the threshold must not trigger shrinking.
+        calculator.record(threshold + 1);
+        calculator.record(threshold + 1);
+        assertThat(calculator.nextSize()).isEqualTo(initial);
+
+        // An intervening larger read must reset the pending decrease.
+        calculator.record(threshold);
+        calculator.record(threshold + 1);
+        calculator.record(threshold);
+        assertThat(calculator.nextSize()).isEqualTo(initial);
+        calculator.record(threshold);
+        assertThat(calculator.nextSize()).isEqualTo(target);
+    }
+
+    @Test
+    void doesNotShrinkToMinimumWhenReadMatchesMinimum() {
+        AdaptiveCalculator calculator = new AdaptiveCalculator(16, 32, 65536);
+        calculator.record(16);
+        calculator.record(16);
+        assertThat(calculator.nextSize()).isEqualTo(32);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "512", "1024" })
+    void steadyReadsConvergeAcrossSmallSizeBoundary(int initial) {
+        AdaptiveCalculator calculator = new AdaptiveCalculator(64, initial, 65536);
+        // Both starting capacities should converge to 480 for steady 450-byte reads.
+        for (int i = 0; i < 8; i++) {
+            calculator.record(450);
+        }
+        assertThat(calculator.nextSize()).isEqualTo(480);
     }
 
     @Test

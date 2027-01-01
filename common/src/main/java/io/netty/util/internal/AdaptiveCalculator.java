@@ -124,14 +124,19 @@ public final class AdaptiveCalculator {
             return;
         }
 
-        int smallerIndex = max(index - INDEX_DECREMENT, minIndex);
-        if (smallerIndex >= index) {
+        int smallerIndex = index - INDEX_DECREMENT;
+        if (smallerIndex < minIndex) {
             return;
         }
+        int shrinkThreshold;
         int smallerSize = SIZE_TABLE[smallerIndex];
-        // Leave 25% headroom in the smaller buffer, with a narrower margin for closely spaced small sizes.
-        int headroom = (smallerSize < SMALL_SIZE_LIMIT ? SMALL_SIZE_INCREMENT : smallerSize) >>> 2;
-        int shrinkThreshold = smallerSize - headroom;
+        if (smallerIndex > 0 && smallerSize <= SMALL_SIZE_LIMIT) {
+            // Use the preceding entry for small targets through 512 bytes.
+            shrinkThreshold = SIZE_TABLE[smallerIndex - 1];
+        } else {
+            // Keep 25% headroom when there is no preceding entry or the target exceeds 512 bytes.
+            shrinkThreshold = smallerSize - (smallerSize >>> 2);
+        }
         if (size > shrinkThreshold) {
             decreaseNow = false;
         } else if (decreaseNow) {
