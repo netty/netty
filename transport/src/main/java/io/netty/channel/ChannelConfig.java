@@ -18,8 +18,6 @@ package io.netty.channel;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.socket.SocketChannelConfig;
 
-import java.nio.ByteBuffer;
-import java.nio.channels.WritableByteChannel;
 import java.util.Map;
 
 /**
@@ -142,20 +140,19 @@ public interface ChannelConfig {
     ChannelConfig setMaxMessagesPerRead(int maxMessagesPerRead);
 
     /**
-     * Returns the maximum loop count for a write operation until
-     * {@link WritableByteChannel#write(ByteBuffer)} returns a non-zero value.
-     * It is similar to what a spin lock is used for in concurrency programming.
-     * It improves memory utilization and write throughput depending on
-     * the platform that JVM runs on.  The default value is {@code 16}.
+     * Returns the write spin count. The default value is {@code 16}.
+     * <p>
+     * How this limit is applied depends on the transport. For example,
+     * an NIO socket channel limits the number of write attempts in a
+     * single write loop and stops early if a write makes no progress.
+     * An NIO datagram channel applies the limit to each message and may
+     * retry the same message within the loop.
      */
     int getWriteSpinCount();
 
     /**
-     * Sets the maximum loop count for a write operation until
-     * {@link WritableByteChannel#write(ByteBuffer)} returns a non-zero value.
-     * It is similar to what a spin lock is used for in concurrency programming.
-     * It improves memory utilization and write throughput depending on
-     * the platform that JVM runs on.  The default value is {@code 16}.
+     * Sets the write spin count.
+     * See {@link #getWriteSpinCount()} for how this limit is applied.
      *
      * @throws IllegalArgumentException
      *         if the specified value is {@code 0} or less than {@code 0}
