@@ -78,6 +78,11 @@
 #define IPV6_MULTICAST_ALL 29
 #endif
 
+// IPV6_RECVORIGDSTADDR is defined in linux 4.12. We define this here so older kernels can compile.
+#ifndef IPV6_RECVORIGDSTADDR
+#define IPV6_RECVORIGDSTADDR 74
+#endif
+
 static jweak peerCredentialsClassWeak = NULL;
 static jmethodID peerCredentialsMethodId = NULL;
 
@@ -283,8 +288,20 @@ static void netty_epoll_linuxsocket_setIpTransparent(JNIEnv* env, jclass clazz, 
     netty_unix_socket_setOption(env, fd, SOL_IP, IP_TRANSPARENT, &optval, sizeof(optval));
 }
 
-static void netty_epoll_linuxsocket_setIpRecvOrigDestAddr(JNIEnv* env, jclass clazz, jint fd, jint optval) {
+static void netty_epoll_linuxsocket_setIpRecvOrigDestAddr(JNIEnv* env, jclass clazz, jint fd, jboolean ipv6, jint optval) {
     netty_unix_socket_setOption(env, fd, IPPROTO_IP, IP_RECVORIGDSTADDR, &optval, sizeof(optval));
+    if (ipv6 == JNI_TRUE && !(*env)->ExceptionCheck(env)) {
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_RECVORIGDSTADDR, &optval, sizeof(optval)) < 0 &&
+                errno != ENOPROTOOPT) {
+            if (errno == EBADF) {
+                netty_unix_errors_throwClosedChannelException(env);
+            } else {
+                netty_unix_errors_throwChannelExceptionErrorNo(env, "setsockopt() failed: ", errno);
+            }
+        }
+        // If the kernel does not support IPV6_RECVORIGDSTADDR (linux < 4.12) we just ignore it.
+        // In this case the original destination address is only reported for IPv4 packets.
+    }
 }
 
 static void netty_epoll_linuxsocket_setSoBusyPoll(JNIEnv* env, jclass clazz, jint fd, jint optval) {
@@ -657,8 +674,29 @@ static jint netty_epoll_linuxsocket_isIpTransparent(JNIEnv* env, jclass clazz, j
      return optval;
 }
 
-static jint netty_epoll_linuxsocket_isIpRecvOrigDestAddr(JNIEnv* env, jclass clazz, jint fd) {
+static jint netty_epoll_linuxsocket_isIpRecvOrigDestAddr(JNIEnv* env, jclass clazz, jint fd, jboolean ipv6) {
      int optval;
+     if (ipv6 == JNI_TRUE) {
+         socklen_t optlen = sizeof(optval);
+         if (getsockopt(fd, IPPROTO_IPV6, IPV6_RECVORIGDSTADDR, &optval, &optlen) < 0) {
+             if (errno == ENOPROTOOPT) {
+                 // IPV6_RECVORIGDSTADDR is not supported by the kernel. Fall back to the IPv4 option
+                 // which is still enabled for IPv4 mapped addresses in this case.
+                 if (netty_unix_socket_getOption(env, fd, IPPROTO_IP, IP_RECVORIGDSTADDR, &optval,
+                                                 sizeof(optval)) == -1) {
+                     return -1;
+                 }
+                 return optval;
+             }
+             if (errno == EBADF) {
+                 netty_unix_errors_throwClosedChannelException(env);
+             } else {
+                 netty_unix_errors_throwChannelExceptionErrorNo(env, "getsockopt() failed: ", errno);
+             }
+             return -1;
+         }
+         return optval;
+     }
      if (netty_unix_socket_getOption(env, fd, IPPROTO_IP, IP_RECVORIGDSTADDR, &optval, sizeof(optval)) == -1) {
          return -1;
      }
@@ -856,7 +894,7 @@ static const JNINativeMethod fixed_method_table[] = {
   { "setIpMulticastAll", "(IZI)V", (void *) netty_epoll_linuxsocket_setIpMulticastAll },
   { "setIpFreeBind", "(II)V", (void *) netty_epoll_linuxsocket_setIpFreeBind },
   { "setIpTransparent", "(II)V", (void *) netty_epoll_linuxsocket_setIpTransparent },
-  { "setIpRecvOrigDestAddr", "(II)V", (void *) netty_epoll_linuxsocket_setIpRecvOrigDestAddr },
+  { "setIpRecvOrigDestAddr", "(IZI)V", (void *) netty_epoll_linuxsocket_setIpRecvOrigDestAddr },
   { "getTcpKeepIdle", "(I)I", (void *) netty_epoll_linuxsocket_getTcpKeepIdle },
   { "getTcpKeepIntvl", "(I)I", (void *) netty_epoll_linuxsocket_getTcpKeepIntvl },
   { "getTcpKeepCnt", "(I)I", (void *) netty_epoll_linuxsocket_getTcpKeepCnt },
@@ -865,7 +903,7 @@ static const JNINativeMethod fixed_method_table[] = {
   { "isIpMulticastAll", "(IZ)I", (void *) netty_epoll_linuxsocket_isIpMulticastAll },
   { "isIpFreeBind", "(I)I", (void *) netty_epoll_linuxsocket_isIpFreeBind },
   { "isIpTransparent", "(I)I", (void *) netty_epoll_linuxsocket_isIpTransparent },
-  { "isIpRecvOrigDestAddr", "(I)I", (void *) netty_epoll_linuxsocket_isIpRecvOrigDestAddr },
+  { "isIpRecvOrigDestAddr", "(IZ)I", (void *) netty_epoll_linuxsocket_isIpRecvOrigDestAddr },
   { "getTcpInfo", "(I[J)V", (void *) netty_epoll_linuxsocket_getTcpInfo },
   { "setTcpMd5Sig", "(IZ[BI[B)V", (void *) netty_epoll_linuxsocket_setTcpMd5Sig },
   { "joinGroup", "(IZ[B[BII)V", (void *) netty_epoll_linuxsocket_joinGroup },

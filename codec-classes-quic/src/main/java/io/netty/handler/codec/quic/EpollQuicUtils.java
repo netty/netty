@@ -16,6 +16,9 @@
 package io.netty.handler.codec.quic;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.Channel;
+import io.netty.channel.epoll.EpollChannelOption;
+import io.netty.channel.epoll.EpollDatagramChannel;
 import io.netty.channel.epoll.SegmentedDatagramPacket;
 import io.netty.channel.socket.DatagramPacket;
 import io.netty.util.internal.ObjectUtil;
@@ -42,6 +45,10 @@ public final class EpollQuicUtils {
             return new EpollSegmentedDatagramPacketAllocator(maxNumSegments);
         }
         return SegmentedDatagramPacketAllocator.NONE;
+    }
+
+    static void enableRecvOrigDstAddr(Channel channel) {
+        ((EpollDatagramChannel) channel).config().setOption(EpollChannelOption.IP_RECVORIGDSTADDR, true);
     }
 
     private static final class EpollSegmentedDatagramPacketAllocator implements SegmentedDatagramPacketAllocator {

@@ -493,7 +493,9 @@ public final class EpollDatagramChannelConfig extends EpollChannelConfig impleme
 
     /**
      * Returns {@code true} if <a href="https://man7.org/linux/man-pages/man7/ip.7.html">IP_RECVORIGDSTADDR</a> is
-     * enabled, {@code false} otherwise.
+     * enabled, {@code false} otherwise. For {@code IPv6} channels this also covers
+     * <a href="https://man7.org/linux/man-pages/man7/ipv6.7.html">IPV6_RECVORIGDSTADDR</a> if supported by the
+     * kernel.
      */
     public boolean isIpRecvOrigDestAddr() {
         try {
@@ -506,10 +508,15 @@ public final class EpollDatagramChannelConfig extends EpollChannelConfig impleme
     /**
      * If {@code true} is used <a href="https://man7.org/linux/man-pages/man7/ip.7.html">IP_RECVORIGDSTADDR</a> is
      * enabled, {@code false} for disable it. Default is disabled.
+     * <p>
+     * For {@code IPv6} channels this also enables
+     * <a href="https://man7.org/linux/man-pages/man7/ipv6.7.html">IPV6_RECVORIGDSTADDR</a> if supported by the
+     * kernel (Linux 4.12 and later). If the kernel does not support it, the option will only have an effect for
+     * {@code IPv4} packets.
      */
-    public EpollDatagramChannelConfig setIpRecvOrigDestAddr(boolean ipTransparent) {
+    public EpollDatagramChannelConfig setIpRecvOrigDestAddr(boolean enabled) {
         try {
-            ((EpollDatagramChannel) channel).socket.setIpRecvOrigDestAddr(ipTransparent);
+            ((EpollDatagramChannel) channel).socket.setIpRecvOrigDestAddr(enabled);
             return this;
         } catch (IOException e) {
             throw new ChannelException(e);
