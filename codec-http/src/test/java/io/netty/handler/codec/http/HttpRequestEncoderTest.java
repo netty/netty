@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutionException;
 
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -93,6 +94,51 @@ public class HttpRequestEncoderTest {
                     HttpMethod.GET, "http://localhost/"));
             String req = buffer.toString(StandardCharsets.US_ASCII);
             assertEquals("GET http://localhost/ HTTP/1.1\r\n", req);
+            buffer.release();
+        }
+    }
+
+    @Test
+    public void testOptionsWithoutPathUsesSlashByDefault() throws Exception {
+        HttpRequestEncoder encoder = new HttpRequestEncoder();
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "http://example.com:8080",
+                "OPTIONS http://example.com:8080/ HTTP/1.1\r\n");
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "HTTPS://example.com",
+                "OPTIONS HTTPS://example.com/ HTTP/1.1\r\n");
+    }
+
+    @Test
+    public void testPreservePathlessAbsoluteOptionsWhenEnabled() throws Exception {
+        HttpRequestEncoder encoder = new HttpRequestEncoder(true);
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "http://example.com:8080",
+                "OPTIONS http://example.com:8080 HTTP/1.1\r\n");
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "HTTPS://example.com",
+                "OPTIONS HTTPS://example.com HTTP/1.1\r\n");
+    }
+
+    @Test
+    public void testOtherRequestTargetsUseExistingEncodingWhenEnabled() throws Exception {
+        HttpRequestEncoder encoder = new HttpRequestEncoder(true);
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "http://example.com:8080/",
+                "OPTIONS http://example.com:8080/ HTTP/1.1\r\n");
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "http://example.com:8080?format=text",
+                "OPTIONS http://example.com:8080/?format=text HTTP/1.1\r\n");
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "http://example.com:8080/?format=text",
+                "OPTIONS http://example.com:8080/?format=text HTTP/1.1\r\n");
+        assertEncodedInitialLine(encoder, HttpMethod.GET, "http://example.com:8080",
+                "GET http://example.com:8080/ HTTP/1.1\r\n");
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "ftp://example.com",
+                "OPTIONS ftp://example.com/ HTTP/1.1\r\n");
+        assertEncodedInitialLine(encoder, HttpMethod.OPTIONS, "*", "OPTIONS * HTTP/1.1\r\n");
+    }
+
+    private static void assertEncodedInitialLine(
+            HttpRequestEncoder encoder, HttpMethod method, String target, String expectedLine) throws Exception {
+        ByteBuf buffer = Unpooled.buffer();
+        try {
+            encoder.encodeInitialLine(buffer, new DefaultHttpRequest(HttpVersion.HTTP_1_1, method, target));
+            assertEquals(expectedLine, buffer.toString(StandardCharsets.US_ASCII));
+        } finally {
             buffer.release();
         }
     }
