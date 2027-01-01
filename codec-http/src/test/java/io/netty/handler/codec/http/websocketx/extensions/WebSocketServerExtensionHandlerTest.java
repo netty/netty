@@ -391,6 +391,37 @@ public class WebSocketServerExtensionHandlerTest {
     }
 
     @Test
+    public void testRequestReleasedWhenHandshakerThrows() {
+        when(mainHandshakerMock.handshakeExtension(webSocketExtensionDataMatcher("main")))
+            .thenThrow(new IllegalArgumentException("invalid extension parameter"));
+
+        EmbeddedChannel ch = new EmbeddedChannel(new WebSocketServerExtensionHandler(mainHandshakerMock));
+
+        FullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/chat",
+                Unpooled.copiedBuffer(new byte[16]));
+        addUpgradeHeaders(req, "main");
+
+        assertThrows(IllegalArgumentException.class, () -> ch.writeInbound(req));
+        assertEquals(0, req.refCnt());
+
+        assertFalse(ch.finishAndReleaseAll());
+    }
+
+    @Test
+    public void testRequestReleasedWhenExtensionHeaderIsMalformed() {
+        EmbeddedChannel ch = new EmbeddedChannel(new WebSocketServerExtensionHandler(mainHandshakerMock));
+
+        FullHttpRequest req = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/chat",
+                Unpooled.copiedBuffer(new byte[16]));
+        addUpgradeHeaders(req, ";");
+
+        assertThrows(RuntimeException.class, () -> ch.writeInbound(req));
+        assertEquals(0, req.refCnt());
+
+        assertFalse(ch.finishAndReleaseAll());
+    }
+
+    @Test
     public void testPipelineDepthExceededDiscardsBodyFromSameRead() {
         EmbeddedChannel ch = new EmbeddedChannel(
                 new HttpRequestDecoder(), new WebSocketServerExtensionHandler(1, mainHandshakerMock));

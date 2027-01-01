@@ -143,42 +143,51 @@ public class WebSocketServerExtensionHandler extends ChannelDuplexHandler {
             throw new HttpPipelineDepthExceededException(maxPipelineDepth);
         }
 
-        List<WebSocketServerExtension> validExtensionsList = null;
+        boolean release = true;
+        try {
+            List<WebSocketServerExtension> validExtensionsList = null;
 
-        if (WebSocketExtensionUtil.isWebsocketUpgrade(request.headers())) {
-            String extensionsHeader = request.headers().getAsString(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
+            if (WebSocketExtensionUtil.isWebsocketUpgrade(request.headers())) {
+                String extensionsHeader = request.headers().getAsString(HttpHeaderNames.SEC_WEBSOCKET_EXTENSIONS);
 
-            if (extensionsHeader != null) {
-                List<WebSocketExtensionData> extensions =
-                        WebSocketExtensionUtil.extractExtensions(extensionsHeader);
-                int rsv = 0;
+                if (extensionsHeader != null) {
+                    List<WebSocketExtensionData> extensions =
+                            WebSocketExtensionUtil.extractExtensions(extensionsHeader);
+                    int rsv = 0;
 
-                for (WebSocketExtensionData extensionData : extensions) {
-                    Iterator<WebSocketServerExtensionHandshaker> extensionHandshakersIterator =
-                            extensionHandshakers.iterator();
-                    WebSocketServerExtension validExtension = null;
+                    for (WebSocketExtensionData extensionData : extensions) {
+                        Iterator<WebSocketServerExtensionHandshaker> extensionHandshakersIterator =
+                                extensionHandshakers.iterator();
+                        WebSocketServerExtension validExtension = null;
 
-                    while (validExtension == null && extensionHandshakersIterator.hasNext()) {
-                        WebSocketServerExtensionHandshaker extensionHandshaker =
-                                extensionHandshakersIterator.next();
-                        validExtension = extensionHandshaker.handshakeExtension(extensionData);
-                    }
-
-                    if (validExtension != null && ((validExtension.rsv() & rsv) == 0)) {
-                        if (validExtensionsList == null) {
-                            validExtensionsList = new ArrayList<WebSocketServerExtension>(1);
+                        while (validExtension == null && extensionHandshakersIterator.hasNext()) {
+                            WebSocketServerExtensionHandshaker extensionHandshaker =
+                                    extensionHandshakersIterator.next();
+                            validExtension = extensionHandshaker.handshakeExtension(extensionData);
                         }
-                        rsv = rsv | validExtension.rsv();
-                        validExtensionsList.add(validExtension);
+
+                        if (validExtension != null && ((validExtension.rsv() & rsv) == 0)) {
+                            if (validExtensionsList == null) {
+                                validExtensionsList = new ArrayList<WebSocketServerExtension>(1);
+                            }
+                            rsv = rsv | validExtension.rsv();
+                            validExtensionsList.add(validExtension);
+                        }
                     }
                 }
             }
-        }
 
-        if (validExtensionsList == null) {
-            validExtensionsList = Collections.emptyList();
+            if (validExtensionsList == null) {
+                validExtensionsList = Collections.emptyList();
+            }
+            validExtensions.offer(validExtensionsList);
+            release = false;
+        } finally {
+            if (release) {
+                // The request was not passed on, so nobody else will release it.
+                ReferenceCountUtil.release(request);
+            }
         }
-        validExtensions.offer(validExtensionsList);
 
         super.channelRead(ctx, request);
     }
