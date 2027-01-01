@@ -49,7 +49,9 @@ abstract class DeflateEncoder extends WebSocketExtensionEncoder {
     private final int memLevel;
     private final boolean noContext;
     private final WebSocketExtensionFilter extensionEncoderFilter;
+    private final boolean useJdkDeflater;
 
+    private PayloadDeflater deflater;
     private EmbeddedChannel encoder;
 
     /**
@@ -79,6 +81,7 @@ abstract class DeflateEncoder extends WebSocketExtensionEncoder {
         // (1 << 9) - MIN_LOOKAHEAD = 250 bytes, which fits an 8-bit peer's 256-byte window.
         this.windowSize = windowSize == 8 ? 9 : windowSize;
         this.memLevel = memLevel;
+        useJdkDeflater = PayloadDeflater.isSupported(this.windowSize, memLevel);
         this.noContext = noContext;
         this.extensionEncoderFilter = checkNotNull(extensionEncoderFilter, "extensionEncoderFilter");
     }
@@ -114,7 +117,7 @@ abstract class DeflateEncoder extends WebSocketExtensionEncoder {
             if (noContext) {
                 // The message ends here, so the next one must start with an empty sliding window,
                 // as when the final fragment has content (see compressContent(...)).
-                cleanup();
+                resetContext();
             }
         } else {
             // Empty non-final fragment: there is nothing to compress and no tail to remove, so the payload stays
@@ -144,6 +147,28 @@ abstract class DeflateEncoder extends WebSocketExtensionEncoder {
     }
 
     private ByteBuf compressContent(ChannelHandlerContext ctx, WebSocketFrame msg) {
+        ByteBuf compressedContent = useJdkDeflater ?
+                deflateContent(ctx, msg.content()) : encodeContent(ctx, msg.content());
+
+        if (msg.isFinalFragment() && noContext) {
+            resetContext();
+        }
+
+        if (removeFrameTail(msg)) {
+            int realLength = compressedContent.readableBytes() - FRAME_TAIL.readableBytes();
+            return compressedContent.slice(compressedContent.readerIndex(), realLength);
+        }
+        return compressedContent;
+    }
+
+    private ByteBuf deflateContent(ChannelHandlerContext ctx, ByteBuf content) {
+        if (deflater == null) {
+            deflater = PayloadDeflater.acquire(compressionLevel);
+        }
+        return deflater.deflate(ctx.alloc(), content);
+    }
+
+    private ByteBuf encodeContent(ChannelHandlerContext ctx, ByteBuf content) {
         if (encoder == null) {
             encoder = EmbeddedChannel.builder()
                     .handlers(ZlibCodecFactory.newZlibEncoder(
@@ -151,7 +176,7 @@ abstract class DeflateEncoder extends WebSocketExtensionEncoder {
                     .build();
         }
 
-        encoder.writeOutbound(msg.content().retain());
+        encoder.writeOutbound(content.retain());
 
         CompositeByteBuf fullCompressedContent = ctx.alloc().compositeBuffer();
         for (;;) {
@@ -170,23 +195,22 @@ abstract class DeflateEncoder extends WebSocketExtensionEncoder {
             fullCompressedContent.release();
             throw new CodecException("cannot read compressed buffer");
         }
+        return fullCompressedContent;
+    }
 
-        if (msg.isFinalFragment() && noContext) {
-            cleanup();
+    private void resetContext() {
+        if (deflater != null) {
+            deflater.recycle();
+            deflater = null;
         }
-
-        ByteBuf compressedContent;
-        if (removeFrameTail(msg)) {
-            int realLength = fullCompressedContent.readableBytes() - FRAME_TAIL.readableBytes();
-            compressedContent = fullCompressedContent.slice(0, realLength);
-        } else {
-            compressedContent = fullCompressedContent;
-        }
-
-        return compressedContent;
+        cleanup();
     }
 
     private void cleanup() {
+        if (deflater != null) {
+            deflater.close();
+            deflater = null;
+        }
         if (encoder != null) {
             // Clean-up the previous encoder if not cleaned up correctly.
             encoder.finishAndReleaseAll();

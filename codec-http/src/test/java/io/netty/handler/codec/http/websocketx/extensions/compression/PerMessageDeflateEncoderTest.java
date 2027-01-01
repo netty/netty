@@ -32,6 +32,7 @@ import io.netty.util.internal.PlatformDependent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
@@ -430,6 +431,102 @@ public class PerMessageDeflateEncoderTest {
 
         assertFalse(encoderChannel.finish());
         assertFalse(decoderChannel.finish());
+    }
+
+    @Test
+    public void testNoContextMessagesAreSelfContained() {
+        String text = "Hello world, hello world, hello world!";
+        EmbeddedChannel encoderChannel = new EmbeddedChannel(new PerMessageDeflateEncoder(6, 15, true));
+        ByteBuf first = encode(encoderChannel, new TextWebSocketFrame(text));
+        for (int i = 0; i < 5; i++) {
+            ByteBuf next = encode(encoderChannel, new TextWebSocketFrame(text));
+            assertEquals(first, next);
+            assertEquals(text, inflate(next));
+        }
+        first.release();
+        assertFalse(encoderChannel.finish());
+    }
+
+    @Test
+    public void testNoContextFragmentsOfTwoChannelsInterleaved() {
+        EmbeddedChannel channel1 = new EmbeddedChannel(new PerMessageDeflateEncoder(6, 15, true));
+        EmbeddedChannel channel2 = new EmbeddedChannel(new PerMessageDeflateEncoder(6, 15, true));
+        for (int i = 0; i < 3; i++) {
+            ByteBuf message1 = encode(channel1, new TextWebSocketFrame(false, 0, "first channel, "));
+            ByteBuf message2 = encode(channel2, new TextWebSocketFrame(false, 0, "second channel, "));
+            message1 = Unpooled.wrappedBuffer(message1,
+                    encode(channel1, new ContinuationWebSocketFrame(true, 0, "first channel")));
+            message2 = Unpooled.wrappedBuffer(message2,
+                    encode(channel2, new ContinuationWebSocketFrame(true, 0, "second channel")));
+            assertEquals("first channel, first channel", inflate(message1));
+            assertEquals("second channel, second channel", inflate(message2));
+        }
+        assertFalse(channel1.finish());
+        assertFalse(channel2.finish());
+    }
+
+    @Test
+    public void testNoContextAfterChannelClosedWithinMessage() {
+        EmbeddedChannel closed = new EmbeddedChannel(new PerMessageDeflateEncoder(6, 15, true));
+        encode(closed, new TextWebSocketFrame(false, 0, "never finished")).release();
+        assertFalse(closed.finish());
+
+        EmbeddedChannel encoderChannel = new EmbeddedChannel(new PerMessageDeflateEncoder(6, 15, true));
+        assertEquals("finished", inflate(encode(encoderChannel, new TextWebSocketFrame("finished"))));
+        assertFalse(encoderChannel.finish());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "1, false, false", "1, true, false", "1, false, true", "1, true, true",
+            "65536, false, false", "65536, true, false", "65536, false, true", "65536, true, true",
+            "300000, false, false", "300000, true, false", "300000, false, true", "300000, true, true"
+    })
+    public void testRoundTripOfPayloadSizes(int size, boolean direct, boolean compressible) {
+        byte[] payload = new byte[size];
+        if (!compressible) {
+            PlatformDependent.splittableRandomNextBytes(new SplittableRandom(random.nextLong()), payload);
+        }
+        EmbeddedChannel encoderChannel = new EmbeddedChannel(new PerMessageDeflateEncoder(6, 15, true));
+        for (int i = 0; i < 2; i++) {
+            ByteBuf content = direct ? Unpooled.directBuffer(size + 1) : Unpooled.buffer(size + 1);
+            content.writeByte(1).writeBytes(payload).skipBytes(1);
+            ByteBuf inflated = inflateToBuffer(encode(encoderChannel, new BinaryWebSocketFrame(content)));
+            assertEquals(0, content.refCnt());
+            assertArrayEquals(payload, ByteBufUtil.getBytes(inflated));
+            inflated.release();
+        }
+        assertFalse(encoderChannel.finish());
+    }
+
+    private static ByteBuf encode(EmbeddedChannel encoderChannel, WebSocketFrame frame) {
+        assertTrue(encoderChannel.writeOutbound(frame));
+        WebSocketFrame encoded = encoderChannel.readOutbound();
+        assertNotNull(encoded);
+        return encoded.content();
+    }
+
+    private static String inflate(ByteBuf message) {
+        ByteBuf inflated = inflateToBuffer(message);
+        String text = inflated.toString(UTF_8);
+        inflated.release();
+        return text;
+    }
+
+    private static ByteBuf inflateToBuffer(ByteBuf message) {
+        EmbeddedChannel decoderChannel = new EmbeddedChannel(ZlibCodecFactory.newZlibDecoder(ZlibWrapper.NONE, 0));
+        decoderChannel.writeInbound(message, DeflateDecoder.FRAME_TAIL.duplicate());
+        ByteBuf inflated = Unpooled.buffer();
+        for (;;) {
+            ByteBuf part = decoderChannel.readInbound();
+            if (part == null) {
+                break;
+            }
+            inflated.writeBytes(part);
+            part.release();
+        }
+        assertFalse(decoderChannel.finish());
+        return inflated;
     }
 
     /**
