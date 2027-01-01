@@ -22,6 +22,8 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
+import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.socket.ChannelInputShutdownReadComplete;
 import io.netty.channel.socket.ChannelOutputShutdownException;
 import io.netty.util.ReferenceCountUtil;
@@ -38,11 +40,53 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class QuicStreamChannelCloseTest extends AbstractQuicTest {
+
+    @ParameterizedTest
+    @MethodSource("newSslTaskExecutors")
+    public void testCloseUdpChannelFromStreamWriteListener(Executor executor) throws Exception {
+        Promise<Integer> received = ImmediateEventExecutor.INSTANCE.newPromise();
+        Channel server = null;
+        Channel client = null;
+        try {
+            server = QuicTestUtils.newServer(executor, QuicTestUtils.NOOP_HANDLER,
+                    new SimpleChannelInboundHandler<ByteBuf>() {
+                        @Override
+                        protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) {
+                            received.trySuccess((int) msg.readUnsignedByte());
+                        }
+                    });
+            client = QuicTestUtils.newClient(executor);
+            QuicChannel connection = QuicTestUtils.newQuicChannelBootstrap(client)
+                    .handler(QuicTestUtils.NOOP_HANDLER).streamHandler(QuicTestUtils.NOOP_HANDLER)
+                    .remoteAddress(server.localAddress()).connect().get();
+            QuicStreamChannel stream = connection.createStream(
+                    QuicStreamType.UNIDIRECTIONAL, QuicTestUtils.NOOP_HANDLER).get();
+            Channel udp = client;
+            // Write outside the read loop and close UDP before the next event-loop task can run.
+            stream.eventLoop().submit(() -> {
+                ChannelPromise write = stream.newPromise();
+                write.addListener(f -> {
+                    if (f.isSuccess()) {
+                        udp.close();
+                    } else {
+                        received.tryFailure(f.cause());
+                    }
+                });
+                stream.writeAndFlush(Unpooled.buffer(1).writeByte(42), write);
+            }).sync();
+            assertThat(received.get(3, TimeUnit.SECONDS)).isEqualTo(42);
+        } finally {
+            QuicTestUtils.closeIfNotNull(client);
+            QuicTestUtils.closeIfNotNull(server);
+            shutdown(executor);
+        }
+    }
 
     @ParameterizedTest
     @MethodSource("newSslTaskExecutors")
