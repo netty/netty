@@ -140,7 +140,7 @@ final class HttpChunkLineValidatingByteProcessor implements ByteProcessor {
 
         State match(byte value) {
             for (Match match : matches) {
-                if (match.get(value)) {
+                if (match.get(value & 0xFF)) {
                     return STATES_BY_ORDINAL[match.then];
                 }
             }
