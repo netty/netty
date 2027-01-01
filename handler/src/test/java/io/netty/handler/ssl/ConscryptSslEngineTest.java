@@ -56,20 +56,6 @@ public class ConscryptSslEngineTest extends SSLEngineTest {
         return Java8SslTestUtils.conscryptProvider();
     }
 
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled /* Does the JDK support a "max certificate chain length"? */
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailOptionalClientAuth(SSLEngineTestParam param) {
-    }
-
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled /* Does the JDK support a "max certificate chain length"? */
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailRequireClientAuth(SSLEngineTestParam param) {
-    }
-
     @Override
     protected void invalidateSessionsAndAssert(SSLSessionContext context) {
         // Not supported by conscrypt
@@ -77,37 +63,33 @@ public class ConscryptSslEngineTest extends SSLEngineTest {
 
     @MethodSource("newTestParams")
     @ParameterizedTest
-    @Disabled("Possible Conscrypt bug")
-    @Override
-    public void testSessionCacheTimeout(SSLEngineTestParam param) throws Exception {
-        // Skip
-        // https://github.com/google/conscrypt/issues/851
-    }
-
-    @Disabled("Not supported")
-    @Override
-    public void testRSASSAPSS(SSLEngineTestParam param) {
-        // skip
-    }
-
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled("Disabled due a conscrypt bug")
+    @Disabled("Conscrypt throws from getSSLParameters() if the SNI host name is invalid")
     @Override
     public void testInvalidSNIIsIgnoredAndNotThrow(SSLEngineTestParam param) throws Exception {
         super.testInvalidSNIIsIgnoredAndNotThrow(param);
     }
 
     @Test
-    @Disabled("Disabled due a conscrypt bug")
+    @Disabled("Conscrypt always enables the TLSv1.3 cipher suites")
     @Override
     public void testTLSv13DisabledIfNoValidCipherSuiteConfigured() throws Exception {
         super.testTLSv13DisabledIfNoValidCipherSuiteConfigured();
     }
 
-    @Disabled("Disabled due a conscrypt bug")
+    @MethodSource("newTestParams")
+    @ParameterizedTest
+    @Disabled("Conscrypt always enables the TLSv1.3 cipher suites")
     @Override
-    public void mustCallResumeTrustedOnSessionResumption(SSLEngineTestParam param) throws Exception {
-        super.mustCallResumeTrustedOnSessionResumption(param);
+    public void testIncompatibleCiphers(SSLEngineTestParam param) throws Exception {
+        super.testIncompatibleCiphers(param);
+    }
+
+    @MethodSource("newTestParams")
+    @ParameterizedTest
+    @Disabled("Conscrypt can cache a session without a context if it expires during the handshake, which makes "
+            + "isValid() throw a NullPointerException. See https://github.com/google/conscrypt/issues/851")
+    @Override
+    public void testSessionCacheTimeout(SSLEngineTestParam param) throws Exception {
+        super.testSessionCacheTimeout(param);
     }
 }

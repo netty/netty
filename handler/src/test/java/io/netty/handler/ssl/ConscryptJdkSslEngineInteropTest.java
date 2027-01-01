@@ -18,7 +18,6 @@ package io.netty.handler.ssl;
 import java.security.Provider;
 
 import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -52,22 +51,6 @@ public class ConscryptJdkSslEngineInteropTest extends SSLEngineTest {
         return Java8SslTestUtils.conscryptProvider();
     }
 
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled /* Does the JDK support a "max certificate chain length"? */
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailOptionalClientAuth(SSLEngineTestParam param)
-            throws Exception {
-    }
-
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled /* Does the JDK support a "max certificate chain length"? */
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailRequireClientAuth(SSLEngineTestParam param)
-            throws Exception {
-    }
-
     @Override
     protected boolean mySetupMutualAuthServerIsValidServerException(Throwable cause) {
         // TODO(scott): work around for a JDK issue. The exception should be SSLHandshakeException.
@@ -81,22 +64,18 @@ public class ConscryptJdkSslEngineInteropTest extends SSLEngineTest {
 
     @MethodSource("newTestParams")
     @ParameterizedTest
-    @Disabled("Disabled due a conscrypt bug")
+    @Disabled("Conscrypt throws from getSSLParameters() if the SNI host name is invalid")
     @Override
     public void testInvalidSNIIsIgnoredAndNotThrow(SSLEngineTestParam param) throws Exception {
         super.testInvalidSNIIsIgnoredAndNotThrow(param);
     }
 
-    @Test
-    @Disabled("Disabled due a conscrypt bug")
+    @MethodSource("newTestParams")
+    @ParameterizedTest
+    @Disabled("Conscrypt can cache a session without a context if it expires during the handshake, which makes "
+            + "isValid() throw a NullPointerException. See https://github.com/google/conscrypt/issues/851")
     @Override
-    public void testTLSv13DisabledIfNoValidCipherSuiteConfigured() throws Exception {
-        super.testTLSv13DisabledIfNoValidCipherSuiteConfigured();
-    }
-
-    @Disabled("Disabled due a conscrypt bug")
-    @Override
-    public void mustCallResumeTrustedOnSessionResumption(SSLEngineTestParam param) throws Exception {
-        super.mustCallResumeTrustedOnSessionResumption(param);
+    public void testSessionCacheTimeout(SSLEngineTestParam param) throws Exception {
+        super.testSessionCacheTimeout(param);
     }
 }

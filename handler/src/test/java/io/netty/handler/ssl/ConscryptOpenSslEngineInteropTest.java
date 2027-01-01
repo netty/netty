@@ -66,22 +66,6 @@ public class ConscryptOpenSslEngineInteropTest extends ConscryptSslEngineTest {
         return null;
     }
 
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled("TODO: Make this work with Conscrypt")
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailOptionalClientAuth(SSLEngineTestParam param) {
-        super.testMutualAuthValidClientCertChainTooLongFailOptionalClientAuth(param);
-    }
-
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled("TODO: Make this work with Conscrypt")
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailRequireClientAuth(SSLEngineTestParam param) {
-        super.testMutualAuthValidClientCertChainTooLongFailRequireClientAuth(param);
-    }
-
     @Override
     protected boolean mySetupMutualAuthServerIsValidClientException(Throwable cause) {
         // TODO(scott): work around for a JDK issue. The exception should be SSLHandshakeException.
@@ -178,6 +162,8 @@ public class ConscryptOpenSslEngineInteropTest extends ConscryptSslEngineTest {
 
     @MethodSource("newTestParams")
     @ParameterizedTest
+    @Disabled("Conscrypt can cache a session without a context if it expires during the handshake, which makes "
+            + "isValid() throw a NullPointerException. See https://github.com/google/conscrypt/issues/851")
     @Override
     public void testSessionCacheTimeout(SSLEngineTestParam param) throws Exception {
         assumeTrue(OpenSsl.isSessionCacheSupported());
@@ -194,17 +180,10 @@ public class ConscryptOpenSslEngineInteropTest extends ConscryptSslEngineTest {
 
     @MethodSource("newTestParams")
     @ParameterizedTest
-    @Disabled("Disabled due a conscrypt bug")
+    @Disabled("Conscrypt throws from getSSLParameters() if the SNI host name is invalid")
     @Override
     public void testInvalidSNIIsIgnoredAndNotThrow(SSLEngineTestParam param) throws Exception {
         super.testInvalidSNIIsIgnoredAndNotThrow(param);
-    }
-
-    @Test
-    @Disabled("Disabled due a conscrypt bug")
-    @Override
-    public void testTLSv13DisabledIfNoValidCipherSuiteConfigured() throws Exception {
-        super.testTLSv13DisabledIfNoValidCipherSuiteConfigured();
     }
 
     private static boolean isWrappingTrustManagerSupported() {
@@ -235,5 +214,20 @@ public class ConscryptOpenSslEngineInteropTest extends ConscryptSslEngineTest {
     @Override
     protected SslContext wrapContext(SSLEngineTestParam param, SslContext context) {
         return OpenSslEngineTestParam.wrapContext(param, context);
+    }
+
+    @Test
+    @Override
+    public void testTLSv13DisabledIfNoValidCipherSuiteConfigured() throws Exception {
+        // Only disabled in the parent class, where Conscrypt is used on both sides.
+        super.testTLSv13DisabledIfNoValidCipherSuiteConfigured();
+    }
+
+    @MethodSource("newTestParams")
+    @ParameterizedTest
+    @Override
+    public void testIncompatibleCiphers(SSLEngineTestParam param) throws Exception {
+        // Only disabled in the parent class, where Conscrypt is used as the server.
+        super.testIncompatibleCiphers(param);
     }
 }
