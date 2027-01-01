@@ -17,7 +17,6 @@ package io.netty.testsuite.transport.socket;
 
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandler;
@@ -28,7 +27,6 @@ import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.util.concurrent.Future;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.Timeout;
@@ -37,17 +35,20 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.channels.ClosedChannelException;
-import java.util.concurrent.BlockingDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static io.netty.testsuite.transport.TestsuitePermutation.randomBufferType;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -145,7 +146,6 @@ public class SocketShutdownOutputBySelfTest extends AbstractClientSocketTest {
         }
     }
 
-    @Disabled
     @Test
     @Timeout(value = 30000, unit = TimeUnit.MILLISECONDS)
     public void testWriteAfterShutdownOutputNoWritabilityChange(TestInfo testInfo) throws Throwable {
@@ -171,12 +171,24 @@ public class SocketShutdownOutputBySelfTest extends AbstractClientSocketTest {
 
             s = ss.accept();
 
-            byte[] expectedBytes = new byte[]{ 1, 2, 3, 4, 5, 6 };
-            Future<Void> writeFuture = ch.write(Unpooled.wrappedBuffer(expectedBytes));
-            h.assertWritability(false);
+            final SocketChannel finalCh = ch;
+            final byte[] expectedBytes = { 1, 2, 3, 4, 5, 6 };
+            // Write from the event loop, so the writability changes are fired synchronously and in order.
+            Future<Void> writeFuture = ch.executor().submit(() -> {
+                Future<Void> future = finalCh.write(
+                        randomBufferType(finalCh.alloc(), expectedBytes, 0, expectedBytes.length));
+                // The pending bytes (including the entry overhead) exceed the high water mark.
+                assertFalse(finalCh.isWritable());
+                return future;
+            }).get();
+            assertEquals(Collections.singletonList(false), h.writabilityChanges());
+
             ch.flush();
             writeFuture.sync();
-            h.assertWritability(true);
+            // The writability change is fired on the event loop after the promise is completed.
+            runOnEventLoop(ch);
+            assertTrue(ch.isWritable());
+            assertEquals(Arrays.asList(false, true), h.writabilityChanges());
             for (int i = 0; i < expectedBytes.length; ++i) {
                 assertEquals(expectedBytes[i], s.getInputStream().read());
             }
@@ -196,11 +208,12 @@ public class SocketShutdownOutputBySelfTest extends AbstractClientSocketTest {
             assertTrue(h.ch.isShutdown(ChannelShutdownDirection.Outbound));
 
             // If half-closed, the local endpoint shouldn't be able to write
-            final Channel fch = ch;
             Throwable cause = assertThrows(CompletionException.class,
-                    () -> fch.writeAndFlush(randomBufferType(fch.alloc(), new byte[]{ 2 }, 0 , 2)).sync());
+                    () -> finalCh.writeAndFlush(randomBufferType(finalCh.alloc(), new byte[]{ 2 }, 0, 1)).sync());
             checkThrowable(cause.getCause());
-            assertNull(h.writabilityQueue.poll());
+            // Writability changes may be fired later on the event loop, so make sure these ran.
+            runOnEventLoop(ch);
+            assertEquals(Arrays.asList(false, true), h.writabilityChanges());
         } finally {
             if (s != null) {
                 s.close();
@@ -251,6 +264,11 @@ public class SocketShutdownOutputBySelfTest extends AbstractClientSocketTest {
             ss.close();
         }
     }
+
+    private static void runOnEventLoop(Channel ch) throws Exception {
+        ch.executor().submit(() -> { }).sync();
+    }
+
     private static void checkThrowable(Throwable cause) throws Throwable {
         // Depending on OIO / NIO both are ok
         if (!(cause instanceof ClosedChannelException) && !(cause instanceof SocketException)) {
@@ -261,7 +279,7 @@ public class SocketShutdownOutputBySelfTest extends AbstractClientSocketTest {
     private static final class TestHandler extends SimpleChannelInboundHandler<ByteBuf> {
         volatile SocketChannel ch;
         final BlockingQueue<Byte> queue = new LinkedBlockingQueue<Byte>();
-        final BlockingDeque<Boolean> writabilityQueue = new LinkedBlockingDeque<Boolean>();
+        final Queue<Boolean> writabilityQueue = new ConcurrentLinkedQueue<Boolean>();
 
         @Override
         public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
@@ -278,21 +296,8 @@ public class SocketShutdownOutputBySelfTest extends AbstractClientSocketTest {
             queue.offer(msg.readByte());
         }
 
-        private void drainWritabilityQueue() throws InterruptedException {
-            while ((writabilityQueue.poll(100, TimeUnit.MILLISECONDS)) != null) {
-                // Just drain the queue.
-            }
-        }
-
-        void assertWritability(boolean isWritable) throws InterruptedException {
-            try {
-                Boolean writability = writabilityQueue.takeLast();
-                assertEquals(isWritable, writability);
-                // TODO(scott): why do we get multiple writability changes here ... race condition?
-                drainWritabilityQueue();
-            } catch (Throwable c) {
-                c.printStackTrace();
-            }
+        List<Boolean> writabilityChanges() {
+            return new ArrayList<Boolean>(writabilityQueue);
         }
     }
 }
