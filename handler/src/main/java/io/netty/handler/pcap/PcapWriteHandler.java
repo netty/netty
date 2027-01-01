@@ -352,9 +352,11 @@ public final class PcapWriteHandler extends ChannelDuplexHandler implements Clos
 
             // If the payload exceeds the max size of that can fit in a single TCP IPv4 packet, fragment the payload
             int maxTcpPayload = 65495;
+            int readerIndex = ((ByteBuf) msg).readerIndex();
 
             for (int i = 0; i < totalBytes; i += maxTcpPayload) {
-                ByteBuf packet = ((ByteBuf) msg).slice(i, Math.min(maxTcpPayload, totalBytes - i));
+                ByteBuf packet = ((ByteBuf) msg).slice(
+                        readerIndex + i, Math.min(maxTcpPayload, totalBytes - i));
                 handleTcpPacket(ctx, packet, isWriteOperation, byteBufAllocator);
             }
         } else {
