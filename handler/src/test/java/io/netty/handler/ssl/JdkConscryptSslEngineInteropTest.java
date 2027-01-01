@@ -18,7 +18,6 @@ package io.netty.handler.ssl;
 import java.security.Provider;
 
 import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -51,37 +50,10 @@ public class JdkConscryptSslEngineInteropTest extends SSLEngineTest {
         return Java8SslTestUtils.conscryptProvider();
     }
 
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled("TODO: Make this work with Conscrypt")
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailOptionalClientAuth(SSLEngineTestParam param)
-            throws Exception {
-        super.testMutualAuthValidClientCertChainTooLongFailOptionalClientAuth(param);
-    }
-
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled("TODO: Make this work with Conscrypt")
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailRequireClientAuth(SSLEngineTestParam param)
-            throws Exception {
-        super.testMutualAuthValidClientCertChainTooLongFailRequireClientAuth(param);
-    }
-
     @Override
     protected boolean mySetupMutualAuthServerIsValidClientException(Throwable cause) {
         // TODO(scott): work around for a JDK issue. The exception should be SSLHandshakeException.
         return super.mySetupMutualAuthServerIsValidClientException(cause) || causedBySSLException(cause);
-    }
-
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled("Ignore due bug in Conscrypt")
-    @Override
-    public void testHandshakeSession(SSLEngineTestParam param) throws Exception {
-        // Ignore as Conscrypt does not correctly return the local certificates while the TrustManager is invoked.
-        // See https://github.com/google/conscrypt/issues/634
     }
 
     @Override
@@ -91,29 +63,9 @@ public class JdkConscryptSslEngineInteropTest extends SSLEngineTest {
 
     @MethodSource("newTestParams")
     @ParameterizedTest
-    @Disabled("Possible Conscrypt bug")
+    @Disabled("Conscrypt always enables the TLSv1.3 cipher suites")
     @Override
-    public void testSessionCacheTimeout(SSLEngineTestParam param) {
-        // Skip
-        // https://github.com/google/conscrypt/issues/851
-    }
-
-    @Disabled("Not supported")
-    @Override
-    public void testRSASSAPSS(SSLEngineTestParam param) {
-        // skip
-    }
-
-    @Test
-    @Disabled("Disabled due a conscrypt bug")
-    @Override
-    public void testTLSv13DisabledIfNoValidCipherSuiteConfigured() throws Exception {
-        super.testTLSv13DisabledIfNoValidCipherSuiteConfigured();
-    }
-
-    @Disabled("Disabled due a conscrypt bug")
-    @Override
-    public void mustCallResumeTrustedOnSessionResumption(SSLEngineTestParam param) throws Exception {
-        super.mustCallResumeTrustedOnSessionResumption(param);
+    public void testIncompatibleCiphers(SSLEngineTestParam param) throws Exception {
+        super.testIncompatibleCiphers(param);
     }
 }

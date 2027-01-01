@@ -18,7 +18,6 @@ package io.netty.handler.ssl;
 import java.security.Provider;
 
 import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -81,22 +80,9 @@ public class ConscryptJdkSslEngineInteropTest extends SSLEngineTest {
 
     @MethodSource("newTestParams")
     @ParameterizedTest
-    @Disabled("Disabled due a conscrypt bug")
+    @Disabled("Conscrypt throws from getSSLParameters() if the SNI host name is invalid")
     @Override
     public void testInvalidSNIIsIgnoredAndNotThrow(SSLEngineTestParam param) throws Exception {
         super.testInvalidSNIIsIgnoredAndNotThrow(param);
-    }
-
-    @Test
-    @Disabled("Disabled due a conscrypt bug")
-    @Override
-    public void testTLSv13DisabledIfNoValidCipherSuiteConfigured() throws Exception {
-        super.testTLSv13DisabledIfNoValidCipherSuiteConfigured();
-    }
-
-    @Disabled("Disabled due a conscrypt bug")
-    @Override
-    public void mustCallResumeTrustedOnSessionResumption(SSLEngineTestParam param) throws Exception {
-        super.mustCallResumeTrustedOnSessionResumption(param);
     }
 }

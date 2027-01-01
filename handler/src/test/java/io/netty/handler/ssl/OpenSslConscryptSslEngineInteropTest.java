@@ -16,7 +16,6 @@
 package io.netty.handler.ssl;
 
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -61,22 +60,6 @@ public class OpenSslConscryptSslEngineInteropTest extends ConscryptSslEngineTest
     @Override
     protected Provider clientSslContextProvider() {
         return null;
-    }
-
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled("TODO: Make this work with Conscrypt")
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailOptionalClientAuth(SSLEngineTestParam param) {
-        super.testMutualAuthValidClientCertChainTooLongFailOptionalClientAuth(param);
-    }
-
-    @MethodSource("newTestParams")
-    @ParameterizedTest
-    @Disabled("TODO: Make this work with Conscrypt")
-    @Override
-    public void testMutualAuthValidClientCertChainTooLongFailRequireClientAuth(SSLEngineTestParam param) {
-        super.testMutualAuthValidClientCertChainTooLongFailRequireClientAuth(param);
     }
 
     @Override
@@ -171,13 +154,6 @@ public class OpenSslConscryptSslEngineInteropTest extends ConscryptSslEngineTest
         // Not supported by conscrypt
     }
 
-    @Test
-    @Disabled("Disabled due a conscrypt bug")
-    @Override
-    public void testTLSv13DisabledIfNoValidCipherSuiteConfigured() throws Exception {
-        super.testTLSv13DisabledIfNoValidCipherSuiteConfigured();
-    }
-
     @Override
     protected SSLEngine wrapEngine(SSLEngine engine) {
         return Java8SslTestUtils.wrapSSLEngineForTesting(engine);
@@ -186,5 +162,20 @@ public class OpenSslConscryptSslEngineInteropTest extends ConscryptSslEngineTest
     @Override
     protected SslContext wrapContext(SSLEngineTestParam param, SslContext context) {
         return OpenSslEngineTestParam.wrapContext(param, context);
+    }
+
+    @Test
+    @Override
+    public void testTLSv13DisabledIfNoValidCipherSuiteConfigured() throws Exception {
+        // Only disabled in the parent class, where Conscrypt is used on both sides.
+        super.testTLSv13DisabledIfNoValidCipherSuiteConfigured();
+    }
+
+    @MethodSource("newTestParams")
+    @ParameterizedTest
+    @Override
+    public void testInvalidSNIIsIgnoredAndNotThrow(SSLEngineTestParam param) throws Exception {
+        // Only disabled in the parent class, where Conscrypt is used as the client.
+        super.testInvalidSNIIsIgnoredAndNotThrow(param);
     }
 }
