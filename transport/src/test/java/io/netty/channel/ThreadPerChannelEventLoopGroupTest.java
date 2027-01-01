@@ -25,16 +25,17 @@ import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.concurrent.SingleThreadEventExecutor;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.lang.reflect.Field;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@Disabled("Flaky test; See: https://github.com/netty/netty/issues/11551")
 public class ThreadPerChannelEventLoopGroupTest {
 
     private static final ChannelHandler NOOP_HANDLER = new ChannelHandlerAdapter() {
@@ -79,18 +80,65 @@ public class ThreadPerChannelEventLoopGroupTest {
         assertNull(exceptionHolder[0]);
     }
 
+    @Test
+    @Timeout(30)
+    public void testShutdownWhileChildMovesFromActiveToIdle() throws Exception {
+        final CountDownLatch removedFromActive = new CountDownLatch(1);
+        final CountDownLatch continueDeregister = new CountDownLatch(1);
+        ThreadPerChannelEventLoopGroup loopGroup = new ThreadPerChannelEventLoopGroup(1) {
+            @Override
+            protected EventLoop newChild(Object... args) {
+                return new ThreadPerChannelEventLoop(this) {
+                    @Override
+                    protected void deregister() {
+                        // Pause between removing the child from activeChildren and adding it to idleChildren, so
+                        // shutdownGracefully() runs while the child is in neither of the two collections.
+                        activeChildren.remove(this);
+                        removedFromActive.countDown();
+                        try {
+                            continueDeregister.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        super.deregister();
+                    }
+                };
+            }
+        };
+        try {
+            // EmbeddedChannel is not compatible with ThreadPerChannelEventLoop, so the registration fails and the
+            // child calls deregister() from its own thread.
+            loopGroup.register(new EmbeddedChannel(NOOP_HANDLER));
+            removedFromActive.await();
+
+            loopGroup.shutdownGracefully(0, 0, TimeUnit.SECONDS);
+            // The child is blocked in deregister() and so cannot have terminated yet.
+            assertThat(loopGroup.isTerminated()).isFalse();
+            assertThat(loopGroup.terminationFuture().isDone()).isFalse();
+        } finally {
+            continueDeregister.countDown();
+        }
+
+        assertThat(loopGroup.terminationFuture().await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(loopGroup.isTerminated()).isTrue();
+    }
+
     private static void runTest(ThreadPerChannelEventLoopGroup loopGroup) throws InterruptedException {
         int taskCount = 100;
         EventExecutor testExecutor = new TestEventExecutor();
-        ChannelGroup channelGroup = new DefaultChannelGroup(testExecutor);
-        while (taskCount-- > 0) {
-            Channel channel = new EmbeddedChannel(NOOP_HANDLER);
-            loopGroup.register(new DefaultChannelPromise(channel, testExecutor));
-            channelGroup.add(channel);
+        try {
+            ChannelGroup channelGroup = new DefaultChannelGroup(testExecutor);
+            while (taskCount-- > 0) {
+                Channel channel = new EmbeddedChannel(NOOP_HANDLER);
+                loopGroup.register(new DefaultChannelPromise(channel, testExecutor));
+                channelGroup.add(channel);
+            }
+            channelGroup.close().sync();
+            loopGroup.shutdownGracefully(100, 200, TimeUnit.MILLISECONDS).sync();
+            assertTrue(loopGroup.isTerminated());
+        } finally {
+            testExecutor.shutdownGracefully(0, 0, TimeUnit.SECONDS);
         }
-        channelGroup.close().sync();
-        loopGroup.shutdownGracefully(100, 200, TimeUnit.MILLISECONDS).sync();
-        assertTrue(loopGroup.isTerminated());
     }
 
     private static class TestEventExecutor extends SingleThreadEventExecutor {

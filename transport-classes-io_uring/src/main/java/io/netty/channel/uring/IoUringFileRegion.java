@@ -70,6 +70,18 @@ final class IoUringFileRegion implements FileRegion {
                 len, Native.SPLICE_F_MOVE, SPLICE_TO_SOCKET);
     }
 
+    String describeSplice() {
+        String stage = pipeLen == -1 ? "file-to-pipe" : "pipe-to-socket";
+        String file = "";
+        try {
+            file = ", fileFd=" + Native.getFd(fileRegion);
+        } catch (RuntimeException ignore) {
+            // The application may have closed the file while the splice was in flight.
+        }
+        return Native.opToStr(Native.IORING_OP_SPLICE) + '(' + stage + file +
+                ", pipeReadFd=" + pipe[0].intValue() + ", pipeWriteFd=" + pipe[1].intValue() + ')';
+    }
+
     /**
      * Handle splice result
      *

@@ -18,11 +18,14 @@ package io.netty.buffer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.nio.ByteBuffer;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 public abstract class AbstractPooledByteBufTest extends AbstractByteBufTest {
 
@@ -141,5 +144,113 @@ public abstract class AbstractPooledByteBufTest extends AbstractByteBufTest {
             a.release();
             b.release();
         }
+    }
+
+    @Test
+    public void retainedSliceOfNonRetainedSliceMustBeBoundedBySlice() {
+        ByteBuf buf = newBuffer(64);
+        for (int i = 0; i < 64; i++) {
+            buf.writeByte(i);
+        }
+        ByteBuf retainedSlice = buf.retainedSlice(32, 8);
+        try {
+            // A slice of a retained slice of a pooled buffer.
+            ByteBuf slice = retainedSlice.slice(1, 4);
+            if (unwrapWrappers(buf) instanceof PooledByteBuf) {
+                // Make sure we test the slice of a retained slice of a PooledByteBuf.
+                assertEquals("PooledNonRetainedSlicedByteBuf", unwrapWrappers(slice).getClass().getSimpleName());
+            }
+
+            // Fits into buf but not into slice.
+            assertRetainedSliceOutOfBounds(slice, 0, 20);
+            assertRetainedSliceOutOfBounds(slice, -1, 4);
+            assertRetainedSliceOutOfBounds(slice, 1, 4);
+
+            ByteBuf retained = slice.retainedSlice(1, 3);
+            try {
+                assertEquals(3, retained.capacity());
+                assertEquals(34, retained.getByte(0));
+                assertEquals(36, retained.getByte(2));
+            } finally {
+                retained.release();
+            }
+        } finally {
+            retainedSlice.release();
+            buf.release();
+        }
+    }
+
+    @Test
+    public void testNioBufferOnlySharesItsRegion() {
+        // Small buffers of the same size are usually allocated next to each other in the same memory.
+        ByteBuf buf = newBuffer(16, 16);
+        ByteBuf neighbour = newBuffer(16, 16);
+        try {
+            for (int i = 0; i < 16; i++) {
+                buf.writeByte(i);
+                neighbour.writeByte(100 + i);
+            }
+            ByteBuffer internal = buf.internalNioBuffer(0, 16);
+            int internalPosition = internal.position();
+            int internalLimit = internal.limit();
+
+            ByteBuffer nioBuffer = buf.nioBuffer(4, 8);
+            assertEquals(0, nioBuffer.position());
+            assertEquals(8, nioBuffer.limit());
+            assertEquals(8, nioBuffer.capacity());
+            assertEquals(buf.order(), nioBuffer.order());
+            assertEquals(buf.isDirect(), nioBuffer.isDirect());
+            for (int i = 0; i < 8; i++) {
+                assertEquals(4 + i, nioBuffer.get(i));
+            }
+
+            // Changes are visible in both directions.
+            nioBuffer.put(0, (byte) 42);
+            assertEquals(42, buf.getByte(4));
+            buf.setByte(11, 43);
+            assertEquals(43, nioBuffer.get(7));
+
+            // The position and limit are independent of other NIO buffers of the same buffer.
+            ByteBuffer other = buf.nioBuffer(4, 8);
+            nioBuffer.position(5).limit(6);
+            assertEquals(0, other.position());
+            assertEquals(8, other.limit());
+            assertEquals(internalPosition, internal.position());
+            assertEquals(internalLimit, internal.limit());
+
+            // Nothing outside the requested region can be reached.
+            nioBuffer.clear();
+            assertThrows(IndexOutOfBoundsException.class, () -> nioBuffer.get(8));
+            for (int i = 0; i < 16; i++) {
+                assertEquals(100 + i, neighbour.getByte(i));
+            }
+        } finally {
+            buf.release();
+            neighbour.release();
+        }
+    }
+
+    /**
+     * Look through the wrappers added for leak detection or for the byte order.
+     */
+    private static ByteBuf unwrapWrappers(ByteBuf buf) {
+        while (buf instanceof SimpleLeakAwareByteBuf || buf instanceof SwappedByteBuf) {
+            buf = buf.unwrap();
+        }
+        return buf;
+    }
+
+    private static void assertRetainedSliceOutOfBounds(ByteBuf buf, int index, int length) {
+        ByteBuf retained;
+        try {
+            retained = buf.retainedSlice(index, length);
+        } catch (IndexOutOfBoundsException expected) {
+            return;
+        }
+        String message = "retainedSlice(" + index + ", " + length + ") must fail for a buffer with capacity " +
+                buf.capacity() + " but returned " + retained;
+        // Release the slice so that the failure is not hidden behind a leak report.
+        retained.release();
+        fail(message);
     }
 }

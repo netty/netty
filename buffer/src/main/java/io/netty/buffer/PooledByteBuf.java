@@ -170,6 +170,13 @@ abstract class PooledByteBuf<T> extends AbstractReferenceCountedByteBuf {
 
     protected abstract ByteBuffer newInternalNioBuffer(T memory);
 
+    /**
+     * Returns a new {@link ByteBuffer} that shares the content of {@code memory} between {@code index} (which already
+     * includes the {@link #offset}) and {@code index + length}. Its position is {@code 0} and its limit and capacity
+     * are {@code length}.
+     */
+    abstract ByteBuffer newNioBuffer(T memory, int index, int length);
+
     @Override
     protected final void deallocate() {
         if (handle >= 0) {
@@ -214,7 +221,8 @@ abstract class PooledByteBuf<T> extends AbstractReferenceCountedByteBuf {
 
     @Override
     public final ByteBuffer nioBuffer(int index, int length) {
-        return duplicateInternalNioBuffer(index, length).slice();
+        checkIndex(index, length);
+        return newNioBuffer(memory, idx(index), length);
     }
 
     @Override

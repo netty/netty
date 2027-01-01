@@ -61,7 +61,7 @@ import java.util.concurrent.TimeUnit;
  *        If you extend io_uring-related file operations based on Netty,
  *        it is recommended to properly configure this option.
  *        For more details, refer to the
- *        <a href="https://man7.org/linux/man-pages/man3/io_uring_register_iowq_max_workers.3.html>
+ *        <a href="https://man7.org/linux/man-pages/man3/io_uring_register_iowq_max_workers.3.html">
  *            manual.
  *        </a>
  *       </td>
@@ -70,9 +70,16 @@ import java.util.concurrent.TimeUnit;
  *       <td>{@link IoUringIoHandlerConfig#setMaxUnboundedWorker}</td>
  *       <td>Defines the maximum number of unbounded io_uring worker threads.
  *        <br>
- *        If you use FileRegion to perform `sendfile` operations in io_uring,
+ *        If you use {@link io.netty.channel.FileRegion} for {@code sendfile}-style transfers in io_uring,
  *        it is recommended to properly configure this option as otherwise you might
- *        end up with an <a href="https://github.com/netty/netty/issues/15125>unexpected number of kernel threads</a>.
+ *        end up with an <a href="https://github.com/netty/netty/issues/15125">unexpected number of kernel threads</a>.
+ *        <p>When the io_uring transport uses {@code splice(2)} to transfer a
+ *        {@link io.netty.channel.DefaultFileRegion} backed by a file opened with {@code O_DIRECT}, support
+ *        and the alignment requirements for the file offset and transfer length depend on the kernel and filesystem.
+ *        The operation can fail with {@code EINVAL} or the kernel may use buffered I/O instead.
+ *        Netty does not retry a failed splice with buffered I/O. Open the file without {@code O_DIRECT}
+ *        to avoid direct-I/O restrictions, or read the file explicitly and write the resulting buffers to
+ *        the channel to bypass splice.</p>
  *       </td>
  *     </tr>
  *     <tr>
@@ -100,6 +107,22 @@ import java.util.concurrent.TimeUnit;
  *       </td>
  *     </tr>
  *     <tr>
+ *       <td>{@link IoUringIoHandlerConfig#setChannelDrainTimeoutMillis}</td>
+ *       <td>Sets the maximum time to wait for Netty channel I/O during shutdown.
+ *        <br>
+ *        All Netty channels share this timeout. The wait ends as soon as their outstanding I/O completes.
+ *        The default value is 1000 ms.
+ *       </td>
+ *     </tr>
+ *     <tr>
+ *       <td>{@link IoUringIoHandlerConfig#setCustomHandleDrainTimeoutMillis}</td>
+ *       <td>Sets the maximum time to wait for custom handle I/O during shutdown.
+ *        <br>
+ *        This wait starts after the channel drain phase and ends as soon as all custom handle I/O completes.
+ *        The default value is 1000 ms.
+ *       </td>
+ *     </tr>
+ *     <tr>
  *       <td>{@link IoUringIoHandlerConfig#setMinWaitTimeout}</td>
  *       <td>
  *         Wait for a batch of completions for a minimum time before the event loop wakes up, which trades latency
@@ -112,12 +135,17 @@ import java.util.concurrent.TimeUnit;
 
 public final class IoUringIoHandlerConfig {
 
+    private static final int DEFAULT_DRAIN_TIMEOUT_MILLIS = 1000;
+
     private int ringSize = IoUring.DEFAULT_RING_SIZE;
     private int cqSize = IoUring.DEFAULT_CQ_SIZE;
     private int maxBoundedWorker;
     private int maxUnboundedWorker;
+    private int channelDrainTimeoutMillis = DEFAULT_DRAIN_TIMEOUT_MILLIS;
+    private int customHandleDrainTimeoutMillis = DEFAULT_DRAIN_TIMEOUT_MILLIS;
     private Set<IoUringBufferRingConfig> bufferRingConfigs;
     private boolean singleIssuer = true;
+    private boolean eventFdPollMultishot = IoUring.isPollAddMultishotEnabled();
     private int minWaitTimeoutMicros;
     private int minWaitBatchSize = 1;
 
@@ -128,8 +156,11 @@ public final class IoUringIoHandlerConfig {
         this.cqSize = config.cqSize;
         this.maxBoundedWorker = config.maxBoundedWorker;
         this.maxUnboundedWorker = config.maxUnboundedWorker;
+        this.channelDrainTimeoutMillis = config.channelDrainTimeoutMillis;
+        this.customHandleDrainTimeoutMillis = config.customHandleDrainTimeoutMillis;
         this.bufferRingConfigs = config.bufferRingConfigs == null ? null : new HashSet<>(config.bufferRingConfigs);
         this.singleIssuer = config.singleIssuer;
+        this.eventFdPollMultishot = config.eventFdPollMultishot;
         this.minWaitTimeoutMicros = config.minWaitTimeoutMicros;
         this.minWaitBatchSize = config.minWaitBatchSize;
     }
@@ -163,6 +194,57 @@ public final class IoUringIoHandlerConfig {
      */
     public int getMaxUnboundedWorker() {
         return maxUnboundedWorker;
+    }
+
+    /**
+     * Returns the shutdown timeout for Netty channel I/O in milliseconds (default 1000),
+     * or {@code -1} to wait indefinitely.
+     */
+    public int getChannelDrainTimeoutMillis() {
+        return channelDrainTimeoutMillis;
+    }
+
+    /**
+     * Returns the shutdown timeout for custom {@link IoUringIoHandle} I/O in milliseconds (default 1000),
+     * or {@code -1} to wait indefinitely.
+     */
+    public int getCustomHandleDrainTimeoutMillis() {
+        return customHandleDrainTimeoutMillis;
+    }
+
+    /**
+     * Sets the maximum time to wait for Netty channel I/O during shutdown (default 1000 ms).
+     * All channels share this timeout across calls to {@link IoUringIoHandler#prepareToDestroy()}
+     * and {@link IoUringIoHandler#destroy()}.
+     * <p>
+     * If the timeout expires, file descriptors and buffers may leak. Waiting indefinitely can prevent
+     * the event loop from terminating if an operation never completes.
+     *
+     * @param timeoutMillis the timeout in milliseconds, {@code 0} to skip waiting, or {@code -1} to wait indefinitely
+     * @return this configuration
+     * @throws IllegalArgumentException if {@code timeoutMillis} is less than {@code -1}
+     * @see #setCustomHandleDrainTimeoutMillis(int)
+     */
+    public IoUringIoHandlerConfig setChannelDrainTimeoutMillis(int timeoutMillis) {
+        channelDrainTimeoutMillis = ObjectUtil.checkInRange(timeoutMillis, -1, Integer.MAX_VALUE, "timeoutMillis");
+        return this;
+    }
+
+    /**
+     * Sets the maximum time to wait for custom {@link IoUringIoHandle} I/O during shutdown (default 1000 ms).
+     * All custom handles share this timeout, which starts after the channel drain phase.
+     * <p>
+     * If the timeout expires, file descriptors and buffers may leak. Waiting indefinitely can prevent
+     * the event loop from terminating if a handle leaves an operation such as a poll pending.
+     *
+     * @param timeoutMillis the timeout in milliseconds, {@code 0} to skip waiting, or {@code -1} to wait indefinitely
+     * @return this configuration
+     * @throws IllegalArgumentException if {@code timeoutMillis} is less than {@code -1}
+     * @see #setChannelDrainTimeoutMillis(int)
+     */
+    public IoUringIoHandlerConfig setCustomHandleDrainTimeoutMillis(int timeoutMillis) {
+        customHandleDrainTimeoutMillis = ObjectUtil.checkInRange(timeoutMillis, -1, Integer.MAX_VALUE, "timeoutMillis");
+        return this;
     }
 
     /**
@@ -353,6 +435,16 @@ public final class IoUringIoHandlerConfig {
         return minWaitTimeoutMicros;
     }
 
+    // Visible for testing, so we can test the eventfd based wakeup with single and multishot polls.
+    IoUringIoHandlerConfig setEventFdPollMultishot(boolean eventFdPollMultishot) {
+        this.eventFdPollMultishot = eventFdPollMultishot;
+        return this;
+    }
+
+    boolean eventFdPollMultishot() {
+        return eventFdPollMultishot;
+    }
+
     IoUringIoHandlerConfig verifyAndClone() {
         // Ensure that we load all native bits as otherwise it may fail when try to use native methods in IovArray
         IoUring.ensureAvailability();
@@ -384,6 +476,10 @@ public final class IoUringIoHandlerConfig {
                 throw new IllegalArgumentException(
                         "ringSize: " + getRingSize() + " (expected: >= 2 if setMinWaitTimeout(...) is used)");
             }
+        }
+
+        if (eventFdPollMultishot && !IoUring.isPollAddMultishotSupported()) {
+            throw new UnsupportedOperationException("IORING_POLL_ADD_MULTI is not supported");
         }
 
         Set<IoUringBufferRingConfig> bufferRingConfigs = getInternBufferRingConfigs();

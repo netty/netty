@@ -51,6 +51,12 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
     }
 
     @Override
+    ByteBuffer newNioBuffer(ByteBuffer memory, int index, int length) {
+        // Only creates one ByteBuffer on Java 13+, and never changes the position or limit of memory.
+        return PlatformDependent.offsetSlice(memory, index, length);
+    }
+
+    @Override
     public boolean isDirect() {
         return true;
     }
@@ -275,7 +281,7 @@ final class PooledDirectByteBuf extends PooledByteBuf<ByteBuffer> {
     public int setBytes(int index, InputStream in, int length) throws IOException {
         checkIndex(index, length);
         byte[] tmp = ByteBufUtil.threadLocalTempArray(length);
-        int readBytes = in.read(tmp, 0, length);
+        int readBytes = ByteBufUtil.readBytes(in, tmp, 0, length);
         if (readBytes <= 0) {
             return readBytes;
         }

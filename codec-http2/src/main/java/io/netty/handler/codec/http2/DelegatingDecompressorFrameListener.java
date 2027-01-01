@@ -304,8 +304,9 @@ public class DelegatingDecompressorFrameListener extends Http2FrameListenerDecor
      * @return {@code false} if the listener closed or reset the stream while the remaining data was delivered to it.
      * The trailers must not be reported in that case.
      * @throws Http2Exception If decompression failed, now or for earlier data of the stream, or if the decompressor
-     * detects that the data is truncated. Of the built-in decompressors, only the JDK based one for GZIP and ZLIB
-     * detects truncation. The trailers must not be reported in that case, as they would make the data look complete.
+     * detects that the data is truncated. Of the built-in decompressors, only the JDK based one for GZIP and ZLIB and
+     * the one for Zstandard detect truncation. The trailers must not be reported in that case, as they would make the
+     * data look complete.
      */
     private boolean finishDecompressor(ChannelHandlerContext ctx, int streamId) throws Http2Exception {
         Http2Stream stream = connection.stream(streamId);

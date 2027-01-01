@@ -26,8 +26,8 @@ import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.ThreadPerTaskExecutor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
-import java.io.IOException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -47,7 +47,7 @@ public class EpollEventLoopTest extends AbstractSingleThreadEventLoopTest {
 
     @Override
     protected EventLoopGroup newEventLoopGroup() {
-        return new EpollEventLoopGroup();
+        return new EpollEventLoopGroup(1);
     }
 
     @Override
@@ -98,6 +98,7 @@ public class EpollEventLoopTest extends AbstractSingleThreadEventLoopTest {
     }
 
     @Test
+    @Timeout(30)
     public void testEventFDETSemantics() throws Throwable {
         final FileDescriptor epoll = Native.newEpollCreate();
         final FileDescriptor eventFd = Native.newEventFd();
@@ -117,7 +118,8 @@ public class EpollEventLoopTest extends AbstractSingleThreadEventLoopTest {
                             assertEquals(eventFd.intValue(), array.fd(0));
                             integer.incrementAndGet();
                         }
-                    } catch (IOException e) {
+                    } catch (Throwable e) {
+                        // Also store assertion failures, otherwise they would be lost with the thread.
                         causeRef.set(e);
                     }
                 }
@@ -125,8 +127,12 @@ public class EpollEventLoopTest extends AbstractSingleThreadEventLoopTest {
             t.start();
             Native.eventFdWrite(eventFd.intValue(), 1);
 
-            // Spin until we was the wakeup.
+            // Spin until we saw the wakeup.
             while (integer.get() != 1) {
+                Throwable cause = causeRef.get();
+                if (cause != null) {
+                    throw cause;
+                }
                 Thread.sleep(10);
             }
             // Sleep for a short moment to ensure there is not other wakeup.
@@ -148,6 +154,7 @@ public class EpollEventLoopTest extends AbstractSingleThreadEventLoopTest {
     }
 
     @Test
+    @Timeout(30)
     public void testResultNoTimeoutCorrectlyEncoded() throws Throwable {
         final FileDescriptor epoll = Native.newEpollCreate();
         final FileDescriptor eventFd = Native.newEventFd();
@@ -169,10 +176,11 @@ public class EpollEventLoopTest extends AbstractSingleThreadEventLoopTest {
                             }
                             Thread.sleep(100);
                         }
-                    } catch (IOException e) {
-                        causeRef.set(e);
                     } catch (InterruptedException ignore) {
                         // ignore
+                    } catch (Throwable e) {
+                        // Also store assertion failures, otherwise they would be lost with the thread.
+                        causeRef.set(e);
                     }
                 }
             });
