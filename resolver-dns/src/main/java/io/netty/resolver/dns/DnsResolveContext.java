@@ -1178,8 +1178,10 @@ abstract class DnsResolveContext<T> {
         final UnknownHostException unknownHostException = new UnknownHostException(buf.toString());
         if (cause == null) {
             // Only cache if the failure was not because of an IO error / timeout that was caused by the query
-            // itself.
-            cache(hostname, additionals, unknownHostException);
+            // itself, or because the resolver was closed.
+            if (!parent.isClosed()) {
+                cache(hostname, additionals, unknownHostException);
+            }
         } else {
             unknownHostException.initCause(cause);
         }
