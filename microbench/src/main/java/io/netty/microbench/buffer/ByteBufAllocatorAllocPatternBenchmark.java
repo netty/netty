@@ -52,7 +52,8 @@ public class ByteBufAllocatorAllocPatternBenchmark extends AbstractMicrobenchmar
 
     public enum AllocatorType {
         ADAPTIVE(AdaptiveByteBufAllocator::new),
-        POOLED(() -> PooledByteBufAllocator.DEFAULT);
+        POOLED(() -> PooledByteBufAllocator.DEFAULT),
+        PAGESTORE(io.netty.incubator.allocator.AdaptiveByteBufAllocator::new);
 
         private final Supplier<ByteBufAllocator> factory;
 
@@ -60,7 +61,7 @@ public class ByteBufAllocatorAllocPatternBenchmark extends AbstractMicrobenchmar
             this.factory = factory;
         }
 
-        private ByteBufAllocator create() {
+        ByteBufAllocator create() {
             return factory.get();
         }
     }

@@ -23,6 +23,7 @@ import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.buffer.Unpooled;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -30,6 +31,12 @@ public final class TestsuitePermutation {
     private static final AdaptiveByteBufAllocator DEFAULT_ADAPTIVE_ALLOCATOR = new AdaptiveByteBufAllocator();
 
     public static List<ByteBufAllocator> allocator() {
+        // if -Dio.netty.allocator.type names another allocator, only that one: runs without it test the usual two
+        ByteBufAllocator defaultAllocator = ByteBufAllocator.DEFAULT;
+        if (!(defaultAllocator instanceof PooledByteBufAllocator)
+                && !(defaultAllocator instanceof AdaptiveByteBufAllocator)) {
+            return Collections.singletonList(defaultAllocator);
+        }
         List<ByteBufAllocator> allocators = new ArrayList<ByteBufAllocator>();
         allocators.add(PooledByteBufAllocator.DEFAULT);
         allocators.add(DEFAULT_ADAPTIVE_ALLOCATOR);
