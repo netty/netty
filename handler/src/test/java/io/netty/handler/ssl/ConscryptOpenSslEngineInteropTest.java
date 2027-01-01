@@ -162,6 +162,8 @@ public class ConscryptOpenSslEngineInteropTest extends ConscryptSslEngineTest {
 
     @MethodSource("newTestParams")
     @ParameterizedTest
+    @Disabled("Conscrypt can cache a session without a context if it expires during the handshake, which makes "
+            + "isValid() throw a NullPointerException. See https://github.com/google/conscrypt/issues/851")
     @Override
     public void testSessionCacheTimeout(SSLEngineTestParam param) throws Exception {
         assumeTrue(OpenSsl.isSessionCacheSupported());

@@ -16,6 +16,7 @@
 package io.netty.handler.ssl;
 
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -135,6 +136,8 @@ public class OpenSslConscryptSslEngineInteropTest extends ConscryptSslEngineTest
 
     @MethodSource("newTestParams")
     @ParameterizedTest
+    @Disabled("Conscrypt can cache a session without a context if it expires during the handshake, which makes "
+            + "isValid() throw a NullPointerException. See https://github.com/google/conscrypt/issues/851")
     @Override
     public void testSessionCacheTimeout(SSLEngineTestParam param) throws Exception {
         assumeTrue(OpenSsl.isSessionCacheSupported());
