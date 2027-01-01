@@ -522,4 +522,89 @@ public class FixedCompositeByteBufTest {
             buf.release();
         }
     }
+
+    @Test
+    public void testComponentsWithReaderIndex() {
+        ByteBuf heap = buffer(10);
+        ByteBuf direct = directBuffer(10);
+        ByteBuf last = buffer(4);
+        for (int i = 0; i < 10; i++) {
+            heap.writeByte(i);
+            direct.writeByte(10 + i);
+        }
+        last.writeBytes(new byte[] { 20, 21, 22, 23 });
+        // Only the readable bytes of each component must be part of the buffer.
+        heap.readerIndex(2);
+        direct.readerIndex(5);
+        direct.writerIndex(8);
+        last.readerIndex(1);
+        byte[] expected = { 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 21, 22, 23 };
+
+        ByteBuf buf = Unpooled.wrappedUnmodifiableBuffer(heap, direct, last);
+        try {
+            assertEquals(expected.length, buf.readableBytes());
+            for (int i = 0; i < expected.length; i++) {
+                assertEquals(expected[i], buf.getByte(i));
+            }
+            byte[] bytes = new byte[expected.length];
+            buf.getBytes(0, bytes);
+            assertArrayEquals(expected, bytes);
+            assertArrayEquals(expected, ByteBufUtil.getBytes(buf));
+            assertEquals((short) (expected[7] << 8 | expected[8] & 0xff), buf.getShort(7));
+            ByteBuffer nioBuffer = buf.nioBuffer();
+            bytes = new byte[nioBuffer.remaining()];
+            nioBuffer.get(bytes);
+            assertArrayEquals(expected, bytes);
+            int index = 0;
+            for (ByteBuffer b : buf.nioBuffers()) {
+                while (b.hasRemaining()) {
+                    assertEquals(expected[index++], b.get());
+                }
+            }
+            assertEquals(expected.length, index);
+            ByteBuf copy = buf.copy();
+            assertArrayEquals(expected, ByteBufUtil.getBytes(copy));
+            copy.release();
+            // The indexes of the components themselves are not changed.
+            assertEquals(2, heap.readerIndex());
+            assertEquals(5, direct.readerIndex());
+            assertEquals(1, last.readerIndex());
+        } finally {
+            // Releases all components.
+            buf.release();
+        }
+        assertEquals(0, heap.refCnt());
+        assertEquals(0, direct.refCnt());
+        assertEquals(0, last.refCnt());
+    }
+
+    @Test
+    public void testIsDirect() {
+        // Only direct if all components are direct, also the first one.
+        assertIsDirect(false, buffer(4).writeInt(1), directBuffer(4).writeInt(2));
+        assertIsDirect(false, directBuffer(4).writeInt(1), buffer(4).writeInt(2));
+        assertIsDirect(false, buffer(4).writeInt(1), buffer(4).writeInt(2));
+        assertIsDirect(true, directBuffer(4).writeInt(1), directBuffer(4).writeInt(2));
+        assertIsDirect(false, buffer(4).writeInt(1), directBuffer(4).writeInt(2), directBuffer(4).writeInt(3));
+
+        // Unpooled.wrappedUnmodifiableBuffer(...) doesn't use FixedCompositeByteBuf for a single buffer.
+        ByteBuf heap = newBuffer(buffer(4).writeInt(1));
+        ByteBuf direct = newBuffer(directBuffer(4).writeInt(1));
+        try {
+            assertFalse(heap.isDirect());
+            assertTrue(direct.isDirect());
+        } finally {
+            heap.release();
+            direct.release();
+        }
+    }
+
+    private static void assertIsDirect(boolean expected, ByteBuf... buffers) {
+        ByteBuf buf = Unpooled.wrappedUnmodifiableBuffer(buffers);
+        try {
+            assertEquals(expected, buf.isDirect());
+        } finally {
+            buf.release();
+        }
+    }
 }

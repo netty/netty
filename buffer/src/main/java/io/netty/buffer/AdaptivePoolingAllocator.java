@@ -2519,6 +2519,11 @@ final class AdaptivePoolingAllocator {
                 ByteBuffer dstBuffer = rootParent()._internalNioBuffer();
                 ByteBuffer srcBuffer = srcBuf.rootParent()._internalNioBuffer();
                 PlatformDependent.absolutePut(dstBuffer, idx(index), srcBuffer, srcBuf.idx(srcIndex), length);
+            } else if (hasArray) {
+                // The heap buffer of the chunk copies from the source's memory address or array, or lets the source
+                // copy itself into its array, without the NIO buffer view of the source that the fallback below
+                // allocates for each copy, and that a CompositeByteBuf even merges its components into.
+                rootParent().setBytes(idx(index), src, srcIndex, length);
             } else {
                 ByteBuffer tmp = internalNioBuffer();
                 tmp.position(index);
@@ -2584,7 +2589,7 @@ final class AdaptivePoolingAllocator {
                 return rootParent.setBytes(idx(index), in, length);
             }
             byte[] tmp = ByteBufUtil.threadLocalTempArray(length);
-            int readBytes = in.read(tmp, 0, length);
+            int readBytes = ByteBufUtil.readBytes(in, tmp, 0, length);
             if (readBytes <= 0) {
                 return readBytes;
             }
@@ -2618,7 +2623,9 @@ final class AdaptivePoolingAllocator {
         }
 
         private int setCharSequence0(int index, CharSequence sequence, Charset charset, boolean expand) {
-            if (charset.equals(CharsetUtil.UTF_8)) {
+            // utf8MaxBytes(...) overflows for very long sequences, so these use the slow path below which checks the
+            // bounds of the encoded bytes.
+            if (charset.equals(CharsetUtil.UTF_8) && ByteBufUtil.isUtf8MaxBytesInRange(sequence)) {
                 int length = ByteBufUtil.utf8MaxBytes(sequence);
                 if (expand) {
                     ensureWritable0(length);

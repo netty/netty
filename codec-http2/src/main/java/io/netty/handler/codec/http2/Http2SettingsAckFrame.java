@@ -18,8 +18,9 @@ package io.netty.handler.codec.http2;
 /**
  * An ack for a previously received {@link Http2SettingsFrame}.
  * <p>
- * The <a href="https://tools.ietf.org/html/rfc7540#section-6.5">HTTP/2 protocol</a> enforces that ACKs are applied in
- * order, so this ACK will apply to the earliest received and not yet ACKed {@link Http2SettingsFrame} frame.
+ * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.3">RFC 9113, Section 6.5.3</a>
+ * requires settings to be acknowledged in order. This ACK applies to the earliest received
+ * {@link Http2SettingsFrame} that has not yet been acknowledged.
  */
 public interface Http2SettingsAckFrame extends Http2Frame {
     Http2SettingsAckFrame INSTANCE = new DefaultHttp2SettingsAckFrame();

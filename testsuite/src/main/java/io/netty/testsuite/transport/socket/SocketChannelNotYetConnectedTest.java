@@ -36,10 +36,12 @@ import java.net.SocketException;
 import java.nio.channels.NotYetConnectedException;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class SocketChannelNotYetConnectedTest extends AbstractClientSocketTest {
     @Test
@@ -108,8 +110,8 @@ public class SocketChannelNotYetConnectedTest extends AbstractClientSocketTest {
                 });
                 bootstrap.connect(serverChannel.localAddress()).sync();
 
-                readLatch.await();
-                group.shutdownGracefully().await();
+                assertTrue(readLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for readLatch");
+                group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).await();
             }
         });
     }

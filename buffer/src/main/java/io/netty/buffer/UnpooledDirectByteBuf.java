@@ -376,7 +376,9 @@ public class UnpooledDirectByteBuf extends AbstractReferenceCountedByteBuf {
             getBytes(index, dst.array(), dst.arrayOffset() + dstIndex, length);
         } else {
             ByteBuf unwrapped = dst instanceof WrappedByteBuf ? dst.unwrap() : dst;
-            if (unwrapped instanceof AbstractByteBuf) {
+            // internalNioBuffer(...) is only supported if there is exactly one NIO buffer, for example a
+            // CompositeByteBuf with more than one component throws an UnsupportedOperationException.
+            if (unwrapped instanceof AbstractByteBuf && unwrapped.nioBufferCount() == 1) {
                 ByteBuffer dstBuf = unwrapped.internalNioBuffer(dstIndex, length);
                 PlatformDependent.absolutePut(dstBuf, dstBuf.position(), buffer, index, length);
             } else if (dst.nioBufferCount() > 0) {
@@ -401,13 +403,12 @@ public class UnpooledDirectByteBuf extends AbstractReferenceCountedByteBuf {
     void getBytes(int index, byte[] dst, int dstIndex, int length, boolean internal) {
         checkDstIndex(index, length, dstIndex, dst.length);
 
-        ByteBuffer tmpBuf;
         if (internal) {
-            tmpBuf = internalNioBuffer(index, length);
+            internalNioBuffer(index, length).get(dst, dstIndex, length);
         } else {
-            tmpBuf = (ByteBuffer) buffer.duplicate().clear().position(index).limit(index + length);
+            // Doesn't need a duplicate on Java 13+, and doesn't change the position or limit of buffer.
+            PlatformDependent.absoluteGet(buffer, index, dst, dstIndex, length);
         }
-        tmpBuf.get(dst, dstIndex, length);
     }
 
     @Override
@@ -691,12 +692,12 @@ public class UnpooledDirectByteBuf extends AbstractReferenceCountedByteBuf {
 
     @Override
     public int setBytes(int index, InputStream in, int length) throws IOException {
-        ensureAccessible();
+        checkIndex(index, length);
         if (buffer.hasArray()) {
-            return in.read(buffer.array(), buffer.arrayOffset() + index, length);
+            return ByteBufUtil.readBytes(in, buffer.array(), buffer.arrayOffset() + index, length);
         } else {
             byte[] tmp = ByteBufUtil.threadLocalTempArray(length);
-            int readBytes = in.read(tmp, 0, length);
+            int readBytes = ByteBufUtil.readBytes(in, tmp, 0, length);
             if (readBytes <= 0) {
                 return readBytes;
             }

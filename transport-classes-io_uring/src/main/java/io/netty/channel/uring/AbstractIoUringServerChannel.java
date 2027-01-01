@@ -29,6 +29,7 @@ import io.netty.util.internal.CleanableDirectBuffer;
 
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.util.StringJoiner;
 
 import static io.netty.channel.unix.Errors.ERRNO_EAGAIN_NEGATIVE;
 import static io.netty.channel.unix.Errors.ERRNO_EWOULDBLOCK_NEGATIVE;
@@ -151,6 +152,13 @@ abstract class AbstractIoUringServerChannel extends AbstractIoUringChannel imple
     private final class UringServerChannelUnsafe extends AbstractIoUringChannel.AbstractUringUnsafe {
 
         @Override
+        void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled) {
+            if (readScheduled) {
+                pending.add(Native.opToStr(Native.IORING_OP_ACCEPT));
+            }
+        }
+
+        @Override
         protected int scheduleWriteMultiple(ChannelOutboundBuffer in) {
             throw new UnsupportedOperationException();
         }
@@ -213,7 +221,9 @@ abstract class AbstractIoUringServerChannel extends AbstractIoUringChannel imple
             }
 
             // See https://github.com/axboe/liburing/wiki/What's-new-with-io_uring-in-6.10#improvements-for-accept
-            IoUringIoOps ops = IoUringIoOps.newAccept(fd, (byte) 0, 0, ioPrio,
+            // Use SOCK_CLOEXEC like accept4(...) in the other transports, so accepted sockets are not inherited by
+            // child processes. We don't use SOCK_NONBLOCK, as io_uring works with blocking sockets.
+            IoUringIoOps ops = IoUringIoOps.newAccept(fd, (byte) 0, Native.SOCK_CLOEXEC, ioPrio,
                     acceptedAddressMemoryAddress, acceptedAddressLengthMemoryAddress, nextOpsId());
             acceptId = registration.submit(ops);
             if (acceptId == 0) {

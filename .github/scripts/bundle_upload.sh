@@ -34,7 +34,7 @@ BEARER=`printf '%s:%s' "$MAVEN_CENTRAL_USERNAME" "$MAVEN_CENTRAL_PASSWORD" | bas
 
 # Upload a previous build bundle.
 # See https://central.sonatype.org/publish/publish-portal-api/
-curl --request POST \
+curl --fail-with-body --request POST \
   --header "Authorization: Bearer $BEARER" \
   --form "bundle=@$1" \
   https://central.sonatype.com/api/v1/publisher/upload

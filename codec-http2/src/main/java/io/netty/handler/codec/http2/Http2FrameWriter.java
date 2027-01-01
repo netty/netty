@@ -54,9 +54,9 @@ public interface Http2FrameWriter extends Http2DataWriter, Closeable {
      * @param endStream indicates if this is the last frame to be sent for the stream.
      * @param promise the promise for the write.
      * @return the future for the write.
-     * <a href="https://tools.ietf.org/html/rfc7540#section-10.5.1">Section 10.5.1</a> states the following:
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-10.5.1">Section 10.5.1</a> states the following:
      * <pre>
-     * The header block MUST be processed to ensure a consistent connection state, unless the connection is closed.
+     * The field block MUST be processed to ensure a consistent connection state, unless the connection is closed.
      * </pre>
      * If this call has modified the HPACK header state you <strong>MUST</strong> throw a connection error.
      * <p>
@@ -80,9 +80,9 @@ public interface Http2FrameWriter extends Http2DataWriter, Closeable {
      * @param endStream indicates if this is the last frame to be sent for the stream.
      * @param promise the promise for the write.
      * @return the future for the write.
-     * <a href="https://tools.ietf.org/html/rfc7540#section-10.5.1">Section 10.5.1</a> states the following:
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-10.5.1">Section 10.5.1</a> states the following:
      * <pre>
-     * The header block MUST be processed to ensure a consistent connection state, unless the connection is closed.
+     * The field block MUST be processed to ensure a consistent connection state, unless the connection is closed.
      * </pre>
      * If this call has modified the HPACK header state you <strong>MUST</strong> throw a connection error.
      * <p>
@@ -163,9 +163,9 @@ public interface Http2FrameWriter extends Http2DataWriter, Closeable {
      *                256 (inclusive).
      * @param promise the promise for the write.
      * @return the future for the write.
-     * <a href="https://tools.ietf.org/html/rfc7540#section-10.5.1">Section 10.5.1</a> states the following:
+     * <a href="https://www.rfc-editor.org/rfc/rfc9113.html#section-10.5.1">Section 10.5.1</a> states the following:
      * <pre>
-     * The header block MUST be processed to ensure a consistent connection state, unless the connection is closed.
+     * The field block MUST be processed to ensure a consistent connection state, unless the connection is closed.
      * </pre>
      * If this call has modified the HPACK header state you <strong>MUST</strong> throw a connection error.
      * <p>

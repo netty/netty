@@ -64,6 +64,7 @@ import java.nio.channels.NotYetConnectedException;
 import java.nio.channels.UnresolvedAddressException;
 import java.util.Collections;
 import java.util.List;
+import java.util.StringJoiner;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -112,6 +113,10 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
     private short numOutstandingReads;
 
     private boolean readPending;
+    // Set if read() was called while handling a completion that was not the last one of the outstanding reads (which
+    // is possible if reads are batched, like for datagrams). In this case readPending is still set for the reads that
+    // are in flight, so the request would be lost once the last completion resets readPending.
+    private boolean readRequestedDuringRead;
     private boolean inReadComplete;
     private boolean socketHasMoreData;
 
@@ -204,6 +209,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
     private void clearRead() {
         assert eventLoop().inEventLoop();
         readPending = false;
+        readRequestedDuringRead = false;
         IoRegistration registration = this.registration;
         if (registration == null || !registration.isValid()) {
             return;
@@ -391,6 +397,15 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         }
         if (readPending) {
             // We already have a read pending.
+            if (inReadComplete && numOutstandingReads > 0) {
+                // We are handling one of multiple outstanding completions (the last one has numOutstandingReads == 0
+                // and multi-shot uses -1), so the read is still pending for the remaining ones. Remember that the
+                // user wants to read again, as the user may have requested this read in a channelRead(...) call and
+                // we reset readPending once the last completion is handled.
+                // This must not be done while the last completion is handled: the flag was consumed already and it
+                // would stay set, which triggers a read the user did not request once the next batch is done.
+                readRequestedDuringRead = true;
+            }
             return;
         }
         readPending = true;
@@ -600,6 +615,10 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                     pollAddComplete(res, flags, narrowUserData(userData));
                     break;
                 case Native.IORING_OP_ASYNC_CANCEL:
+                    // We ignore the result of a cancel, as it's only best effort. Still make sure the kernel did
+                    // accept the request, as otherwise an invalid request would go unnoticed.
+                    assert res == 0 || res == Errors.ERRNO_ENOENT_NEGATIVE || res == Errors.ERROR_EALREADY_NEGATIVE :
+                            "Unexpected result for cancel: " + res;
                     cancelComplete0(op, res, flags, narrowUserData(userData));
                     break;
                 case Native.IORING_OP_CONNECT:
@@ -760,11 +779,33 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             return cancelled;
         }
 
-        private boolean canCloseNow() {
+        final boolean canCloseNow() {
             // Currently there are is no WRITE and READ scheduled, we can close the channel now without
             // problems related to re-ordering of completions.
             return canCloseNow0() && (ioState & (WRITE_SCHEDULED | READ_SCHEDULED)) == 0;
         }
+
+        // Only called on a drain timeout. Use the channel's state instead of tracking every submitted SQE.
+        final String describePendingOperations() {
+            StringJoiner pending = new StringJoiner(", ").setEmptyValue("unknown");
+            boolean writeScheduled = (ioState & WRITE_SCHEDULED) != 0;
+            appendPendingReadsAndWrites(pending, (ioState & READ_SCHEDULED) != 0, writeScheduled);
+            if ((ioState & (POLL_IN_SCHEDULED | POLL_OUT_SCHEDULED | POLL_RDHUP_SCHEDULED)) != 0) {
+                pending.add(Native.opToStr(Native.IORING_OP_POLL_ADD));
+            }
+            // TCP Fast Open uses a single SENDMSG for the connect and the initial write.
+            if ((ioState & CONNECT_SCHEDULED) != 0 && !(writeScheduled && isFastOpenWrite(currentWrite.opcode()))) {
+                pending.add(Native.opToStr(Native.IORING_OP_CONNECT));
+            }
+            if (!isOpen() && !closed) {
+                pending.add(Native.opToStr(Native.IORING_OP_CLOSE));
+            }
+            AbstractIoUringChannel channel = AbstractIoUringChannel.this;
+            return StringUtil.simpleClassName(channel) + ' ' + channel +
+                    (closed ? "" : ", socketFd=" + fd().intValue()) + ", pendingOps=[" + pending + ']';
+        }
+
+        abstract void appendPendingReadsAndWrites(StringJoiner pending, boolean readScheduled, boolean writeScheduled);
 
         protected boolean canCloseNow0() {
             return true;
@@ -971,8 +1012,11 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                 // not.
                 readPending = false;
             } else if (--numOutstandingReads == 0) {
-                // We received all outstanding completions.
-                readPending = false;
+                // We received all outstanding completions. Only keep readPending if the user did request another read
+                // while an earlier completion was handled, as we can't tell this apart from the read which triggered
+                // the completions otherwise.
+                readPending = readRequestedDuringRead;
+                readRequestedDuringRead = false;
                 ioState &= ~READ_SCHEDULED;
             }
             inReadComplete = true;
@@ -1001,7 +1045,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
 
                             if (res == Native.ERRNO_ECANCELED_NEGATIVE) {
                                 // The readComplete(...) was triggered because the previous read was cancelled.
-                                // In this case we we need to check if the user did signal the desire to read again
+                                // In this case we need to check if the user did signal the desire to read again
                                 // in the meantime. If this is the case we need to schedule the read to ensure
                                 // we do not stall.
                                 if (pending) {
@@ -1019,7 +1063,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
                         }
                     } else if (res == Native.ERRNO_ECANCELED_NEGATIVE) {
                         // The readComplete(...) was triggered because the previous read was cancelled.
-                        // In this case we we need to check if the user did signal the desire to read again
+                        // In this case we need to check if the user did signal the desire to read again
                         // in the meantime. If this is the case we need to schedule the read to ensure
                         // we do not stall.
                         if (pending) {
@@ -1204,6 +1248,10 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
             }
         }
 
+        private boolean isFastOpenWrite(byte op) {
+            return op == Native.IORING_OP_SENDMSG && (currentWrite.union3() & Native.MSG_FASTOPEN) != 0;
+        }
+
         /**
          * Called once a write was completed.
          *
@@ -1215,8 +1263,7 @@ abstract class AbstractIoUringChannel extends AbstractChannel implements UnixCha
         private void writeComplete(byte op, int res, int flags, long data) {
             // UDP connect and ordinary writes can be in flight together,
             // so CONNECT_SCHEDULED alone cannot identify TFO.
-            if ((ioState & CONNECT_SCHEDULED) != 0 && op == Native.IORING_OP_SENDMSG &&
-                    (currentWrite.union3() & Native.MSG_FASTOPEN) != 0) {
+            if ((ioState & CONNECT_SCHEDULED) != 0 && isFastOpenWrite(op)) {
                 completeFastOpenWrite(op, res, flags, (short) data);
                 return;
             }

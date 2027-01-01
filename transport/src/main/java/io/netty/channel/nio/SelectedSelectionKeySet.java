@@ -21,8 +21,9 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.function.Consumer;
 
-final class SelectedSelectionKeySet extends AbstractSet<SelectionKey> {
+final class SelectedSelectionKeySet extends AbstractSet<SelectionKey> implements Consumer<SelectionKey> {
 
     SelectionKey[] keys;
     int size;
@@ -43,6 +44,15 @@ final class SelectedSelectionKeySet extends AbstractSet<SelectionKey> {
 
         keys[size++] = o;
         return true;
+    }
+
+    /**
+     * Called by {@code Selector.select(Consumer, long)} and {@code Selector.selectNow(Consumer)} for each
+     * selected key.
+     */
+    @Override
+    public void accept(SelectionKey key) {
+        add(key);
     }
 
     @Override

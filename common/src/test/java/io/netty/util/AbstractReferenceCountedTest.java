@@ -100,7 +100,7 @@ public class AbstractReferenceCountedTest {
                     final int retainCnt = ThreadLocalRandom.current().nextInt(1, Integer.MAX_VALUE);
                     futures.add(service.submit(() -> {
                         try {
-                            retainLatch.await();
+                            assertTrue(retainLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for retainLatch");
                             try {
                                 referenceCounted.retain(retainCnt);
                             } catch (IllegalReferenceCountException e) {
@@ -147,7 +147,7 @@ public class AbstractReferenceCountedTest {
 
                     futures.add(service.submit(() -> {
                         try {
-                            releaseLatch.await();
+                            assertTrue(releaseLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for releaseLatch");
                             try {
                                 if (referenceCounted.release(releaseCnt.incrementAndGet())) {
                                     releasedCount.incrementAndGet();

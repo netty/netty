@@ -69,7 +69,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 public class LocalChannelTest {
 
@@ -248,7 +247,8 @@ public class LocalChannelTest {
                                 /* Only slow down the anonymous class in LocalChannel#doRegister() */
                                 if (task.getClass().getEnclosingClass() == LocalChannel.class) {
                                     try {
-                                        closeLatch.await();
+                                        assertTrue(closeLatch.await(60, TimeUnit.SECONDS),
+                                                "Timed out waiting for closeLatch");
                                     } catch (InterruptedException e) {
                                         throw new Error(e);
                                     }
@@ -759,16 +759,11 @@ public class LocalChannelTest {
                                 public void run() {
                                     // The point of this test is to write while the peer is closed, so we should
                                     // ensure the peer is actually closed before we write.
-                                    int waitCount = 0;
-                                    while (ccCpy.isOpen()) {
-                                        try {
-                                            Thread.sleep(50);
-                                        } catch (InterruptedException ignored) {
-                                            // ignored
-                                        }
-                                        if (++waitCount > 5) {
-                                            fail();
-                                        }
+                                    // closeFuture is completed by the event loop of ccCpy (group1), which is
+                                    // not this one, so blocking here can not dead-lock. If the wait times out
+                                    // we skip the write and writeFailLatch reports the failure.
+                                    if (!ccCpy.closeFuture().awaitUninterruptibly(5, SECONDS)) {
+                                        return;
                                     }
                                     serverChannelCpy.writeAndFlush(data2.retainedDuplicate(),
                                                                    serverChannelCpy.newPromise())
@@ -1061,7 +1056,7 @@ public class LocalChannelTest {
             sc = sb.bind(TEST_ADDRESS).sync().channel();
             cc = cb.connect(TEST_ADDRESS).sync().channel();
 
-            latch.await();
+            assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
         } finally {
             closeChannel(cc);
             closeChannel(sc);
@@ -1122,7 +1117,7 @@ public class LocalChannelTest {
             sc = sb.bind(TEST_ADDRESS).sync().channel();
             cc = cb.connect(TEST_ADDRESS).sync().channel();
 
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
         } finally {
             closeChannel(cc);
             closeChannel(sc);
@@ -1193,7 +1188,7 @@ public class LocalChannelTest {
                 }
             }
 
-            countDownLatch.await();
+            assertTrue(countDownLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for countDownLatch");
         } finally {
             closeChannel(sc);
         }
@@ -1794,8 +1789,8 @@ public class LocalChannelTest {
                 closeChannel(cc);
             }
 
-            serverLatch.await();
-            childLatch.await();
+            assertTrue(serverLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for serverLatch");
+            assertTrue(childLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for childLatch");
         } finally {
             closeChannel(sc);
         }

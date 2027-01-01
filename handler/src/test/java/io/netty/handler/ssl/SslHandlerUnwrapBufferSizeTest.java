@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import java.nio.ByteBuffer;
 import java.security.Provider;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -232,9 +233,8 @@ public class SslHandlerUnwrapBufferSizeTest {
             while ((in = server.readInbound()) != null) {
                 try {
                     assertThat(in.capacity()).isLessThanOrEqualTo(maxCapacity);
-                    for (int i = 0; i < in.readableBytes(); i++) {
-                        assertEquals(data[received + i], in.getByte(in.readerIndex() + i));
-                    }
+                    assertEquals(ByteBuffer.wrap(data, received, in.readableBytes()), in.nioBuffer(),
+                            "plaintext fragment at offset " + received);
                     received += in.readableBytes();
                 } finally {
                     in.release();

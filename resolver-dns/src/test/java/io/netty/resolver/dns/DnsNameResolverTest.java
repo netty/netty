@@ -2029,6 +2029,12 @@ public class DnsNameResolverTest {
                 true, false, 0, strategy) {
 
             @Override
+            public long queryTimeoutMillis() {
+                // Keep the full timeout for the local server. The referral addresses are not expected to respond.
+                return redirectedRef.get() == null ? super.queryTimeoutMillis() : 100;
+            }
+
+            @Override
             protected DnsServerAddressStream newRedirectDnsServerStream(
                     String hostname, List<InetSocketAddress> nameservers) {
                 if (reversed) {
@@ -2167,6 +2173,12 @@ public class DnsNameResolverTest {
                 false, HostsFileEntriesResolver.DEFAULT,
                 provider, new ThreadLocalNameServerAddressStream(provider),
                 DnsNameResolver.DEFAULT_SEARCH_DOMAINS, 0, true, false, 0, strategy) {
+
+            @Override
+            public long queryTimeoutMillis() {
+                // Keep the full timeout for the local server. The referral addresses are not expected to respond.
+                return redirectedRef.get() == null ? super.queryTimeoutMillis() : 100;
+            }
 
             @Override
             protected DnsServerAddressStream newRedirectDnsServerStream(
@@ -3029,8 +3041,8 @@ public class DnsNameResolverTest {
         }).build();
 
         resolver.close();
-        resolveLatch.await();
-        authoritativeLatch.await();
+        assertTrue(resolveLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for resolveLatch");
+        assertTrue(authoritativeLatch.await(60, TimeUnit.SECONDS), "Timed out waiting for authoritativeLatch");
     }
 
     @ParameterizedTest
@@ -4846,7 +4858,7 @@ public class DnsNameResolverTest {
             public Set<ResourceRecord> getRecords(QuestionRecord question) {
                 called.incrementAndGet();
                 try {
-                    latch.await();
+                    assertTrue(latch.await(60, TimeUnit.SECONDS), "Timed out waiting for latch");
                     ResourceRecordModifier rm = new ResourceRecordModifier();
                     rm.setDnsClass(RecordClass.IN);
                     rm.setDnsName(question.getDomainName());

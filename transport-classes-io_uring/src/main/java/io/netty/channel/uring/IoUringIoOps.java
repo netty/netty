@@ -410,17 +410,20 @@ public final class IoUringIoOps implements IoOps {
     }
 
     static IoUringIoOps newRecv(
-            int fd, byte flags, short ioPrio, int recvFlags, long memoryAddress, int length, short data, short bid) {
+            int fd, byte flags, short ioPrio, int recvFlags, long memoryAddress, int length, short data,
+            short bufferGroupId) {
         // See https://github.com/axboe/liburing/blob/liburing-2.8/src/include/liburing.h#L898
+        // The buffer group id is only used together with IOSQE_BUFFER_SELECT and goes into sqe->buf_group.
         return new IoUringIoOps(Native.IORING_OP_RECV, flags, ioPrio, fd,
-                0, memoryAddress, length, recvFlags, data, bid, (short) 0, 0, 0);
+                0, memoryAddress, length, recvFlags, data, bufferGroupId, (short) 0, 0, 0);
     }
 
     static IoUringIoOps newSendZc(
             int fd, long memoryAddress, int length,
             int flags, long data, int zcFlags) {
         // See https://github.com/axboe/liburing/blob/liburing-2.8/src/include/liburing.h#L867
-        return new IoUringIoOps(Native.IORING_OP_SEND_ZC, (byte) 0, (byte) zcFlags, fd,
+        // The zero-copy flags go into sqe->ioprio, which is 16 bits wide.
+        return new IoUringIoOps(Native.IORING_OP_SEND_ZC, (byte) 0, (short) zcFlags, fd,
                 0, memoryAddress, length, flags, data, (short) 0, (short) 0, 0, 0);
     }
 
