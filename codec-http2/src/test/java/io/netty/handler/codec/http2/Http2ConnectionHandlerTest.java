@@ -69,6 +69,7 @@ import static io.netty.handler.codec.http2.Http2TestUtil.newVoidPromise;
 import static io.netty.util.CharsetUtil.US_ASCII;
 import static io.netty.util.CharsetUtil.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -736,10 +737,52 @@ public class Http2ConnectionHandlerTest {
     @Test
     public void writeRstOnNonExistantStreamShouldSucceed() throws Exception {
         handler = newHandler();
+        when(local.isValidStreamId(NON_EXISTANT_STREAM_ID)).thenReturn(true);
+        when(local.mayHaveCreatedStream(NON_EXISTANT_STREAM_ID)).thenReturn(true);
         when(frameWriter.writeRstStream(eq(ctx), eq(NON_EXISTANT_STREAM_ID),
                                         eq(STREAM_CLOSED.code()), eq(promise))).thenReturn(future);
         handler.resetStream(ctx, NON_EXISTANT_STREAM_ID, STREAM_CLOSED.code(), promise);
         verify(frameWriter).writeRstStream(eq(ctx), eq(NON_EXISTANT_STREAM_ID), eq(STREAM_CLOSED.code()), eq(promise));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    public void resetUncreatedLocalStreamShouldSucceedWithoutWriting(boolean server) throws Exception {
+        Http2ConnectionHandler handler = new Http2ConnectionHandlerBuilder().server(server)
+                .frameListener(new Http2FrameAdapter()).build();
+        EmbeddedChannel channel = new EmbeddedChannel(handler);
+        try {
+            channel.releaseOutbound();
+            ChannelHandlerContext ctx = channel.pipeline().context(handler);
+            int streamId = server ? 2 : NON_EXISTANT_STREAM_ID;
+            ChannelPromise promise = ctx.newPromise();
+            handler.resetStream(ctx, streamId, STREAM_CLOSED.code(), promise);
+            channel.flushOutbound();
+            assertThat(channel.outboundMessages()).isEmpty();
+            assertThat(promise.isSuccess()).isTrue();
+
+            Http2Connection.Endpoint<?> local = handler.connection().local();
+            local.createStream(streamId, false).close();
+            int nextId = local.incrementAndGetNextStreamId();
+            ChannelFuture future = handler.resetStream(ctx, nextId, CANCEL.code(), ctx.voidPromise());
+            future.addListener(f -> { });
+            channel.flushOutbound();
+            assertThat(channel.outboundMessages()).isEmpty();
+            assertThat(future.isSuccess()).isTrue();
+            assertThat(channel.isActive()).isTrue();
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void writeRstOnInvalidStreamIdShouldStillGoThroughFrameWriter() throws Exception {
+        handler = newHandler();
+        when(frameWriter.writeRstStream(eq(ctx), eq(-1),
+                                        eq(STREAM_CLOSED.code()), any(ChannelPromise.class))).thenReturn(future);
+        handler.resetStream(ctx, -1, STREAM_CLOSED.code(), promise);
+        verify(frameWriter).writeRstStream(eq(ctx), eq(-1), eq(STREAM_CLOSED.code()),
+                any(ChannelPromise.class));
     }
 
     @Test
