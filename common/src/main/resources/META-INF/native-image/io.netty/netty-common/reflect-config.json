@@ -10,6 +10,12 @@
     "allDeclaredConstructors": true
   },
   {
+    "name": "io.netty.util.internal.RefCnt",
+    "fields": [
+      {"name": "value"}
+    ]
+  },
+  {
     "condition": {
       "typeReachable": "sun.misc.Unsafe"
     },
