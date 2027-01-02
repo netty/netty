@@ -74,6 +74,59 @@ public class HttpRequestDecoderTest {
     }
 
     @Test
+    public void longHeaderDoesNotGrowScratchBufferForSubsequentRequests() {
+        final List<Integer> capacities = new ArrayList<>();
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestDecoder() {
+            @Override
+            protected AsciiString splitHeaderName(byte[] bytes, int start, int length) {
+                capacities.add(bytes.length);
+                return super.splitHeaderName(bytes, start, length);
+            }
+        });
+        try {
+            String prefix = "GET / HTTP/1.1\r\nX-Meta: ";
+            String value = new String(new char[4096]).replace('\0', 'a');
+            assertFalse(channel.writeInbound(Unpooled.copiedBuffer(prefix + value, CharsetUtil.US_ASCII)));
+            assertTrue(channel.writeInbound(Unpooled.copiedBuffer("\r\n\r\n" + prefix + "b\r\n\r\n",
+                    CharsetUtil.US_ASCII)));
+            HttpRequest first = channel.readInbound();
+            assertEquals(value, first.headers().get("X-Meta"));
+            assertEquals(LastHttpContent.EMPTY_LAST_CONTENT, channel.readInbound());
+            HttpRequest second = channel.readInbound();
+            assertEquals("b", second.headers().get("X-Meta"));
+            assertEquals(LastHttpContent.EMPTY_LAST_CONTENT, channel.readInbound());
+            assertEquals(HttpObjectDecoder.DEFAULT_INITIAL_BUFFER_SIZE, capacities.get(1).intValue());
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    public void nestedDecoderDoesNotOverwriteLongHeader() {
+        String outerValue = new String(new char[512]).replace('\0', 'a');
+        String innerValue = new String(new char[512]).replace('\0', 'b');
+        String prefix = "GET / HTTP/1.1\r\nX-Meta: ";
+        EmbeddedChannel inner = new EmbeddedChannel(new HttpRequestDecoder());
+        EmbeddedChannel outer = new EmbeddedChannel(new HttpRequestDecoder() {
+            @Override
+            protected AsciiString splitHeaderName(byte[] bytes, int start, int length) {
+                inner.writeInbound(Unpooled.copiedBuffer(prefix + innerValue + "\r\n\r\n", CharsetUtil.US_ASCII));
+                return super.splitHeaderName(bytes, start, length);
+            }
+        });
+        try {
+            outer.writeInbound(Unpooled.copiedBuffer(prefix + outerValue + "\r\n\r\n", CharsetUtil.US_ASCII));
+            HttpRequest first = outer.readInbound();
+            HttpRequest second = inner.readInbound();
+            assertEquals(outerValue, first.headers().get("X-Meta"));
+            assertEquals(innerValue, second.headers().get("X-Meta"));
+        } finally {
+            outer.finishAndReleaseAll();
+            inner.finishAndReleaseAll();
+        }
+    }
+
+    @Test
     public void testDecodeWholeRequestAtOnceCRLFDelimiters() {
         testDecodeWholeRequestAtOnce(CONTENT_CRLF_DELIMITERS);
     }

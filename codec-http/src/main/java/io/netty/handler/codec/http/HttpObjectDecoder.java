@@ -25,6 +25,7 @@ import io.netty.handler.codec.PrematureChannelClosureException;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.util.AsciiString;
 import io.netty.util.ByteProcessor;
+import io.netty.util.concurrent.FastThreadLocal;
 import io.netty.util.internal.StringUtil;
 import io.netty.util.internal.SystemPropertyUtil;
 
@@ -175,6 +176,15 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
             TransferEncodingNotAllowedException.newStatic(
                     "The Transfer-Encoding header is only allowed in HTTP/1.1 or newer");
 
+    private static final FastThreadLocal<ByteBuf> LARGE_SCRATCH = new FastThreadLocal<ByteBuf>() {
+        @Override
+        protected void onRemoval(ByteBuf buffer) {
+            if (buffer != null) {
+                buffer.release();
+            }
+        }
+    };
+
     private final int maxChunkSize;
     private final boolean chunkedSupported;
     private final boolean allowPartialChunks;
@@ -188,6 +198,7 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
     private final boolean allowDuplicateContentLengths;
     private final boolean useRfc9112TransferEncoding;
     private final ByteBuf parserScratchBuffer;
+    private ByteBuf largeScratchBuffer;
     private final Runnable defaultStrictCRLFCheck;
     private final HeaderParser headerParser;
     private final LineParser lineParser;
@@ -345,8 +356,8 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
 
         parserScratchBuffer = Unpooled.buffer(config.getInitialBufferSize());
         defaultStrictCRLFCheck = config.isStrictLineParsing() ? THROW_INVALID_LINE_SEPARATOR : null;
-        lineParser = new LineParser(parserScratchBuffer, config.getMaxInitialLineLength());
-        headerParser = new HeaderParser(parserScratchBuffer, config.getMaxHeaderSize());
+        lineParser = new LineParser(config.getMaxInitialLineLength());
+        headerParser = new HeaderParser(config.getMaxHeaderSize());
         maxChunkSize = config.getMaxChunkSize();
         chunkedSupported = config.isChunkedSupported();
         headersFactory = config.getHeadersFactory();
@@ -367,6 +378,37 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
 
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf buffer, List<Object> out) throws Exception {
+        try {
+            decode0(buffer, out);
+        } finally {
+            if (largeScratchBuffer != null) {
+                returnLargeScratchBuffer();
+            }
+        }
+    }
+
+    private ByteBuf largeScratchBuffer() {
+        if (largeScratchBuffer == null) {
+            // Another decoder on this thread may be called before we finish parsing the line.
+            ByteBuf cached = LARGE_SCRATCH.getAndSet(null);
+            largeScratchBuffer = cached == null ? Unpooled.buffer(0) : cached;
+        }
+        return largeScratchBuffer;
+    }
+
+    private void returnLargeScratchBuffer() {
+        ByteBuf buffer = largeScratchBuffer;
+        largeScratchBuffer = null;
+        if (buffer.capacity() <= DEFAULT_MAX_HEADER_SIZE) {
+            // A nested decode may have returned a buffer in the meantime.
+            buffer = LARGE_SCRATCH.getAndSet(buffer);
+        }
+        if (buffer != null) {
+            buffer.release();
+        }
+    }
+
+    private void decode0(ByteBuf buffer, List<Object> out) {
         if (resetRequested.get()) {
             resetNow();
         }
@@ -1305,13 +1347,11 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
         return ch == ' ' || ch == 0x09;
     }
 
-    private static class HeaderParser {
-        protected final ByteBuf seq;
+    private class HeaderParser {
         protected final int maxLength;
         int size;
 
-        HeaderParser(ByteBuf seq, int maxLength) {
-            this.seq = seq;
+        HeaderParser(int maxLength) {
             this.maxLength = maxLength;
         }
 
@@ -1349,15 +1389,17 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
             }
             final int newSize = endOfSeqIncluded - readerIndex;
             if (newSize == 0) {
-                seq.clear();
+                parserScratchBuffer.clear();
                 buffer.readerIndex(indexOfLf + 1);
-                return seq;
+                return parserScratchBuffer;
             }
             int size = this.size + newSize;
             if (size > maxLength) {
                 throw newException(maxLength);
             }
             this.size = size;
+            // A single long header should not grow the per-connection buffer for its entire lifetime.
+            ByteBuf seq = newSize <= parserScratchBuffer.capacity() ? parserScratchBuffer : largeScratchBuffer();
             seq.clear();
             seq.writeBytes(buffer, readerIndex, newSize);
             buffer.readerIndex(indexOfLf + 1);
@@ -1375,8 +1417,8 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
 
     private final class LineParser extends HeaderParser {
 
-        LineParser(ByteBuf seq, int maxLength) {
-            super(seq, maxLength);
+        LineParser(int maxLength) {
+            super(maxLength);
         }
 
         @Override
