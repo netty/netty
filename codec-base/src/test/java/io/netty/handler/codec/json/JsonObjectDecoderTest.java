@@ -385,6 +385,27 @@ public class JsonObjectDecoderTest {
     }
 
     @Test
+    public void testStreamArrayElementsEmptyArray() {
+        EmbeddedChannel ch = new EmbeddedChannel(new JsonObjectDecoder(true));
+
+        assertFalse(ch.writeInbound(Unpooled.copiedBuffer("[]", CharsetUtil.UTF_8)));
+        assertFalse(ch.writeInbound(Unpooled.copiedBuffer("[", CharsetUtil.UTF_8)));
+        assertFalse(ch.writeInbound(Unpooled.copiedBuffer(" \n ", CharsetUtil.UTF_8)));
+        assertFalse(ch.writeInbound(Unpooled.copiedBuffer("]", CharsetUtil.UTF_8)));
+
+        // The decoder is ready for the next array.
+        assertTrue(ch.writeInbound(Unpooled.copiedBuffer("[[], 1]", CharsetUtil.UTF_8)));
+        ByteBuf res = ch.readInbound();
+        assertEquals("[]", res.toString(CharsetUtil.UTF_8));
+        res.release();
+        res = ch.readInbound();
+        assertEquals("1", res.toString(CharsetUtil.UTF_8));
+        res.release();
+
+        assertFalse(ch.finish());
+    }
+
+    @Test
     public void testCorruptedFrameException() {
         final String part1 = "{\"a\":{\"b\":{\"c\":{ \"d\":\"27301\", \"med\":\"d\", \"path\":\"27310\"} }," +
                 " \"status\":\"OK\" } }{\"";
