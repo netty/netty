@@ -24,6 +24,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.EncoderException;
 import io.netty.handler.codec.MessageToMessageEncoder;
 import io.netty.util.internal.EmptyArrays;
+import io.netty.util.internal.ObjectUtil;
 
 import java.util.List;
 
@@ -67,6 +68,7 @@ import static io.netty.handler.codec.mqtt.MqttProperties.WILL_DELAY_INTERVAL;
  * as described here <a href="https://public.dhe.ibm.com/software/dw/webservices/ws-mqtt/mqtt-v3r1.html">MQTTV3.1</a>
  * or v5.0 as described here <a href="https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html">MQTTv5.0</a> -
  * depending on the version specified in the first CONNECT message that goes through the channel.
+ * Until then, {@link #INSTANCE} uses MQTT 3.1.1.
  */
 @ChannelHandler.Sharable
 public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
@@ -78,25 +80,33 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
     // A Variable Byte Integer uses at most four bytes, which limits it to 268,435,455.
     private static final int MAX_VARIABLE_LENGTH_INT = 268_435_455;
 
+    private final MqttVersion defaultVersion;
+
     private MqttEncoder() {
+        this(MqttVersion.MQTT_3_1_1);
+    }
+
+    /**
+     * Creates a sharable encoder with a configurable default MQTT version.
+     *
+     * @param defaultVersion the version to use until a CONNECT message is encoded or decoded on the channel
+     */
+    public MqttEncoder(MqttVersion defaultVersion) {
         super(MqttMessage.class);
+        this.defaultVersion = ObjectUtil.checkNotNull(defaultVersion, "defaultVersion");
     }
 
     @Override
     protected void encode(ChannelHandlerContext ctx, MqttMessage msg, List<Object> out) throws Exception {
-        out.add(doEncode(ctx, msg));
+        out.add(encodeMessage(ctx, msg));
     }
 
-    /**
-     * This is the main encoding method.
-     * It's only visible for testing.
-     *
-     * @param message MQTT message to encode
-     * @return ByteBuf with encoded bytes
-     */
-    static ByteBuf doEncode(ChannelHandlerContext ctx,
-                     MqttMessage message) {
+    // Visible for testing.
+    static ByteBuf doEncode(ChannelHandlerContext ctx, MqttMessage message) {
+        return INSTANCE.encodeMessage(ctx, message);
+    }
 
+    private ByteBuf encodeMessage(ChannelHandlerContext ctx, MqttMessage message) {
         switch (message.fixedHeader().messageType()) {
             case CONNECT:
                 return encodeConnectMessage(ctx, (MqttConnectMessage) message);
@@ -276,10 +286,10 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         return flagByte;
     }
 
-    private static ByteBuf encodeConnAckMessage(
+    private ByteBuf encodeConnAckMessage(
             ChannelHandlerContext ctx,
             MqttConnAckMessage message) {
-        final MqttVersion mqttVersion = getMqttVersion(ctx);
+        final MqttVersion mqttVersion = getMqttVersion(ctx, defaultVersion);
         ByteBuf propertiesBuf = encodePropertiesIfNeeded(mqttVersion,
                 ctx.alloc(),
                 message.variableHeader().properties());
@@ -299,10 +309,10 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         }
     }
 
-    private static ByteBuf encodeSubscribeMessage(
+    private ByteBuf encodeSubscribeMessage(
             ChannelHandlerContext ctx,
             MqttSubscribeMessage message) {
-        MqttVersion mqttVersion = getMqttVersion(ctx);
+        MqttVersion mqttVersion = getMqttVersion(ctx, defaultVersion);
         ByteBuf propertiesBuf = encodePropertiesIfNeeded(mqttVersion,
                 ctx.alloc(),
                 message.idAndPropertiesVariableHeader().properties());
@@ -361,10 +371,10 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         }
     }
 
-    private static ByteBuf encodeUnsubscribeMessage(
+    private ByteBuf encodeUnsubscribeMessage(
             ChannelHandlerContext ctx,
             MqttUnsubscribeMessage message) {
-        MqttVersion mqttVersion = getMqttVersion(ctx);
+        MqttVersion mqttVersion = getMqttVersion(ctx, defaultVersion);
         ByteBuf propertiesBuf = encodePropertiesIfNeeded(mqttVersion,
                 ctx.alloc(),
                 message.idAndPropertiesVariableHeader().properties());
@@ -405,10 +415,10 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         }
     }
 
-    private static ByteBuf encodeSubAckMessage(
+    private ByteBuf encodeSubAckMessage(
             ChannelHandlerContext ctx,
             MqttSubAckMessage message) {
-        MqttVersion mqttVersion = getMqttVersion(ctx);
+        MqttVersion mqttVersion = getMqttVersion(ctx, defaultVersion);
         ByteBuf propertiesBuf = encodePropertiesIfNeeded(mqttVersion,
                 ctx.alloc(),
                 message.idAndPropertiesVariableHeader().properties());
@@ -432,11 +442,11 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         }
     }
 
-    private static ByteBuf encodeUnsubAckMessage(
+    private ByteBuf encodeUnsubAckMessage(
             ChannelHandlerContext ctx,
             MqttUnsubAckMessage message) {
         if (message.variableHeader() instanceof  MqttMessageIdAndPropertiesVariableHeader) {
-            MqttVersion mqttVersion = getMqttVersion(ctx);
+            MqttVersion mqttVersion = getMqttVersion(ctx, defaultVersion);
             // Reason Codes were introduced in MQTT 5.0 only. MQTT 3.1.1 (and 3.1) UNSUBACK packets
             // have no payload, so reason codes must be suppressed for older protocol versions
             // even when the caller populated them via MqttMessageBuilders.
@@ -472,10 +482,10 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         }
     }
 
-    private static ByteBuf encodePublishMessage(
+    private ByteBuf encodePublishMessage(
             ChannelHandlerContext ctx,
             MqttPublishMessage message) {
-        MqttVersion mqttVersion = getMqttVersion(ctx);
+        MqttVersion mqttVersion = getMqttVersion(ctx, defaultVersion);
         MqttFixedHeader mqttFixedHeader = message.fixedHeader();
         MqttPublishVariableHeader variableHeader = message.variableHeader();
         ByteBuf payload = message.payload().duplicate();
@@ -514,8 +524,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         }
     }
 
-    private static ByteBuf encodePubReplyMessage(ChannelHandlerContext ctx,
-                                          MqttMessage message) {
+    private ByteBuf encodePubReplyMessage(ChannelHandlerContext ctx, MqttMessage message) {
         if (message.variableHeader() instanceof MqttPubReplyMessageVariableHeader) {
             MqttFixedHeader mqttFixedHeader = message.fixedHeader();
             MqttPubReplyMessageVariableHeader variableHeader =
@@ -525,7 +534,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             final ByteBuf propertiesBuf;
             final boolean includeReasonCode;
             final int variableHeaderBufferSize;
-            final MqttVersion mqttVersion = getMqttVersion(ctx);
+            final MqttVersion mqttVersion = getMqttVersion(ctx, defaultVersion);
             if (mqttVersion == MqttVersion.MQTT_5 &&
                     (variableHeader.reasonCode() != MqttPubReplyMessageVariableHeader.REASON_CODE_OK ||
                             !variableHeader.properties().isEmpty())) {
@@ -575,11 +584,11 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
         return buf;
     }
 
-    private static ByteBuf encodeReasonCodePlusPropertiesMessage(
+    private ByteBuf encodeReasonCodePlusPropertiesMessage(
             ChannelHandlerContext ctx,
             MqttMessage message) {
         if (message.variableHeader() instanceof MqttReasonCodeAndPropertiesVariableHeader) {
-            MqttVersion mqttVersion = getMqttVersion(ctx);
+            MqttVersion mqttVersion = getMqttVersion(ctx, defaultVersion);
             MqttFixedHeader mqttFixedHeader = message.fixedHeader();
             MqttReasonCodeAndPropertiesVariableHeader variableHeader =
                     (MqttReasonCodeAndPropertiesVariableHeader) message.variableHeader();

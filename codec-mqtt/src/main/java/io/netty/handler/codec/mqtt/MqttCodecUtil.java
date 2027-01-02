@@ -27,13 +27,9 @@ final class MqttCodecUtil {
 
     static final AttributeKey<MqttVersion> MQTT_VERSION_KEY = AttributeKey.valueOf("NETTY_CODEC_MQTT_VERSION");
 
-    static MqttVersion getMqttVersion(ChannelHandlerContext ctx) {
-        Attribute<MqttVersion> attr = ctx.channel().attr(MQTT_VERSION_KEY);
-        MqttVersion version = attr.get();
-        if (version == null) {
-            return MqttVersion.MQTT_3_1_1;
-        }
-        return version;
+    static MqttVersion getMqttVersion(ChannelHandlerContext ctx, MqttVersion defaultVersion) {
+        MqttVersion version = ctx.channel().attr(MQTT_VERSION_KEY).get();
+        return version == null ? defaultVersion : version;
     }
 
     static void setMqttVersion(ChannelHandlerContext ctx, MqttVersion version) {
@@ -88,7 +84,8 @@ final class MqttCodecUtil {
         throw new IllegalArgumentException(mqttVersion + " is unknown mqtt version");
     }
 
-    static MqttFixedHeader validateFixedHeader(ChannelHandlerContext ctx, MqttFixedHeader mqttFixedHeader) {
+    static MqttFixedHeader validateFixedHeader(ChannelHandlerContext ctx, MqttFixedHeader mqttFixedHeader,
+                                               MqttVersion defaultVersion) {
         switch (mqttFixedHeader.messageType()) {
             case PUBREL:
             case SUBSCRIBE:
@@ -98,7 +95,7 @@ final class MqttCodecUtil {
                 }
                 return mqttFixedHeader;
             case AUTH:
-                if (MqttCodecUtil.getMqttVersion(ctx) != MqttVersion.MQTT_5) {
+                if (getMqttVersion(ctx, defaultVersion) != MqttVersion.MQTT_5) {
                     throw new DecoderException("AUTH message requires at least MQTT 5");
                 }
                 return mqttFixedHeader;
