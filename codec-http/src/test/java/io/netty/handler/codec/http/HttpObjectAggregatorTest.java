@@ -26,6 +26,7 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.DecoderResultProvider;
 import io.netty.handler.codec.PrematureChannelClosureException;
+import io.netty.handler.flush.FlushConsolidationHandler;
 import io.netty.util.AsciiString;
 import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
@@ -38,6 +39,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static io.netty.handler.codec.http.HttpHeadersTestUtils.of;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -195,6 +198,27 @@ public class HttpObjectAggregatorTest {
         request.release();
 
         assertFalse(embedder.finish());
+    }
+
+    @Test
+    public void closeTimeoutDefaultsToFiveSecondsAndRejectsNegativeValues() {
+        HttpObjectAggregator aggregator = new HttpObjectAggregator(4);
+        assertThat(aggregator.closeTimeoutMillis()).isEqualTo(5000);
+        assertThatIllegalArgumentException().isThrownBy(() -> aggregator.setCloseTimeoutMillis(-1));
+    }
+
+    @Test
+    public void testAlreadyDecodedMessagesDiscardedDuringTerminalWrite() {
+        // Hold the rejection flush until both requests have been decoded from the same read.
+        EmbeddedChannel channel = new EmbeddedChannel(new FlushConsolidationHandler(), new HttpRequestDecoder(),
+                new HttpObjectAggregator(4));
+        try {
+            assertFalse(channel.writeInbound(Unpooled.copiedBuffer(
+                    "PUT / HTTP/1.1\r\nConnection: close\r\nContent-Length: 5\r\n\r\n12345" +
+                            "GET /next HTTP/1.1\r\n\r\n", CharsetUtil.US_ASCII)));
+        } finally {
+            channel.finishAndReleaseAll();
+        }
     }
 
     @Test
@@ -438,6 +462,39 @@ public class HttpObjectAggregatorTest {
     public void testUnsupportedExpectHeaderExpectation() {
         runUnsupportedExceptHeaderExceptionTest(true);
         runUnsupportedExceptHeaderExceptionTest(false);
+    }
+
+    @Test
+    public void testExpectationRejectionOverriddenToKeepAlive() {
+        HttpObjectAggregator aggregator = new HttpObjectAggregator(4, true) {
+            @Override
+            protected boolean closeAfterContinueResponse(Object msg) {
+                return super.closeAfterContinueResponse(msg) &&
+                        ((HttpResponse) msg).status().equals(HttpResponseStatus.REQUEST_ENTITY_TOO_LARGE);
+            }
+        };
+        EmbeddedChannel embedder = new EmbeddedChannel(new HttpRequestDecoder(), aggregator);
+
+        assertFalse(embedder.writeInbound(Unpooled.copiedBuffer(
+                "GET / HTTP/1.1\r\n" +
+                        "Expect: chocolate=yummy\r\n" +
+                        "Content-Length: 5\r\n\r\n", CharsetUtil.US_ASCII)));
+
+        FullHttpResponse response = embedder.readOutbound();
+        assertEquals(HttpResponseStatus.EXPECTATION_FAILED, response.status());
+        response.release();
+        assertTrue(embedder.isOpen());
+
+        // The decoder keeps the framing of the rejected request, so its body is discarded and the aggregator,
+        // which did not commit to closing, still aggregates the request that follows.
+        assertTrue(embedder.writeInbound(Unpooled.copiedBuffer(
+                "12345GET /next HTTP/1.1\r\n\r\n", CharsetUtil.US_ASCII)));
+
+        FullHttpRequest request = embedder.readInbound();
+        assertEquals("/next", request.uri());
+        request.release();
+
+        assertFalse(embedder.finish());
     }
 
     private static void runUnsupportedExceptHeaderExceptionTest(final boolean close) {

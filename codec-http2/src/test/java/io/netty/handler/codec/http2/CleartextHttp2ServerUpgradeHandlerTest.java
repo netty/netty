@@ -375,21 +375,22 @@ public class CleartextHttp2ServerUpgradeHandlerTest {
         channel = new EmbeddedChannel(new CleartextHttp2ServerUpgradeHandler(
                 httpServerCodec, upgradeHandler, Http2FrameCodecBuilder.forServer().build()));
 
-        // The first request is too large, so the server responds with 413 and closes the channel. The pipelined
+        // A handler behind the upgrade handler closes the channel when it sees the first request. The pipelined
         // upgrade request is still decoded and handled after the channel was closed.
-        StringBuilder request = new StringBuilder("POST / HTTP/1.1\r\n" +
-                "Host: example.com\r\n" +
-                "Upgrade: h2c\r\n" +
-                "Connection: close\r\n" +
-                "Content-Length: 2000\r\n\r\n");
-        for (int i = 0; i < 2000; i++) {
-            request.append('x');
-        }
-        request.append("GET / HTTP/1.1\r\n" +
+        channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                ReferenceCountUtil.release(msg);
+                ctx.close();
+            }
+        });
+        String request = "GET / HTTP/1.1\r\n" +
+                "Host: example.com\r\n\r\n" +
+                "GET / HTTP/1.1\r\n" +
                 "Host: example.com\r\n" +
                 "Connection: Upgrade, HTTP2-Settings\r\n" +
                 "Upgrade: h2c\r\n" +
-                "HTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n");
+                "HTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n";
 
         channel.writeInbound(Unpooled.copiedBuffer(request, CharsetUtil.US_ASCII));
         assertFalse(channel.isOpen());

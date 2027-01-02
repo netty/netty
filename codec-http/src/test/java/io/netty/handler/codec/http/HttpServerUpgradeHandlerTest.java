@@ -257,8 +257,11 @@ public class HttpServerUpgradeHandlerTest {
                 "\r\n";
         ByteBuf upgrade = Unpooled.copiedBuffer(upgradeString, CharsetUtil.US_ASCII);
 
-        assertTrue(channel.writeInbound(upgrade));
+        // The unsupported expectation is rejected with a 417 and the connection is closed, so the request that
+        // follows it in the same read is not passed on.
+        assertFalse(channel.writeInbound(upgrade));
         channel.checkException();
+        assertFalse(channel.isOpen());
         assertTrue(channel.finishAndReleaseAll());
     }
 
