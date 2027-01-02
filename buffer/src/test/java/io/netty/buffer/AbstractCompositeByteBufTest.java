@@ -44,6 +44,7 @@ import static io.netty.buffer.Unpooled.wrappedBuffer;
 import static io.netty.util.CharsetUtil.US_ASCII;
 import static io.netty.util.CharsetUtil.UTF_8;
 import static io.netty.util.internal.EmptyArrays.EMPTY_BYTES;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1979,5 +1980,41 @@ public abstract class AbstractCompositeByteBufTest extends AbstractByteBufTest {
         assertArrayEquals(new byte[] {1, 2, 3, 4, 5, 6}, arrayAsc);
         assertArrayEquals(new byte[] {6, 5, 4, 3, 2, 1}, arrayDesc);
         buf.release();
+    }
+
+    @Test
+    public void testForEachByteDescAcrossComponentWithReaderIndex() {
+        ByteBuf first = buffer(10).writeBytes(new byte[] { 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A' });
+        // The bytes before the readerIndex are not part of the composite and must never be visited.
+        ByteBuf second = buffer(110).writeZero(100).writeBytes(
+                new byte[] { 'B', 'B', 'B', 'B', 'B', 'B', 'B', 'B', 'B', 'B' });
+        second.readerIndex(100);
+        CompositeByteBuf buf = newCompositeBuffer();
+        buf.addComponents(true, first, second);
+        try {
+            assertThat(buf.toString(US_ASCII)).isEqualTo("AAAAAAAAAABBBBBBBBBB");
+
+            final StringBuilder visited = new StringBuilder();
+            ByteProcessor collector = new ByteProcessor() {
+                @Override
+                public boolean process(byte value) {
+                    visited.append((char) value);
+                    return true;
+                }
+            };
+            assertThat(buf.forEachByteDesc(5, 10, collector)).isEqualTo(-1);
+            assertThat(visited.toString()).isEqualTo("BBBBBAAAAA");
+
+            visited.setLength(0);
+            assertThat(buf.forEachByteDesc(collector)).isEqualTo(-1);
+            assertThat(visited.toString()).isEqualTo("BBBBBBBBBBAAAAAAAAAA");
+
+            // A search for a byte that is only present before the readerIndex of a component must fail.
+            assertThat(buf.forEachByteDesc(new ByteProcessor.IndexOfProcessor((byte) 0))).isEqualTo(-1);
+            assertThat(buf.indexOf(buf.capacity(), 0, (byte) 0)).isEqualTo(-1);
+            assertThat(buf.forEachByteDesc(new ByteProcessor.IndexOfProcessor((byte) 'A'))).isEqualTo(9);
+        } finally {
+            buf.release();
+        }
     }
 }
