@@ -491,7 +491,8 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
             }
             contentConsumed = true;
             checkChunkExtensions(line);
-            int chunkSize = getChunkSize(line.array(), line.arrayOffset() + line.readerIndex(), line.readableBytes());
+            int chunkSize = getChunkSize(line.array(), line.arrayOffset() + line.readerIndex(),
+                    line.readableBytes(), isDecodingRequest());
             this.chunkSize = chunkSize;
             if (chunkSize == 0) {
                 currentState = State.READ_CHUNK_FOOTER;
@@ -1069,7 +1070,7 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
     protected abstract HttpMessage createMessage(String[] initialLine) throws Exception;
     protected abstract HttpMessage createInvalidMessage();
 
-    private static int getChunkSize(byte[] hex, int start, int length) {
+    private static int getChunkSize(byte[] hex, int start, int length, boolean decodingRequest) {
         if (length == 0) { // Empty case - not allowed
             throw new NumberFormatException("Empty chunk size");
         }
@@ -1085,6 +1086,14 @@ public abstract class HttpObjectDecoder extends ByteToMessageDecoder {
                 while (b == HttpConstants.SP || b == HttpConstants.HT) { // Skip BWS
                     int index = i + (++j);
                     if (index >= length) {
+                        if (i == 0) { // Empty case - not allowed
+                            throw new NumberFormatException("Empty chunk size");
+                        }
+                        if (!decodingRequest) {
+                            // Tolerate trailing whitespace after the chunk size in responses,
+                            // as other HTTP clients do; requests remain strict.
+                            return (int) result;
+                        }
                         throw new NumberFormatException("Invalid chunk size; expected extensions");
                     }
                     b = hex[start + index];
