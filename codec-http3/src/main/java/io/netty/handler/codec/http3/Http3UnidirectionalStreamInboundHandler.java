@@ -80,18 +80,31 @@ abstract class Http3UnidirectionalStreamInboundHandler extends ByteToMessageDeco
         if (!in.isReadable()) {
             return;
         }
-        int len = Http3CodecUtils.numBytesForVariableLengthInteger(in.getByte(in.readerIndex()));
+        int readerIndex = in.readerIndex();
+        int len = Http3CodecUtils.numBytesForVariableLengthInteger(in.getByte(readerIndex));
         if (in.readableBytes() < len) {
             return;
         }
         long type = Http3CodecUtils.readVariableLengthInteger(in, len);
+        if (type > Integer.MAX_VALUE) {
+            // Stream types are 62-bit integers. A type that does not fit in an int is never a known stream type,
+            // and must not be mistaken for one whose type equals its low 32 bits.
+            initUnknownStream(ctx, type);
+            return;
+        }
         switch ((int) type) {
             case HTTP3_CONTROL_STREAM_TYPE:
                 initControlStream(ctx);
                 break;
             case HTTP3_PUSH_STREAM_TYPE:
+                if (!in.isReadable()) {
+                    // The push ID has not been received yet, read the stream type again once it has.
+                    in.readerIndex(readerIndex);
+                    return;
+                }
                 int pushIdLen = Http3CodecUtils.numBytesForVariableLengthInteger(in.getByte(in.readerIndex()));
                 if (in.readableBytes() < pushIdLen) {
+                    in.readerIndex(readerIndex);
                     return;
                 }
                 long pushId = Http3CodecUtils.readVariableLengthInteger(in, pushIdLen);

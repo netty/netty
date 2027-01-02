@@ -27,9 +27,11 @@ import io.netty.handler.codec.quic.QuicStreamType;
 import io.netty.util.ReferenceCountUtil;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongFunction;
 
 import static io.netty.handler.codec.http3.Http3CodecUtils.HTTP3_CONTROL_STREAM_TYPE;
@@ -81,6 +83,25 @@ public class Http3UnidirectionalStreamInboundHandlerTest {
         ByteBuf someBuffer = Unpooled.buffer();
         assertFalse(channel.writeInbound(someBuffer));
         assertEquals(0, someBuffer.refCnt());
+        assertFalse(channel.finish());
+    }
+
+    // Stream types are 62-bit integers. A type of 2^32 is unknown, and must not be mistaken for a control stream
+    // because its low 32 bits are zero.
+    @ParameterizedTest(name = "{index}: server = {0}")
+    @ValueSource(booleans = {false, true})
+    public void testUnknownStreamTypeIsNotTruncated(boolean server) throws Exception {
+        setup(server);
+        final long streamType = 1L << 32;
+        final AtomicLong receivedType = new AtomicLong(-1);
+        EmbeddedChannel channel = newChannel(server, v -> {
+            receivedType.set(v);
+            return new ChannelInboundHandlerAdapter();
+        });
+        ByteBuf buffer = Unpooled.buffer(8);
+        Http3CodecUtils.writeVariableLengthInteger(buffer, streamType);
+        assertFalse(channel.writeInbound(buffer));
+        assertEquals(streamType, receivedType.get());
         assertFalse(channel.finish());
     }
 
@@ -148,7 +169,16 @@ public class Http3UnidirectionalStreamInboundHandlerTest {
         testPushStream(server, 2);
     }
 
+    @Test
+    public void testPushStreamTypeAndPushIdInSeparateReads() throws Exception {
+        testPushStream(false, 2, true);
+    }
+
     private void testPushStream(boolean server, long maxPushId) throws Exception {
+        testPushStream(server, maxPushId, false);
+    }
+
+    private void testPushStream(boolean server, long maxPushId, boolean splitTypeAndPushId) throws Exception {
         setup(server);
         assertFalse(parent.finish());
         parent = new EmbeddedQuicChannel(server, server ?
@@ -186,6 +216,9 @@ public class Http3UnidirectionalStreamInboundHandlerTest {
         final int pushId = 2;
         Http3CodecUtils.writeVariableLengthInteger(buffer, pushId);
 
+        if (splitTypeAndPushId) {
+            assertFalse(channel.writeInbound(buffer.readRetainedSlice(1)));
+        }
         assertFalse(channel.writeInbound(buffer));
         assertEquals(0, buffer.refCnt());
         if (server) {

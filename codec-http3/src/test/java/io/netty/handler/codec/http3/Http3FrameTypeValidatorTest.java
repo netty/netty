@@ -39,4 +39,16 @@ public abstract class Http3FrameTypeValidatorTest {
             assertThrows(Http3Exception.class, () -> newValidator().validate(invalidFrameType, true));
         }
     }
+
+    // Frame types are 62-bit integers. A type above Integer.MAX_VALUE is unknown, and must not be mistaken for the
+    // known frame type that equals its low 32 bits.
+    @Test
+    public void testLargeFrameTypesAreAllowed() throws Exception {
+        for (long[] types : new long[][] { invalidFramesTypes(), validFrameTypes() }) {
+            for (long type : types) {
+                newValidator().validate((1L << 32) + type, true);
+                newValidator().validate((1L << 32) + type, false);
+            }
+        }
+    }
 }
