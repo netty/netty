@@ -342,7 +342,6 @@ public final class HttpClientCodec extends CombinedChannelDuplexHandler<HttpResp
         protected boolean isContentAlwaysEmpty(HttpMessage msg) {
             final HttpResponseStatus status = ((HttpResponse) msg).status();
             final HttpStatusClass statusClass = status.codeClass();
-            final int statusCode = status.code();
             if (statusClass == HttpStatusClass.INFORMATIONAL) {
                 // An informational response should be excluded from paired comparison.
                 // Just delegate to super method which has all the needed handling.
@@ -382,7 +381,7 @@ public final class HttpClientCodec extends CombinedChannelDuplexHandler<HttpResp
                         break;
                     case 'C':
                         // Successful CONNECT request results in a response with empty body.
-                        if (statusCode == 200) {
+                        if (statusClass == HttpStatusClass.SUCCESS) {
                             if (HttpMethod.CONNECT.equals(method)) {
                                 // Proxy connection established - Parse HTTP only if configured by
                                 // parseHttpAfterConnectRequest, else pass through.
