@@ -55,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CorsHandlerTest {
@@ -222,6 +223,23 @@ public class CorsHandlerTest {
         assertEquals("generatedValue", response.headers().get(of("GenHeader")));
         assertEquals(ORIGIN.toString(), response.headers().get(VARY));
         assertTrue(ReferenceCountUtil.release(response));
+    }
+
+    @Test
+    public void preflightRequestIsForwardedWhenCorsIsDisabled() {
+        assertPreflightForwarded(forOrigin("http://localhost:8888").disable().build(), "http://localhost:8888");
+        assertPreflightForwarded(forOrigin("http://localhost:8888").disable().build(), "http://other.example");
+        assertPreflightForwarded(forAnyOrigin().disable().build(), "http://localhost:8888");
+    }
+
+    private static void assertPreflightForwarded(CorsConfig config, String origin) {
+        final EmbeddedChannel channel = new EmbeddedChannel(new CorsHandler(config));
+        final FullHttpRequest request = optionsRequest(origin, "", null);
+        assertTrue(channel.writeInbound(request));
+        assertNull(channel.readOutbound());
+        assertSame(request, channel.readInbound());
+        request.release();
+        assertFalse(channel.finish());
     }
 
     @Test

@@ -88,6 +88,11 @@ public class CorsHandler extends ChannelDuplexHandler {
         this.varyOnOrigin = isCorsSupportEnabled();
     }
 
+    private boolean isCorsSupportEnabled(CorsConfig config) {
+        // Without a config for the origin the request is only handled if any of the configs is enabled.
+        return config == null ? isCorsSupportEnabled() : config.isCorsSupportEnabled();
+    }
+
     private boolean isCorsSupportEnabled() {
         for (CorsConfig config : configList) {
             if (config.isCorsSupportEnabled()) {
@@ -103,7 +108,7 @@ public class CorsHandler extends ChannelDuplexHandler {
             request = (HttpRequest) msg;
             final String origin = request.headers().get(HttpHeaderNames.ORIGIN);
             config = getForOrigin(origin);
-            if (isPreflightRequest(request)) {
+            if (isPreflightRequest(request) && isCorsSupportEnabled(config)) {
                 handlePreflight(ctx, request);
                 // Enable consumeContent so that all following HttpContent
                 // for this request will be released and not propagated downstream.
