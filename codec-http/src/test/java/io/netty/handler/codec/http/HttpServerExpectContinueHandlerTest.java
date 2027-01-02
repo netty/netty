@@ -15,12 +15,15 @@
  */
 package io.netty.handler.codec.http;
 
+import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class HttpServerExpectContinueHandlerTest {
@@ -79,6 +82,55 @@ public class HttpServerExpectContinueHandlerTest {
 
         // request was swallowed
         assertTrue(channel.inboundMessages().isEmpty());
+        assertFalse(channel.finishAndReleaseAll());
+    }
+
+    @Test
+    public void shouldDecodeNextRequestAfterRejection() {
+        EmbeddedChannel channel = newRejectingChannel();
+        assertFalse(channel.writeInbound(Unpooled.copiedBuffer(
+                "POST /upload HTTP/1.1\r\nContent-Length: 60\r\nExpect: 100-continue\r\n\r\n", CharsetUtil.US_ASCII)));
+        assertRejected(channel);
+
+        // The client did not send the body after the rejection, so these bytes are a new request.
+        assertNextRequestDecoded(channel);
+    }
+
+    @Test
+    public void shouldDiscardBodyOfRejectedRequest() {
+        EmbeddedChannel channel = newRejectingChannel();
+        // The client did not wait for the response, so the body has to be skipped.
+        assertFalse(channel.writeInbound(Unpooled.copiedBuffer(
+                "POST /upload HTTP/1.1\r\nContent-Length: 8\r\nExpect: 100-continue\r\n\r\nbody",
+                CharsetUtil.US_ASCII)));
+        assertRejected(channel);
+        assertFalse(channel.writeInbound(Unpooled.copiedBuffer("body", CharsetUtil.US_ASCII)));
+
+        assertNextRequestDecoded(channel);
+    }
+
+    private static EmbeddedChannel newRejectingChannel() {
+        return new EmbeddedChannel(new HttpRequestDecoder(), new HttpServerExpectContinueHandler() {
+            @Override
+            protected HttpResponse acceptMessage(HttpRequest request) {
+                return null;
+            }
+        });
+    }
+
+    private static void assertRejected(EmbeddedChannel channel) {
+        HttpResponse response = channel.readOutbound();
+        assertEquals(HttpResponseStatus.EXPECTATION_FAILED, response.status());
+        ReferenceCountUtil.release(response);
+    }
+
+    private static void assertNextRequestDecoded(EmbeddedChannel channel) {
+        assertTrue(channel.writeInbound(Unpooled.copiedBuffer("GET /next HTTP/1.1\r\n\r\n", CharsetUtil.US_ASCII)));
+        HttpRequest next = channel.readInbound();
+        assertEquals("/next", next.uri());
+        LastHttpContent last = channel.readInbound();
+        last.release();
+        assertNull(channel.readInbound());
         assertFalse(channel.finishAndReleaseAll());
     }
 }

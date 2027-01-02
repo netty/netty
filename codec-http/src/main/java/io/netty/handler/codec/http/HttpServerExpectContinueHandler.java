@@ -57,6 +57,8 @@ public class HttpServerExpectContinueHandler extends ChannelInboundHandlerAdapte
         ACCEPT.headers().set(CONTENT_LENGTH, 0);
     }
 
+    private boolean discardContent;
+
     /**
      * Produces a {@link HttpResponse} for {@link HttpRequest}s which define an expectation. Returns {@code null} if the
      * request should be rejected. See {@link #rejectResponse(HttpRequest)}.
@@ -76,6 +78,7 @@ public class HttpServerExpectContinueHandler extends ChannelInboundHandlerAdapte
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
         if (msg instanceof HttpRequest) {
             HttpRequest req = (HttpRequest) msg;
+            discardContent = false;
 
             if (HttpUtil.is100ContinueExpected(req)) {
                 HttpResponse accept = acceptMessage(req);
@@ -84,6 +87,12 @@ public class HttpServerExpectContinueHandler extends ChannelInboundHandlerAdapte
                     // the expectation failed so we refuse the request.
                     HttpResponse rejection = rejectResponse(req);
                     ReferenceCountUtil.release(msg);
+                    // The client may have sent the body without waiting for the response.
+                    discardContent = true;
+                    if (HttpUtil.isKeepAlive(rejection)) {
+                        // Let the decoder know that the body may never follow, so that the next request is decoded.
+                        ctx.pipeline().fireUserEventTriggered(HttpExpectationFailedEvent.INSTANCE);
+                    }
                     ctx.writeAndFlush(rejection).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
                     return;
                 }
@@ -91,6 +100,9 @@ public class HttpServerExpectContinueHandler extends ChannelInboundHandlerAdapte
                 ctx.writeAndFlush(accept).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
                 req.headers().remove(HttpHeaderNames.EXPECT);
             }
+        } else if (discardContent && msg instanceof HttpContent) {
+            ReferenceCountUtil.release(msg);
+            return;
         }
         super.channelRead(ctx, msg);
     }
