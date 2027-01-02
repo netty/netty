@@ -45,6 +45,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -60,11 +61,11 @@ public class IoUringBufferRingTest {
         RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
         try {
             int ringFd = ringBuffer.fd();
-            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, 4, (short) 1, 0);
+            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, 4, (short) 1, 0, 0);
             assertThat(ioUringBufRingAddr).isGreaterThan(0);
             try {
                 // Registering the same buffer group id twice fails with EEXIST.
-                long result = Native.ioUringRegisterBufRing(ringFd, 4, (short) 1, 0);
+                long result = Native.ioUringRegisterBufRing(ringFd, 4, (short) 1, 0, 0);
                 assertThat(result).isNegative();
                 // -1 would be -EPERM, which is not what the kernel returned.
                 assertThat(result).isNotEqualTo(-1);
@@ -94,7 +95,7 @@ public class IoUringBufferRingTest {
         RingBuffer ringBuffer = Native.createRingBuffer(8, 15, 0);
         try {
             int ringFd = ringBuffer.fd();
-            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, 4, (short) 1, 0);
+            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, 4, (short) 1, 0, 0);
             assertThat(ioUringBufRingAddr)
                     .as("ioUringSetupBufRing result must great than 0, but now result is %d", ioUringBufRingAddr)
                     .isGreaterThan(0);
@@ -117,6 +118,36 @@ public class IoUringBufferRingTest {
             return buf.unwrap();
         }
         return buf;
+    }
+
+    @Test
+    public void testMinLeft() {
+        IoUringBufferRingConfig.Builder builder = IoUringBufferRingConfig.builder()
+                .bufferGroupId((short) 1)
+                .bufferRingSize((short) 2)
+                .batchSize(2)
+                .allocator(new IoUringFixedBufferRingAllocator(1024));
+        assertEquals(0, builder.incremental(false).build().minLeft());
+
+        // minLeft is only supported for incremental buffer rings.
+        assertThrows(IllegalArgumentException.class, () -> builder.incremental(false).minLeft(1).build());
+        assertThrows(IllegalArgumentException.class, () -> builder.minLeft(-1).build());
+        assertThrows(IllegalArgumentException.class, () -> builder.minLeftForDatagram(0));
+        assertThrows(IllegalArgumentException.class,
+                () -> builder.minLeftForDatagram(IoUringDatagramChannel.MAX_PAYLOAD_SIZE + 1));
+
+        assumeTrue(IoUring.isRegisterBufferRingIncSupported());
+        builder.incremental(true);
+        if (!IoUring.isRegisterBufferRingMinLeftSupported()) {
+            assertThrows(IllegalArgumentException.class, () -> builder.minLeft(1).build());
+            return;
+        }
+        assertEquals(1, builder.minLeft(1).build().minLeft());
+        // Enough for the payload, and the header, the IPv6 sender address and the control messages before it.
+        assertEquals(MsgHdrMemory.multishotMetadataLength(true) + 1000,
+                builder.minLeftForDatagram(1000).build().minLeft());
+        assertThat(MsgHdrMemory.multishotMetadataLength(true))
+                .isGreaterThan(MsgHdrMemory.multishotMetadataLength(false));
     }
 
     @ParameterizedTest
@@ -296,13 +327,13 @@ public class IoUringBufferRingTest {
         RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
         try {
             int ringFd = ringBuffer.fd();
-            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, entries, (short) 1, 0);
+            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, entries, (short) 1, 0, 0);
             assumeThat(ioUringBufRingAddr)
                     .as("ioUringSetupBufRing result must be greater than 0, but now result is %d", ioUringBufRingAddr)
                     .isGreaterThan(0);
             IoUringBufferRing bufferRing = new IoUringBufferRing(ringFd,
                     Buffer.wrapMemoryAddressWithNativeOrder(ioUringBufRingAddr, Native.ioUringBufRingSize(entries)),
-                    entries, 2, (short) 1, false,
+                    entries, 2, (short) 1, false, 0,
                     new IoUringFixedBufferRingAllocator(entrySize), false);
             bufferRing.initialize();
             // close() unregisters the ring and releases the buffers it still owns; unregistering by hand
@@ -332,13 +363,13 @@ public class IoUringBufferRingTest {
         RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
         try {
             int ringFd = ringBuffer.fd();
-            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, entries, (short) 1, 0);
+            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, entries, (short) 1, 0, 0);
             assumeThat(ioUringBufRingAddr)
                     .as("ioUringSetupBufRing result must be greater than 0, but now result is %d", ioUringBufRingAddr)
                     .isGreaterThan(0);
             IoUringBufferRing bufferRing = new IoUringBufferRing(ringFd,
                     Buffer.wrapMemoryAddressWithNativeOrder(ioUringBufRingAddr, Native.ioUringBufRingSize(entries)),
-                    entries, 4, (short) 1, false,
+                    entries, 4, (short) 1, false, 0,
                     new IoUringFixedBufferRingAllocator(64), false);
             try {
                 bufferRing.initialize();
@@ -368,13 +399,13 @@ public class IoUringBufferRingTest {
         RingBuffer ringBuffer = Native.createRingBuffer(8, 0);
         try {
             int ringFd = ringBuffer.fd();
-            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, entries, (short) 1, 0);
+            long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, entries, (short) 1, 0, 0);
             assumeThat(ioUringBufRingAddr)
                     .as("ioUringSetupBufRing result must be greater than 0, but now result is %d", ioUringBufRingAddr)
                     .isGreaterThan(0);
             IoUringBufferRing bufferRing = new IoUringBufferRing(ringFd,
                     Buffer.wrapMemoryAddressWithNativeOrder(ioUringBufRingAddr, Native.ioUringBufRingSize(entries)),
-                    entries, batchSize, (short) 1, false,
+                    entries, batchSize, (short) 1, false, 0,
                     new IoUringFixedBufferRingAllocator(64), true);
             try {
                 bufferRing.initialize();

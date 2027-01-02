@@ -273,15 +273,16 @@ public final class IoUringIoHandler implements IoHandler {
         short bufferRingSize = bufferRingConfig.bufferRingSize();
         short bufferGroupId = bufferRingConfig.bufferGroupId();
         int flags = bufferRingConfig.isIncremental() ? Native.IOU_PBUF_RING_INC : 0;
-        long ioUringBufRingAddr = Native.ioUringRegisterBufRing(ringFd, bufferRingSize, bufferGroupId, flags);
+        long ioUringBufRingAddr = Native.ioUringRegisterBufRing(
+                ringFd, bufferRingSize, bufferGroupId, flags, bufferRingConfig.minLeft());
         if (ioUringBufRingAddr < 0) {
             throw Errors.newIOException("ioUringRegisterBufRing", (int) ioUringBufRingAddr);
         }
         return new IoUringBufferRing(ringFd,
                 Buffer.wrapMemoryAddressWithNativeOrder(ioUringBufRingAddr, Native.ioUringBufRingSize(bufferRingSize)),
                 bufferRingSize, bufferRingConfig.batchSize(),
-                bufferGroupId, bufferRingConfig.isIncremental(), bufferRingConfig.allocator(),
-                bufferRingConfig.isBatchAllocation()
+                bufferGroupId, bufferRingConfig.isIncremental(), bufferRingConfig.minLeft(),
+                bufferRingConfig.allocator(), bufferRingConfig.isBatchAllocation()
         );
     }
 

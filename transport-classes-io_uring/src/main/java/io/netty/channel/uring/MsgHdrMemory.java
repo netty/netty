@@ -147,7 +147,19 @@ final class MsgHdrMemory {
      * The length of the name area in each buffer that the kernel selects for a multishot receive.
      */
     static int multishotNameAreaLength(LinuxSocket socket) {
-        return socket.isIpv6() ? Native.SIZEOF_SOCKADDR_IN6 : Native.SIZEOF_SOCKADDR_IN;
+        return multishotNameAreaLength(socket.isIpv6());
+    }
+
+    private static int multishotNameAreaLength(boolean ipv6) {
+        return ipv6 ? Native.SIZEOF_SOCKADDR_IN6 : Native.SIZEOF_SOCKADDR_IN;
+    }
+
+    /**
+     * The number of bytes the kernel uses in each buffer it selects for a multishot receive before the payload, see
+     * {@link RecvmsgOut}.
+     */
+    static int multishotMetadataLength(boolean ipv6) {
+        return RecvmsgOut.payloadOffset(multishotNameAreaLength(ipv6), multishotControlAreaLength());
     }
 
     /**

@@ -49,6 +49,7 @@ public final class IoUring {
     private static final boolean IORING_SETUP_NO_SQARRAY_SUPPORTED;
     private static final boolean IORING_REGISTER_BUFFER_RING_SUPPORTED;
     private static final boolean IORING_REGISTER_BUFFER_RING_INC_SUPPORTED;
+    private static final boolean IORING_REGISTER_BUFFER_RING_MIN_LEFT_SUPPORTED;
     private static final boolean IORING_ENTER_NO_IOWAIT_SUPPORTED;
     private static final boolean IORING_FEAT_MIN_TIMEOUT_SUPPORTED;
     private static final boolean IORING_ACCEPT_MULTISHOT_ENABLED;
@@ -86,6 +87,7 @@ public final class IoUring {
         boolean noSqarraySupported = false;
         boolean registerBufferRingSupported = false;
         boolean registerBufferRingIncSupported = false;
+        boolean registerBufferRingMinLeftSupported = false;
         boolean enterNoIoWaitSupported = false;
         boolean minTimeoutSupported = false;
         int numElementsIoVec = 10;
@@ -142,9 +144,12 @@ public final class IoUring {
                         deferTaskrunSupported = Native.ioUringSetupSupportsFlags(
                                 Native.IORING_SETUP_SINGLE_ISSUER | Native.IORING_SETUP_DEFER_TASKRUN);
                         noSqarraySupported = Native.ioUringSetupSupportsFlags(Native.IORING_SETUP_NO_SQARRAY);
-                        registerBufferRingSupported = Native.isRegisterBufferRingSupported(ringBuffer.fd(), 0);
+                        registerBufferRingSupported = Native.isRegisterBufferRingSupported(ringBuffer.fd(), 0, 0);
                         registerBufferRingIncSupported = Native.isRegisterBufferRingSupported(ringBuffer.fd(),
-                                Native.IOU_PBUF_RING_INC);
+                                Native.IOU_PBUF_RING_INC, 0);
+                        // Older kernels fail with -EINVAL, as min_left was part of the reserved bytes that must be 0.
+                        registerBufferRingMinLeftSupported = registerBufferRingIncSupported &&
+                                Native.isRegisterBufferRingSupported(ringBuffer.fd(), Native.IOU_PBUF_RING_INC, 1);
                     } finally {
                         if (ringBuffer != null) {
                             try {
@@ -182,6 +187,7 @@ public final class IoUring {
         IORING_SETUP_NO_SQARRAY_SUPPORTED = noSqarraySupported;
         IORING_REGISTER_BUFFER_RING_SUPPORTED = registerBufferRingSupported;
         IORING_REGISTER_BUFFER_RING_INC_SUPPORTED = registerBufferRingIncSupported;
+        IORING_REGISTER_BUFFER_RING_MIN_LEFT_SUPPORTED = registerBufferRingMinLeftSupported;
         IORING_ENTER_NO_IOWAIT_SUPPORTED = enterNoIoWaitSupported;
         IORING_FEAT_MIN_TIMEOUT_SUPPORTED = minTimeoutSupported;
 
@@ -360,6 +366,16 @@ public final class IoUring {
     }
 
     /**
+     * Returns if it is supported to set the minimum number of bytes that must be left in a buffer of an incremental
+     * buffer ring for the kernel to use it again, see {@link IoUringBufferRingConfig.Builder#minLeft(int)}.
+     *
+     * @return {@code true} if supported, {@code false} otherwise.
+     */
+    public static boolean isRegisterBufferRingMinLeftSupported() {
+        return IORING_REGISTER_BUFFER_RING_MIN_LEFT_SUPPORTED;
+    }
+
+    /**
      * Returns if it is supported to wait for a batch of completions for a minimum time before the event loop wakes
      * up, see {@link IoUringIoHandlerConfig#setMinWaitTimeout(long, java.util.concurrent.TimeUnit, int)}.
      * This needs Linux 6.12 or later. It also needs {@link IoUringIoHandlerConfig#setSingleIssuer(boolean)
@@ -465,6 +481,7 @@ public final class IoUring {
                 + ", SETUP_NO_SQARRAY_SUPPORTED=" + IORING_SETUP_NO_SQARRAY_SUPPORTED
                 + ", REGISTER_BUFFER_RING_SUPPORTED=" + IORING_REGISTER_BUFFER_RING_SUPPORTED
                 + ", REGISTER_BUFFER_RING_INC_SUPPORTED=" + IORING_REGISTER_BUFFER_RING_INC_SUPPORTED
+                + ", REGISTER_BUFFER_RING_MIN_LEFT_SUPPORTED=" + IORING_REGISTER_BUFFER_RING_MIN_LEFT_SUPPORTED
                 + ", SEND_ZC_SUPPORTED=" + IORING_SEND_ZC_SUPPORTED
                 + ", SENDMSG_ZC_SUPPORTED=" + IORING_SENDMSG_ZC_SUPPORTED
                 + ", ENTER_NO_IOWAIT_SUPPORTED=" + IORING_ENTER_NO_IOWAIT_SUPPORTED

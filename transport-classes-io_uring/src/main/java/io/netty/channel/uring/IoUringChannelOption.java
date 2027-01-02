@@ -51,7 +51,10 @@ public final class IoUringChannelOption<T> extends UnixChannelOption<T> {
      * For datagram channels this uses a multishot {@code IORING_OP_RECVMSG}, if supported. Each buffer of the buffer
      * ring must be large enough for the largest datagram we may receive plus some bytes for the sender address and
      * control messages, as otherwise the datagram is truncated. Each received datagram uses a whole buffer of the
-     * buffer ring until it's released. Incremental buffer rings are not used for datagram channels.
+     * buffer ring until it's released, unless the buffer ring is incremental. An incremental buffer ring is only used
+     * for datagram channels if its {@linkplain IoUringBufferRingConfig.Builder#minLeftForDatagram(int) minLeft} is
+     * large enough for the largest datagram we may receive, in which case the kernel puts multiple datagrams into the
+     * same buffer.
      * <p>
      * Check
      * <a href="https://man7.org/linux/man-pages/man3/io_uring_setup_buf_ring.3.html"> man io_uring_setup_buf_ring</a>

@@ -40,6 +40,7 @@ final class IoUringBufferRing {
     private final IoUringBufferRingExhaustedEvent exhaustedEvent;
     private final RingConsumer ringConsumer;
     private final boolean incremental;
+    private final int minLeft;
     private final int batchSize;
     private boolean corrupted;
     private boolean closed;
@@ -49,7 +50,7 @@ final class IoUringBufferRing {
     private short lastGeneratedBid;
 
     IoUringBufferRing(int ringFd, ByteBuffer ioUringBufRing,
-                      short entries, int batchSize, short bufferGroupId, boolean incremental,
+                      short entries, int batchSize, short bufferGroupId, boolean incremental, int minLeft,
                       IoUringBufferRingAllocator allocator, boolean batchAllocation) {
         assert entries % 2 == 0;
         assert batchSize % 2 == 0;
@@ -62,6 +63,7 @@ final class IoUringBufferRing {
         this.ringFd = ringFd;
         this.buffers = new ByteBuf[entries];
         this.incremental = incremental;
+        this.minLeft = minLeft;
         this.allocator = allocator;
         this.batchAllocation = batchAllocation;
         this.ringConsumer  = new RingConsumer();
@@ -70,6 +72,14 @@ final class IoUringBufferRing {
 
     boolean isIncremental() {
         return incremental;
+    }
+
+    /**
+     * The minimum number of bytes that must be left in a buffer of an incremental buffer ring for the kernel to use it
+     * again, see {@link IoUringBufferRingConfig#minLeft()}.
+     */
+    int minLeft() {
+        return minLeft;
     }
 
     boolean isUsable() {

@@ -31,6 +31,7 @@ public final class IoUringBufferRingConfig {
     private final int batchSize;
     private final int maxUnreleasedBuffers;
     private final boolean incremental;
+    private final int minLeft;
     private final IoUringBufferRingAllocator allocator;
     private final boolean batchAllocation;
 
@@ -67,11 +68,12 @@ public final class IoUringBufferRingConfig {
     @Deprecated
     public IoUringBufferRingConfig(short bgId, short bufferRingSize, int batchSize, int maxUnreleasedBuffers,
                                    boolean incremental, IoUringBufferRingAllocator allocator) {
-        this(bgId, bufferRingSize, batchSize, maxUnreleasedBuffers, incremental, allocator, false);
+        this(bgId, bufferRingSize, batchSize, maxUnreleasedBuffers, incremental, 0, allocator, false);
     }
 
     private IoUringBufferRingConfig(short bgId, short bufferRingSize, int batchSize, int maxUnreleasedBuffers,
-                                   boolean incremental, IoUringBufferRingAllocator allocator, boolean batchAllocation) {
+                                   boolean incremental, int minLeft, IoUringBufferRingAllocator allocator,
+                                   boolean batchAllocation) {
         this.bgId = (short) ObjectUtil.checkPositiveOrZero(bgId, "bgId");
         this.bufferRingSize = checkBufferRingSize(bufferRingSize);
         this.batchSize = MathUtil.findNextPositivePowerOfTwo(
@@ -82,6 +84,15 @@ public final class IoUringBufferRingConfig {
             throw new IllegalArgumentException("Incremental buffer ring is not supported");
         }
         this.incremental = incremental;
+        this.minLeft = ObjectUtil.checkPositiveOrZero(minLeft, "minLeft");
+        if (minLeft > 0) {
+            if (!incremental) {
+                throw new IllegalArgumentException("minLeft: " + minLeft + " (expected: 0 if not incremental)");
+            }
+            if (!IoUring.isRegisterBufferRingMinLeftSupported()) {
+                throw new IllegalArgumentException("minLeft for incremental buffer rings is not supported");
+            }
+        }
         this.allocator = ObjectUtil.checkNotNull(allocator, "allocator");
         this.batchAllocation = batchAllocation;
     }
@@ -154,6 +165,17 @@ public final class IoUringBufferRingConfig {
         return incremental;
     }
 
+    /**
+     * Returns the minimum number of bytes that must be left in a buffer of an incremental buffer ring for the kernel
+     * to use it again, or {@code 0} if the kernel uses it as long as any byte is left.
+     *
+     * @return the minimum number of bytes that must be left.
+     * @see Builder#minLeft(int)
+     */
+    public int minLeft() {
+        return minLeft;
+    }
+
     private static short checkBufferRingSize(short bufferRingSize) {
         if (bufferRingSize < 1) {
             throw new IllegalArgumentException("bufferRingSize: " + bufferRingSize + " (expected: > 0)");
@@ -189,6 +211,7 @@ public final class IoUringBufferRingConfig {
         private short bufferRingSize = -1;
         private int batchSize = -1;
         private boolean incremental = IoUring.isRegisterBufferRingIncSupported();
+        private int minLeft;
         private IoUringBufferRingAllocator allocator;
         private boolean batchAllocation;
 
@@ -262,13 +285,56 @@ public final class IoUringBufferRingConfig {
         }
 
         /**
+         * Set the minimum number of bytes that must be left in a buffer of an
+         * {@linkplain #incremental(boolean) incremental} buffer ring for the kernel to use it again. If less is left
+         * after a receive, the kernel stops using the buffer and continues with the next one. The default of
+         * {@code 0} lets the kernel use a buffer as long as any byte is left.
+         * <p>
+         * This is required to use an incremental buffer ring for datagram channels, see
+         * {@link #minLeftForDatagram(int)}. It applies to all channels that use this buffer ring, and it does not
+         * change the size of the buffers the {@link #allocator(IoUringBufferRingAllocator) allocator} provides,
+         * which must be at least this large.
+         * <p>
+         * A value other than {@code 0} requires {@link IoUring#isRegisterBufferRingMinLeftSupported()}.
+         *
+         * @param minLeft   the minimum number of bytes that must be left, or {@code 0}.
+         * @return          This builder.
+         */
+        public Builder minLeft(int minLeft) {
+            this.minLeft = minLeft;
+            return this;
+        }
+
+        /**
+         * Set the {@link #minLeft(int)} so that datagram channels can use this
+         * {@linkplain #incremental(boolean) incremental} buffer ring to receive datagrams with a payload of up to
+         * {@code maxPayloadSize} bytes. Each datagram needs some additional bytes in the buffer for the sender
+         * address and control messages, which this takes into account.
+         * <p>
+         * A datagram channel only uses an incremental buffer ring if the {@link #minLeft(int)} is large enough for the
+         * largest datagram it may receive: the
+         * {@linkplain IoUringDatagramChannelConfig#getMaxDatagramPayloadSize() maximum datagram payload size} if set,
+         * and {@code 65535} if {@linkplain IoUringChannelOption#UDP_GRO UDP_GRO} is enabled or if no maximum datagram
+         * payload size is set. Otherwise it receives without the buffer ring.
+         *
+         * @param maxPayloadSize    the size of the largest datagram payload that should fit.
+         * @return                  This builder.
+         */
+        public Builder minLeftForDatagram(int maxPayloadSize) {
+            ObjectUtil.checkInRange(maxPayloadSize, 1, IoUringDatagramChannel.MAX_PAYLOAD_SIZE, "maxPayloadSize");
+            // The same buffer ring may be used by IPv4 and IPv6 channels, so reserve enough for an IPv6 address.
+            return minLeft(MsgHdrMemory.multishotMetadataLength(true) + maxPayloadSize);
+        }
+
+        /**
          * Create a new {@link IoUringBufferRingConfig}.
          *
          * @return a new config.
          */
         public IoUringBufferRingConfig build() {
             return new IoUringBufferRingConfig(
-                    bgId, bufferRingSize, batchSize, Integer.MAX_VALUE, incremental, allocator, batchAllocation);
+                    bgId, bufferRingSize, batchSize, Integer.MAX_VALUE, incremental, minLeft, allocator,
+                    batchAllocation);
         }
     }
 }

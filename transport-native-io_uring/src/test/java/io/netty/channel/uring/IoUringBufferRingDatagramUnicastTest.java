@@ -80,7 +80,7 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
     @Test
     @Timeout(30)
     public void testUdpGroWithMultishotRecvmsg() throws Throwable {
-        List<Integer> received = sendSegmentedWithUdpGro(16 * 1024, 16);
+        List<Integer> received = sendSegmentedWithUdpGro(nonIncremental(16 * 1024), 1, 16);
         assertEquals(Collections.nCopies(16, 512), received);
     }
 
@@ -90,10 +90,59 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
     @Timeout(30)
     public void testUdpGroWithMultishotRecvmsgTruncated() throws Throwable {
         // Room for a bit more than 7 datagrams. If the kernel coalesced all of them we get 7, otherwise all 16.
-        List<Integer> received = sendSegmentedWithUdpGro(4096, 7);
+        List<Integer> received = sendSegmentedWithUdpGro(nonIncremental(4096), 1, 7);
         for (int size : received) {
             assertEquals(512, size);
         }
+    }
+
+    // UDP_GRO with a multishot recvmsg and an incremental buffer ring, where the kernel puts multiple coalesced
+    // datagrams into the same buffer. Its minLeft must ensure that all of them fit into what is left of a buffer, so
+    // none are dropped.
+    @Test
+    @Timeout(30)
+    public void testUdpGroWithIncrementalBufferRing() throws Throwable {
+        assumeTrue(IoUring.isRegisterBufferRingMinLeftSupported());
+        int bufferSize = 192 * 1024;
+        IoUringBufferRingConfig.Builder ring = IoUringBufferRingConfig.builder()
+                .incremental(true)
+                .minLeftForDatagram(IoUringDatagramChannel.MAX_PAYLOAD_SIZE)
+                .allocator(new IoUringFixedBufferRingAllocator(bufferSize));
+        List<Integer> received = sendSegmentedWithUdpGro(ring, 2, 32);
+        assertEquals(Collections.nCopies(32, 512), received);
+    }
+
+    // An incremental buffer ring with a minLeft that is large enough, where the kernel puts multiple datagrams into the
+    // same buffer. All of them must be passed on completely and unchanged, also while the kernel keeps on using the
+    // rest of the buffer.
+    @Test
+    @Timeout(30)
+    public void testIncrementalBufferRing() throws Throwable {
+        assumeTrue(IoUring.isRegisterBufferRingMinLeftSupported());
+        int payloadSize = 1000;
+        IoUringBufferRingConfig.Builder ring = IoUringBufferRingConfig.builder()
+                .incremental(true)
+                .minLeftForDatagram(payloadSize)
+                .allocator(new IoUringFixedBufferRingAllocator(8 * 1024));
+        // Only used if we don't receive with the buffer ring. It is too small for even one datagram, so we would only
+        // receive truncated datagrams and so notice.
+        assertDatagramsReceived(ring, payloadSize, new FixedRecvByteBufAllocator(256));
+    }
+
+    // An incremental buffer ring with a minLeft that is too small for the datagrams. We must not use it, as the kernel
+    // would truncate the datagrams that end up at the end of a buffer, but receive without it.
+    @Test
+    @Timeout(30)
+    public void testIncrementalBufferRingMinLeftTooSmall() throws Throwable {
+        assumeTrue(IoUring.isRegisterBufferRingIncSupported());
+        int payloadSize = 1000;
+        IoUringBufferRingConfig.Builder ring = IoUringBufferRingConfig.builder()
+                .incremental(true)
+                .allocator(new IoUringFixedBufferRingAllocator(8 * 1024));
+        if (IoUring.isRegisterBufferRingMinLeftSupported()) {
+            ring.minLeftForDatagram(payloadSize / 2);
+        }
+        assertDatagramsReceived(ring, payloadSize, new FixedRecvByteBufAllocator(2048));
     }
 
     // If the buffers of the buffer ring are too small for the header, sender address and control messages, the kernel
@@ -104,14 +153,7 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
     public void testBufferRingBuffersTooSmall() throws Throwable {
         short bgid = 2;
         IoUringIoHandlerConfig config = new IoUringIoHandlerConfig().setBufferRingConfig(
-                IoUringBufferRingConfig.builder()
-                        .bufferGroupId(bgid)
-                        .bufferRingSize((short) 16)
-                        .batchSize(8)
-                        // We only use a multishot recvmsg with buffer rings that are not incremental.
-                        .incremental(false)
-                        .allocator(new IoUringFixedBufferRingAllocator(32))
-                        .build());
+                nonIncremental(32).bufferGroupId(bgid).bufferRingSize((short) 16).batchSize(8).build());
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, IoUringIoHandler.newFactory(config));
         Channel sc = null;
         Channel cc = null;
@@ -150,20 +192,90 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
         }
     }
 
-    // Sends 16 datagrams of 512 bytes as one SegmentedDatagramPacket to a server that uses UDP_GRO and a buffer ring
-    // with buffers of the given size, and returns the sizes of the datagrams it received.
-    private static List<Integer> sendSegmentedWithUdpGro(int bufferSize, int minDatagrams) throws Throwable {
+    private static IoUringBufferRingConfig.Builder nonIncremental(int bufferSize) {
+        return IoUringBufferRingConfig.builder()
+                .incremental(false)
+                .allocator(new IoUringFixedBufferRingAllocator(bufferSize));
+    }
+
+    // Sends 40 datagrams with the given payload size, each filled with its number, to a server that uses a buffer ring
+    // with the given config, and checks that it received all of them completely and unchanged.
+    private static void assertDatagramsReceived(IoUringBufferRingConfig.Builder ring, int payloadSize,
+                                                FixedRecvByteBufAllocator recvAllocator) throws Throwable {
+        short bgid = 3;
+        int numDatagrams = 40;
+        IoUringIoHandlerConfig config = new IoUringIoHandlerConfig().setBufferRingConfig(
+                ring.bufferGroupId(bgid).bufferRingSize((short) 16).batchSize(8).build());
+        EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, IoUringIoHandler.newFactory(config));
+        Channel sc = null;
+        Channel cc = null;
+        // Keep the payloads until all datagrams were received, as the kernel may write the next ones into the same
+        // buffer.
+        List<ByteBuf> received = Collections.synchronizedList(new ArrayList<>());
+        try {
+            CountDownLatch latch = new CountDownLatch(numDatagrams);
+            sc = new Bootstrap().group(group).channel(IoUringDatagramChannel.class)
+                    .option(IoUringChannelOption.MAX_DATAGRAM_PAYLOAD_SIZE, payloadSize)
+                    .option(ChannelOption.RECVBUF_ALLOCATOR, recvAllocator)
+                    .option(IoUringChannelOption.IO_URING_BUFFER_GROUP_ID, bgid)
+                    .handler(new SimpleChannelInboundHandler<DatagramPacket>() {
+                        @Override
+                        protected void channelRead0(ChannelHandlerContext ctx, DatagramPacket packet) {
+                            received.add(packet.content().retain());
+                            latch.countDown();
+                        }
+                    }).bind(new InetSocketAddress(NetUtil.LOCALHOST4, 0)).sync().channel();
+            cc = new Bootstrap().group(group).channel(IoUringDatagramChannel.class)
+                    .handler(new ChannelInboundHandlerAdapter())
+                    .bind(new InetSocketAddress(NetUtil.LOCALHOST4, 0)).sync().channel();
+            for (int i = 0; i < numDatagrams; i++) {
+                ByteBuf payload = Unpooled.directBuffer(payloadSize);
+                for (int j = 0; j < payloadSize; j++) {
+                    payload.writeByte(i);
+                }
+                // Wait for each datagram to be sent, so the receive buffer of the socket does not overflow.
+                cc.writeAndFlush(new DatagramPacket(payload, (InetSocketAddress) sc.localAddress())).sync();
+            }
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                fail("Received " + received.size() + " datagrams, expected " + numDatagrams);
+            }
+            // Close the server first, so we see everything it received.
+            sc.close().sync();
+            synchronized (received) {
+                assertEquals(numDatagrams, received.size());
+                for (int i = 0; i < numDatagrams; i++) {
+                    ByteBuf payload = received.get(i);
+                    assertEquals(payloadSize, payload.readableBytes());
+                    for (int j = 0; j < payloadSize; j++) {
+                        assertEquals((byte) i, payload.getByte(payload.readerIndex() + j),
+                                "datagram " + i + ", byte " + j);
+                    }
+                }
+            }
+        } finally {
+            synchronized (received) {
+                for (ByteBuf payload : received) {
+                    payload.release();
+                }
+            }
+            if (cc != null) {
+                cc.close().sync();
+            }
+            if (sc != null) {
+                sc.close().sync();
+            }
+            group.shutdownGracefully().sync();
+        }
+    }
+
+    // Sends the given number of batches of 16 datagrams of 512 bytes, each as one SegmentedDatagramPacket, to a server
+    // that uses UDP_GRO and a buffer ring with the given config, and returns the sizes of the datagrams it received.
+    private static List<Integer> sendSegmentedWithUdpGro(IoUringBufferRingConfig.Builder ring, int batches,
+                                                         int minDatagrams) throws Throwable {
         assumeTrue(IoUringDatagramChannel.isSegmentedDatagramPacketSupported());
         short bgid = 1;
         IoUringIoHandlerConfig config = new IoUringIoHandlerConfig().setBufferRingConfig(
-                IoUringBufferRingConfig.builder()
-                        .bufferGroupId(bgid)
-                        .bufferRingSize((short) 16)
-                        .batchSize(8)
-                        // We only use a multishot recvmsg with buffer rings that are not incremental.
-                        .incremental(false)
-                        .allocator(new IoUringFixedBufferRingAllocator(bufferSize))
-                        .build());
+                ring.bufferGroupId(bgid).bufferRingSize((short) 16).batchSize(8).build());
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(1, IoUringIoHandler.newFactory(config));
         Channel sc = null;
         Channel cc = null;
@@ -187,8 +299,11 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
                     .handler(new ChannelInboundHandlerAdapter())
                     .bind(new InetSocketAddress(NetUtil.LOCALHOST4, 0)).sync().channel();
 
-            ByteBuf buffer = Unpooled.directBuffer(16 * 512).writeZero(16 * 512);
-            cc.writeAndFlush(new SegmentedDatagramPacket(buffer, 512, (InetSocketAddress) sc.localAddress())).sync();
+            for (int i = 0; i < batches; i++) {
+                ByteBuf buffer = Unpooled.directBuffer(16 * 512).writeZero(16 * 512);
+                cc.writeAndFlush(new SegmentedDatagramPacket(buffer, 512, (InetSocketAddress) sc.localAddress()))
+                        .sync();
+            }
 
             if (!latch.await(10, TimeUnit.SECONDS)) {
                 fail("Received " + received + ", expected at least " + minDatagrams + " datagrams");

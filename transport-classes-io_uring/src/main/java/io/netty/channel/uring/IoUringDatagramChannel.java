@@ -64,6 +64,8 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
     private static final boolean IP_MULTICAST_ALL =
             SystemPropertyUtil.getBoolean("io.netty.channel.iouring.ipMulticastAll", false);
     private static final ChannelMetadata METADATA = new ChannelMetadata(true, 16);
+    // The largest payload of a datagram, or of the datagrams the kernel coalesces because of UDP_GRO.
+    static final int MAX_PAYLOAD_SIZE = 65535;
     private static final String EXPECTED_TYPES =
             " (expected: " + StringUtil.simpleClassName(DatagramPacket.class) + ", " +
             StringUtil.simpleClassName(AddressedEnvelope.class) + '<' +
@@ -398,9 +400,11 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
                 try {
                     IoUringIoHandler ioUringIoHandler = registration().attachment();
                     bufferRing = ioUringIoHandler.findBufferRing(bgid);
-                    if (bufferRing.isIncremental() && logger.isDebugEnabled()) {
-                        logger.debug("{} Not using the incremental buffer ring {} for receiving datagrams",
-                                this, bgid);
+                    if (bufferRing.isIncremental() && bufferRing.minLeft() < incrementalMinLeft() &&
+                            logger.isDebugEnabled()) {
+                        logger.debug("{} Not using the incremental buffer ring {} for receiving datagrams, as its " +
+                                        "minLeft of {} is smaller than {}", this, bgid, bufferRing.minLeft(),
+                                incrementalMinLeft());
                     }
                 } finally {
                     promise.setSuccess();
@@ -410,6 +414,18 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
             }
         });
         super.doRegister(registerPromise);
+    }
+
+    // The minLeft an incremental buffer ring needs, so that the kernel never puts a datagram into a buffer that does
+    // not have enough space left for it. Otherwise it would truncate the datagram, just because of where in the buffer
+    // it ends up.
+    private int incrementalMinLeft() {
+        int maxPayloadSize = config.getMaxDatagramPayloadSize();
+        if (config.isUdpGro() || maxPayloadSize == 0) {
+            // We don't know how large the datagrams are, or how many of them the kernel coalesces.
+            maxPayloadSize = MAX_PAYLOAD_SIZE;
+        }
+        return MsgHdrMemory.multishotMetadataLength(socket.isIpv6()) + maxPayloadSize;
     }
 
     @Override
@@ -607,7 +623,10 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
                 } else if (res > 0 && (flags & Native.IORING_CQE_F_BUFFER) != 0) {
                     short bid = (short) (flags >> Native.IORING_CQE_BUFFER_SHIFT);
                     allocHandle.attemptedBytesRead(bufferRing.attemptedBytesRead(bid));
-                    ByteBuf buffer = bufferRing.useBuffer(bid, res, false);
+                    // If the buffer ring is incremental, the kernel may use the rest of the buffer for the next
+                    // datagrams.
+                    boolean more = (flags & Native.IORING_CQE_F_BUF_MORE) != 0;
+                    ByteBuf buffer = bufferRing.useBuffer(bid, res, more);
                     try {
                         fireMultishotBuffer(pipeline, allocHandle, buffer, recvmsgHdrs.hdr(data));
                     } finally {
@@ -686,11 +705,12 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
             fireDatagram(pipeline, allocHandle, packet, segmentSize, truncated, payloadLength);
         }
 
-        // Use a multishot recvmsg with a buffer ring if one is configured. We don't use incremental buffer rings, as
-        // each datagram needs to start with the header the kernel writes, see RecvmsgOut.
+        // Use a multishot recvmsg with a buffer ring if one is configured. We only use an incremental buffer ring if
+        // its minLeft ensures that each datagram fits into what is left of a buffer, see incrementalMinLeft().
         private boolean useMultishotRecvmsg() {
             return bufferRing != null && !multishotRecvmsgDisabled && bufferRing.isUsable() &&
-                    !bufferRing.isIncremental() && IoUring.isRecvMultishotEnabled();
+                    (!bufferRing.isIncremental() || bufferRing.minLeft() >= incrementalMinLeft()) &&
+                    IoUring.isRecvMultishotEnabled();
         }
 
         private int scheduleRecvmsgMultishot() {
