@@ -129,7 +129,7 @@ public class ExecutorNameResolver extends InetNameResolver {
 
     /**
      * Fails all pending and future resolutions. Lookups that are already running can't be interrupted, their result is
-     * dropped.
+     * dropped, unless it arrives while this method is still running.
      */
     @Override
     public void close() {

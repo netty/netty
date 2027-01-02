@@ -18,6 +18,7 @@ package io.netty.resolver;
 import io.netty.util.concurrent.DefaultEventExecutor;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.concurrent.Future;
+import io.netty.util.concurrent.ImmediateEventExecutor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -155,6 +156,15 @@ public class ExecutorNameResolverTest {
         ExecutorAddressResolverGroup group = new ExecutorAddressResolverGroup(lookups::add);
         group.close();
         assertThatThrownBy(() -> group.getResolver(executor)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    public void groupRejectsExecutorThatCannotBeTerminated() {
+        try (ExecutorAddressResolverGroup group = new ExecutorAddressResolverGroup(lookups::add)) {
+            assertThatThrownBy(() -> group.getResolver(ImmediateEventExecutor.INSTANCE))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasCauseInstanceOf(IllegalArgumentException.class);
+        }
     }
 
     @Test

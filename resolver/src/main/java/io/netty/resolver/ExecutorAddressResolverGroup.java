@@ -26,6 +26,9 @@ import static io.netty.util.internal.ObjectUtil.checkNotNull;
  * A {@link AddressResolverGroup} of {@link ExecutorNameResolver}s, which run the blocking lookups of the JDK on a
  * separate {@link Executor}. {@link #close() Close} this group before the event loop is shut down, so that connection
  * attempts that wait for a lookup fail. A closed group can't be used anymore.
+ * <p>
+ * {@link EventExecutor}s that can't be terminated, like the {@link io.netty.util.concurrent.GlobalEventExecutor}, are
+ * not supported.
  */
 public class ExecutorAddressResolverGroup extends AddressResolverGroup<InetSocketAddress> {
 
@@ -45,6 +48,10 @@ public class ExecutorAddressResolverGroup extends AddressResolverGroup<InetSocke
         // This is called with the lock that super.close() needs, so a concurrent close() can't miss the new resolver.
         if (closed) {
             throw new IllegalStateException("The resolver group was closed");
+        }
+        if (executor.terminationFuture().cause() != null) {
+            // The super class closes the resolver when this future is done, so it would be closed right away.
+            throw new IllegalArgumentException("The executor can't be terminated: " + executor);
         }
         return new ExecutorNameResolver(executor, lookupExecutor).asAddressResolver();
     }
