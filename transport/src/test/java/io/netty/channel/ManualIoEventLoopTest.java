@@ -164,6 +164,37 @@ public class ManualIoEventLoopTest {
     }
 
     @Test
+    public void testListenerCannotScheduleWhileTerminating() {
+        AtomicReference<ManualIoEventLoop> loopRef = new AtomicReference<>();
+        AtomicReference<Future<?>> futureRef = new AtomicReference<>();
+        AtomicReference<Throwable> causeRef = new AtomicReference<>();
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(),
+                executor -> new TestIoHandler(new Semaphore(0)) {
+                    @Override
+                    public void destroy() {
+                        // This task is cancelled right before the event loop terminates, which notifies the listener.
+                        Future<?> future = loopRef.get().schedule(() -> { }, 1, TimeUnit.HOURS);
+                        futureRef.set(future);
+                        future.addListener(f -> {
+                            try {
+                                loopRef.get().schedule(() -> { }, 1, TimeUnit.HOURS);
+                            } catch (Throwable cause) {
+                                causeRef.set(cause);
+                            }
+                        });
+                    }
+                });
+        loopRef.set(eventLoop);
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.NANOSECONDS);
+        while (!eventLoop.isTerminated()) {
+            eventLoop.runNow();
+        }
+
+        assertTrue(futureRef.get().isCancelled());
+        assertThat(causeRef.get()).isInstanceOf(RejectedExecutionException.class);
+    }
+
+    @Test
     public void testShutdownOutSideOfOwningThread() throws Exception {
         Semaphore semaphore = new Semaphore(0);
         Thread ownerThread = new Thread();
