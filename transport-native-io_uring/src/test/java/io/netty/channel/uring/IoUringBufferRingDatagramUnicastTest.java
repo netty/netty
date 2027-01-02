@@ -103,13 +103,16 @@ public class IoUringBufferRingDatagramUnicastTest extends DatagramUnicastInetTes
     @Timeout(30)
     public void testUdpGroWithIncrementalBufferRing() throws Throwable {
         assumeTrue(IoUring.isRegisterBufferRingMinLeftSupported());
-        int bufferSize = 192 * 1024;
+        // Only a bit larger than the minLeft, so the kernel stops using a buffer once what is left of it is less than
+        // the minLeft, which is after the first coalesced datagram.
+        int bufferSize = MsgHdrMemory.multishotMetadataLength(true) + IoUringDatagramChannel.MAX_PAYLOAD_SIZE + 4096;
         IoUringBufferRingConfig.Builder ring = IoUringBufferRingConfig.builder()
                 .incremental(true)
                 .minLeftForDatagram(IoUringDatagramChannel.MAX_PAYLOAD_SIZE)
                 .allocator(new IoUringFixedBufferRingAllocator(bufferSize));
-        List<Integer> received = sendSegmentedWithUdpGro(ring, 2, 32);
-        assertEquals(Collections.nCopies(32, 512), received);
+        int batches = 10;
+        List<Integer> received = sendSegmentedWithUdpGro(ring, batches, batches * 16);
+        assertEquals(Collections.nCopies(batches * 16, 512), received);
     }
 
     // An incremental buffer ring with a minLeft that is large enough, where the kernel puts multiple datagrams into the

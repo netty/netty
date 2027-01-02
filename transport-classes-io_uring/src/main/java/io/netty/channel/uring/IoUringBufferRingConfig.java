@@ -94,6 +94,14 @@ public final class IoUringBufferRingConfig {
             }
         }
         this.allocator = ObjectUtil.checkNotNull(allocator, "allocator");
+        // The kernel does not check the minLeft for a buffer it did not use yet, so smaller buffers would truncate.
+        if (minLeft > 0 && allocator instanceof IoUringFixedBufferRingAllocator) {
+            int bufferSize = ((IoUringFixedBufferRingAllocator) allocator).nextBufferSize();
+            if (bufferSize < minLeft) {
+                throw new IllegalArgumentException("bufferSize: " + bufferSize +
+                        " (expected: >= minLeft (" + minLeft + "))");
+            }
+        }
         this.batchAllocation = batchAllocation;
     }
 
@@ -293,7 +301,9 @@ public final class IoUringBufferRingConfig {
          * This is required to use an incremental buffer ring for datagram channels, see
          * {@link #minLeftForDatagram(int)}. It applies to all channels that use this buffer ring, and it does not
          * change the size of the buffers the {@link #allocator(IoUringBufferRingAllocator) allocator} provides,
-         * which must be at least this large.
+         * which must be at least this large. This is validated for an {@link IoUringFixedBufferRingAllocator}. For
+         * other allocators, like the {@link IoUringAdaptiveBufferRingAllocator}, make sure that their minimum buffer
+         * size is at least this large.
          * <p>
          * A value other than {@code 0} requires {@link IoUring#isRegisterBufferRingMinLeftSupported()}.
          *
@@ -316,6 +326,8 @@ public final class IoUringBufferRingConfig {
          * {@linkplain IoUringDatagramChannelConfig#getMaxDatagramPayloadSize() maximum datagram payload size} if set,
          * and {@code 65535} if {@linkplain IoUringChannelOption#UDP_GRO UDP_GRO} is enabled or if no maximum datagram
          * payload size is set. Otherwise it receives without the buffer ring.
+         * <p>
+         * The buffers of the buffer ring must be at least as large as the {@link #minLeft(int)} this sets.
          *
          * @param maxPayloadSize    the size of the largest datagram payload that should fit.
          * @return                  This builder.

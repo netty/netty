@@ -126,7 +126,7 @@ public class IoUringBufferRingTest {
                 .bufferGroupId((short) 1)
                 .bufferRingSize((short) 2)
                 .batchSize(2)
-                .allocator(new IoUringFixedBufferRingAllocator(1024));
+                .allocator(new IoUringFixedBufferRingAllocator(2048));
         assertEquals(0, builder.incremental(false).build().minLeft());
 
         // minLeft is only supported for incremental buffer rings.
@@ -148,6 +148,9 @@ public class IoUringBufferRingTest {
                 builder.minLeftForDatagram(1000).build().minLeft());
         assertThat(MsgHdrMemory.multishotMetadataLength(true))
                 .isGreaterThan(MsgHdrMemory.multishotMetadataLength(false));
+        // The buffers must be large enough for the minLeft.
+        assertEquals(2048, builder.minLeft(2048).build().minLeft());
+        assertThrows(IllegalArgumentException.class, () -> builder.minLeft(2049).build());
     }
 
     @ParameterizedTest

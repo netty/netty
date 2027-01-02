@@ -418,7 +418,8 @@ public final class IoUringDatagramChannel extends AbstractIoUringChannel impleme
 
     // The minLeft an incremental buffer ring needs, so that the kernel never puts a datagram into a buffer that does
     // not have enough space left for it. Otherwise it would truncate the datagram, just because of where in the buffer
-    // it ends up.
+    // it ends up. This is checked whenever we submit a multishot recvmsg, so changing UDP_GRO or
+    // MAX_DATAGRAM_PAYLOAD_SIZE only has an effect on the next one.
     private int incrementalMinLeft() {
         int maxPayloadSize = config.getMaxDatagramPayloadSize();
         if (config.isUdpGro() || maxPayloadSize == 0) {
