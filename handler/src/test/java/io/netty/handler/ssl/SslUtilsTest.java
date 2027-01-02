@@ -34,6 +34,7 @@ import static io.netty.handler.ssl.SslUtils.DTLS_1_3;
 import static io.netty.handler.ssl.SslUtils.NOT_ENCRYPTED;
 import static io.netty.handler.ssl.SslUtils.NOT_ENOUGH_DATA;
 import static io.netty.handler.ssl.SslUtils.getEncryptedPacketLength;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -65,6 +66,11 @@ public class SslUtilsTest {
                 getEncryptedPacketLength(bufferLE, 0, true));
         assertEquals(getEncryptedPacketLength(new ByteBuffer[] { bufferBE.nioBuffer() }, 0),
                 getEncryptedPacketLength(new ByteBuffer[] { bufferLE.nioBuffer().order(ByteOrder.LITTLE_ENDIAN) }, 0));
+    }
+
+    @Test
+    public void testDefaultCipherSuitesExcludeRsaKeyExchange() {
+        assertThat(SslUtils.DEFAULT_CIPHER_SUITES).noneMatch(cipher -> cipher.startsWith("TLS_RSA_"));
     }
 
     private static SSLEngine newEngine() throws SSLException, NoSuchAlgorithmException  {
