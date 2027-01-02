@@ -74,6 +74,14 @@ public class Http3HeadersSinkTest {
     }
 
     @Test
+    public void testStatusBeforeRequestPseudoHeaders() {
+        Http3HeadersSink sink = new Http3HeadersSink(new DefaultHttp3Headers(), 512, true, false);
+        sink.accept(Http3Headers.PseudoHeaderName.STATUS.value(), "200");
+        addMandatoryPseudoHeaders(sink, true);
+        assertThrows(Http3HeadersValidationException.class, () -> sink.finish());
+    }
+
+    @Test
     public void testValidPseudoHeadersRequest() throws Exception {
         Http3Headers headers = new DefaultHttp3Headers();
         Http3HeadersSink sink = new Http3HeadersSink(headers, 512, true, false);
