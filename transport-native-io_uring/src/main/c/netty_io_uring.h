@@ -99,7 +99,11 @@ struct io_uring_buf_reg {
 	__u32	ring_entries;
 	__u16	bgid;
 	__u16	flags;
-	__u64	resv[3];
+	// Only for IOU_PBUF_RING_INC. Older kernels fail with -EINVAL if it is not 0, as it was part of the reserved bytes.
+	__u32	min_left;
+	__u16	inc_align;
+	__u16	resv2;
+	__u32	resv[4];
 };
 
 struct io_uring_buf_ring {

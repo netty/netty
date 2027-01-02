@@ -355,6 +355,8 @@ final class Native {
     static final int UDP_GRO = 104;
     // Specified in include/linux/socket.h, the same on all architectures.
     static final int MSG_TRUNC = 0x20;
+    // Specified in include/uapi/asm-generic/errno-base.h, the same on all architectures.
+    static final int ERRNO_EFAULT_NEGATIVE = -14;
     static final int SCM_RIGHTS = NativeStaticallyReferencedJniMethods.scmRights();
     private static final int TFO_ENABLED_CLIENT_MASK = 0x1;
     private static final int TFO_ENABLED_SERVER_MASK = 0x2;
@@ -540,10 +542,10 @@ final class Native {
         return false;
     }
 
-    static boolean isRegisterBufferRingSupported(int ringFd, int flags) {
+    static boolean isRegisterBufferRingSupported(int ringFd, int flags, int minLeft) {
         int entries = 2;
         short bgid = 1;
-        long result = ioUringRegisterBufRing(ringFd, entries, bgid, flags);
+        long result = ioUringRegisterBufRing(ringFd, entries, bgid, flags, minLeft);
         if (result >= 0) {
             ioUringUnRegisterBufRing(ringFd, result, entries, bgid);
             return true;
@@ -653,7 +655,11 @@ final class Native {
     static native int ioUringRegisterEnableRings(int ringFd);
     static native int ioUringRegisterRingFds(int ringFds);
 
-    static native long ioUringRegisterBufRing(int ringFd, int entries, short bufferGroup, int flags);
+    /**
+     * Registers a buffer ring. {@code minLeft} must be {@code 0} unless {@code flags} contains
+     * {@link #IOU_PBUF_RING_INC}, see {@link IoUring#isRegisterBufferRingMinLeftSupported()}.
+     */
+    static native long ioUringRegisterBufRing(int ringFd, int entries, short bufferGroup, int flags, int minLeft);
     static native int ioUringUnRegisterBufRing(int ringFd, long ioUringBufRingAddr, int entries, short bufferGroupId);
     static native int ioUringBufRingSize(int entries);
     static native int ioUringEnter(int ringFd, int toSubmit, int minComplete, int flags);

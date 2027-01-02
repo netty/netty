@@ -554,7 +554,7 @@ static jint netty_io_uring_register_ring_fds(JNIEnv *env, jclass clazz, jint rin
 
 static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
                                            jint ringFd, jint nentries,
-                                           jshort bgid, jint flags) {
+                                           jshort bgid, jint flags, jint minLeft) {
     struct io_uring_buf_ring *br;
     struct io_uring_buf_reg reg;
     size_t ring_size;
@@ -570,6 +570,7 @@ static jlong netty_io_uring_register_buf_ring(JNIEnv* env, jclass clazz,
     reg.ring_entries = (__u32) nentries;
     reg.bgid = (__u16) bgid;
     reg.flags |= (__u16) flags;
+    reg.min_left = (__u32) minLeft;
 
     int registerRes = sys_io_uring_register(ringFd, IORING_REGISTER_PBUF_RING, &reg, 1);
     if (registerRes < 0) {
@@ -1023,7 +1024,7 @@ static const JNINativeMethod method_table[] = {
     {"kernelVersion", "()Ljava/lang/String;", (void *) netty_io_uring_kernel_version },
     {"getFd0", "(Ljava/lang/Object;)I", (void *) netty_io_uring_getFd0 },
     {"duplicateFd", "(I)I", (void *) netty_io_uring_duplicateFd },
-    {"ioUringRegisterBufRing", "(IISI)J", (void *) netty_io_uring_register_buf_ring },
+    {"ioUringRegisterBufRing", "(IISII)J", (void *) netty_io_uring_register_buf_ring },
     {"ioUringUnRegisterBufRing", "(IJIS)I", (void *) netty_io_uring_unregister_buf_ring },
     {"ioUringBufRingSize", "(I)I", (void *) netty_io_uring_buf_ring_size }
 };
