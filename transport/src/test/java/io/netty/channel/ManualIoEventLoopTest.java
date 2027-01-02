@@ -41,6 +41,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
@@ -98,6 +99,99 @@ public class ManualIoEventLoopTest {
             eventLoop.runNow();
         }
         eventLoop.terminationFuture().sync();
+    }
+
+    @Test
+    public void testScheduleAfterTerminationIsRejectedOnOwningThread() {
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(), LocalIoHandler.newFactory());
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.NANOSECONDS);
+        while (!eventLoop.isTerminated()) {
+            eventLoop.runNow();
+        }
+
+        Runnable task = () -> { };
+        assertAll(
+                () -> assertThrows(RejectedExecutionException.class,
+                        () -> eventLoop.schedule(task, 0, TimeUnit.SECONDS)),
+                () -> assertThrows(RejectedExecutionException.class,
+                        () -> eventLoop.schedule(() -> 42, 1, TimeUnit.SECONDS)),
+                () -> assertThrows(RejectedExecutionException.class,
+                        () -> eventLoop.scheduleAtFixedRate(task, 0, 1, TimeUnit.SECONDS)),
+                () -> assertThrows(RejectedExecutionException.class,
+                        () -> eventLoop.scheduleWithFixedDelay(task, 0, 1, TimeUnit.SECONDS)));
+    }
+
+    @Test
+    public void testScheduleDuringGracefulShutdown() {
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(), LocalIoHandler.newFactory());
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.NANOSECONDS);
+        Future<Integer> task = eventLoop.schedule(() -> 42, 0, TimeUnit.NANOSECONDS);
+        while (!eventLoop.isTerminated()) {
+            eventLoop.runNow();
+        }
+
+        assertThat(task.getNow()).isEqualTo(42);
+    }
+
+    @Test
+    public void testScheduledTaskSubmittedWhileDestroyingIsCancelled() throws Exception {
+        AtomicReference<ManualIoEventLoop> loopRef = new AtomicReference<>();
+        AtomicReference<Future<?>> futureRef = new AtomicReference<>();
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(),
+                executor -> new TestIoHandler(new Semaphore(0)) {
+                    @Override
+                    public void destroy() {
+                        // The event loop still accepts tasks from other threads at this point, but the scheduled
+                        // task queue is not looked at anymore once it terminated.
+                        Thread thread = new Thread(() -> futureRef.set(
+                                loopRef.get().schedule(() -> { }, 1, TimeUnit.HOURS)));
+                        thread.start();
+                        try {
+                            thread.join();
+                        } catch (InterruptedException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                });
+        loopRef.set(eventLoop);
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.NANOSECONDS);
+        while (!eventLoop.isTerminated()) {
+            eventLoop.runNow();
+        }
+
+        assertThat(futureRef.get()).isNotNull();
+        assertTrue(futureRef.get().isCancelled());
+    }
+
+    @Test
+    public void testListenerCannotScheduleWhileTerminating() {
+        AtomicReference<ManualIoEventLoop> loopRef = new AtomicReference<>();
+        AtomicReference<Future<?>> futureRef = new AtomicReference<>();
+        AtomicReference<Throwable> causeRef = new AtomicReference<>();
+        ManualIoEventLoop eventLoop = new ManualIoEventLoop(Thread.currentThread(),
+                executor -> new TestIoHandler(new Semaphore(0)) {
+                    @Override
+                    public void destroy() {
+                        // This task is cancelled right before the event loop terminates, which notifies the listener.
+                        Future<?> future = loopRef.get().schedule(() -> { }, 1, TimeUnit.HOURS);
+                        futureRef.set(future);
+                        future.addListener(f -> {
+                            try {
+                                loopRef.get().schedule(() -> { }, 1, TimeUnit.HOURS);
+                            } catch (Throwable cause) {
+                                causeRef.set(cause);
+                            }
+                        });
+                    }
+                });
+        loopRef.set(eventLoop);
+        eventLoop.shutdownGracefully(0, 0, TimeUnit.NANOSECONDS);
+        while (!eventLoop.isTerminated()) {
+            eventLoop.runNow();
+        }
+
+        assertTrue(futureRef.get().isCancelled());
+        assertThat(causeRef.get()).isInstanceOf(RejectedExecutionException.class);
     }
 
     @Test
