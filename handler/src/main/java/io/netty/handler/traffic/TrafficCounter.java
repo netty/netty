@@ -497,7 +497,7 @@ public class TrafficCounter {
         long lastRB = lastReadBytes;
         final long interval = now - lastTimeCheck;
         long pastDelay = Math.max(lastReadingTime - lastTimeCheck, 0);
-        if (interval > AbstractTrafficShapingHandler.MINIMAL_WAIT) {
+        if (interval > AbstractTrafficShapingHandler.MINIMAL_WAIT || pastDelay > 0) {
             // Enough interval time to compute shaping
             long time = sum * 1000 / limitTraffic - interval + pastDelay;
             if (time > AbstractTrafficShapingHandler.MINIMAL_WAIT) {
@@ -572,7 +572,7 @@ public class TrafficCounter {
         long localWritingTime = writingTime;
         long pastDelay = Math.max(lastWritingTime - lastTimeCheck, 0);
         final long interval = now - lastTimeCheck;
-        if (interval > AbstractTrafficShapingHandler.MINIMAL_WAIT) {
+        if (interval > AbstractTrafficShapingHandler.MINIMAL_WAIT || pastDelay > 0) {
             // Enough interval time to compute shaping
             long time = sum * 1000 / limitTraffic - interval + pastDelay;
             if (time > AbstractTrafficShapingHandler.MINIMAL_WAIT) {
