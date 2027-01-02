@@ -218,6 +218,10 @@ public abstract class AbstractDiskHttpData extends AbstractHttpData {
         checkSize(size);
         this.size = size;
         if (this.file != null) {
+            if (file.equals(this.file)) {
+                // The caller takes over our temporary file, so delete() must not remove it.
+                isRenamed = true;
+            }
             delete();
         }
         this.file = file;
@@ -228,10 +232,14 @@ public abstract class AbstractDiskHttpData extends AbstractHttpData {
     @Override
     public void setContent(InputStream inputStream) throws IOException {
         ObjectUtil.checkNotNull(inputStream, "inputStream");
+        // Create the new file first, so that the previous content is kept if that fails.
+        File newFile = tempFile();
         if (file != null) {
             delete();
         }
-        file = tempFile();
+        file = newFile;
+        // The previous content may have been a file that must not be deleted, but the new temporary file is ours.
+        isRenamed = false;
         RandomAccessFile accessFile = new RandomAccessFile(file, "rw");
         long written = 0;
         try {
@@ -253,13 +261,9 @@ public abstract class AbstractDiskHttpData extends AbstractHttpData {
         }
         size = written;
         if (definedSize > 0 && definedSize < size) {
-            if (!file.delete()) {
-                logger.warn("Failed to delete: {}", file);
-            }
-            file = null;
+            delete();
             throw new IOException("Out of size: " + size + " > " + definedSize);
         }
-        isRenamed = true;
         setCompleted();
     }
 
