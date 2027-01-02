@@ -800,8 +800,9 @@ public class DnsNameResolver extends InetNameResolver {
 
     /**
      * Closes the internal datagram channel used for sending and receiving DNS messages, and clears all DNS resource
-     * records from the cache. Queries that are in progress, and later attempts to send a DNS query, will fail. This is
-     * done by the {@link EventLoop}, so it may happen after this method returns if it is called by another thread.
+     * records from the cache. Queries that are in progress, and later attempts to send a DNS query, will fail. Only a
+     * query that is being retried via TCP may complete with its original, truncated response instead. This is done by
+     * the {@link EventLoop}, so it may happen after this method returns if it is called by another thread.
      * Close the resolver before its {@link EventLoop} is shut down, as otherwise the listeners of the queries in
      * progress can't be notified anymore.
      */

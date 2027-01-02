@@ -256,7 +256,8 @@ abstract class DnsResolveContext<T> {
                             }
                         }
                     } else {
-                        if (DnsNameResolver.isTransportOrTimeoutError(cause)) {
+                        // Don't try other search domains after a close, they could still be in the cache.
+                        if (parent.isClosed() || DnsNameResolver.isTransportOrTimeoutError(cause)) {
                             promise.tryFailure(new SearchDomainUnknownHostException(cause, hostname, expectedTypes,
                                     searchDomains));
                         } else if (searchDomainIdx < searchDomains.length) {
@@ -447,7 +448,9 @@ abstract class DnsResolveContext<T> {
                        final Promise<List<T>> promise,
                        final Throwable cause) {
         if (completeEarly || nameServerAddrStreamIndex >= nameServerAddrStream.size() ||
-                allowedQueries == 0 || originalPromise.isCancelled() || promise.isCancelled()) {
+                allowedQueries == 0 || originalPromise.isCancelled() || promise.isCancelled() ||
+                // Don't retry with other name servers after a close. The first query is still tried, to get its cause.
+                cause != null && parent.isClosed()) {
             tryToFinishResolve(nameServerAddrStream, zone, nameServerAddrStreamIndex, question,
                                queryLifecycleObserver, promise, cause);
             return;

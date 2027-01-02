@@ -101,8 +101,10 @@ final class DnsQueryContextManager {
                 contextMap.addAllTo(contexts);
             }
         }
-        for (DnsQueryContext context : contexts) {
-            context.finishFailure("failed as the resolver was closed", new ClosedChannelException(), false);
+        // Each failure removes the context from its map. In iteration order, each removal would have to look at all
+        // remaining entries if the map is densely filled, so use the reverse order.
+        for (int i = contexts.size() - 1; i >= 0; i--) {
+            contexts.get(i).finishFailure("failed as the resolver was closed", new ClosedChannelException(), false);
         }
     }
 

@@ -17,6 +17,7 @@ package io.netty.resolver.dns;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.AddressedEnvelope;
 import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
@@ -27,8 +28,8 @@ import io.netty.handler.codec.dns.DefaultDnsQuestion;
 import io.netty.handler.codec.dns.DefaultDnsRawRecord;
 import io.netty.handler.codec.dns.DnsRecord;
 import io.netty.handler.codec.dns.DnsRecordType;
+import io.netty.handler.codec.dns.DnsResponse;
 import io.netty.resolver.ResolvedAddressTypes;
-import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.Future;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,12 +49,14 @@ import java.net.SocketAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.channels.ClosedChannelException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -116,6 +119,22 @@ public class DnsNameResolverCloseTest {
         // Set the QR and TC flags.
         query.getData()[2] |= (byte) 0x82;
         nameServer.send(query);
+    }
+
+    private void answerWithReferral(DatagramPacket query) throws Exception {
+        // Refer to a name server without its address, so that the resolver has to resolve that first.
+        ByteBuffer referral = ByteBuffer.allocate(512);
+        referral.put(query.getData(), 0, query.getLength());
+        referral.put(2, (byte) 0x80); // QR
+        referral.putShort(8, (short) 1); // NSCOUNT
+        referral.putShort((short) 0xc00c); // The name of the question.
+        referral.putShort((short) DnsRecordType.NS.intValue());
+        referral.putShort((short) DnsRecord.CLASS_IN);
+        referral.putInt(60);
+        byte[] name = { 2, 'n', 's', 4, 't', 'e', 's', 't', 0 };
+        referral.putShort((short) name.length);
+        referral.put(name);
+        nameServer.send(new DatagramPacket(referral.array(), referral.position(), query.getSocketAddress()));
     }
 
     private static void assertFailedByClose(Future<?> future) throws Exception {
@@ -247,7 +266,7 @@ public class DnsNameResolverCloseTest {
                         }
                     })
                     .build();
-            Future<?> query = resolver.query(
+            Future<AddressedEnvelope<DnsResponse, InetSocketAddress>> query = resolver.query(
                     nameServerAddress(), new DefaultDnsQuestion("netty.io.", DnsRecordType.A));
             answerTruncated(awaitQuery());
 
@@ -259,7 +278,13 @@ public class DnsNameResolverCloseTest {
                 resolver.close();
 
                 // This may use the truncated response, like for any other failure of the TCP query.
-                ReferenceCountUtil.release(query.await().getNow());
+                if (query.await().isSuccess()) {
+                    AddressedEnvelope<DnsResponse, InetSocketAddress> response = query.getNow();
+                    assertThat(response.content().isTruncated()).isTrue();
+                    response.release();
+                } else {
+                    assertThat(query.cause()).hasRootCauseInstanceOf(ClosedChannelException.class);
+                }
                 assertThat(in.read()).isEqualTo(-1);
             }
         }
@@ -279,25 +304,64 @@ public class DnsNameResolverCloseTest {
                 })
                 .build();
         Future<InetAddress> resolve = resolver.resolve("netty.io");
-        DatagramPacket query = awaitQuery();
-        // Refer to a name server without its address, so that the resolver has to resolve that first.
-        ByteBuffer referral = ByteBuffer.allocate(512);
-        referral.put(query.getData(), 0, query.getLength());
-        referral.put(2, (byte) 0x80); // QR
-        referral.putShort(8, (short) 1); // NSCOUNT
-        referral.putShort((short) 0xc00c); // The name of the question.
-        referral.putShort((short) DnsRecordType.NS.intValue());
-        referral.putShort((short) DnsRecord.CLASS_IN);
-        referral.putInt(60);
-        byte[] name = { 2, 'n', 's', 4, 't', 'e', 's', 't', 0 };
-        referral.putShort((short) name.length);
-        referral.put(name);
-        nameServer.send(new DatagramPacket(referral.array(), referral.position(), query.getSocketAddress()));
+        answerWithReferral(awaitQuery());
         awaitQuery();
 
         resolver.close();
 
         assertThat(resolve.await().cause()).isInstanceOf(UnknownHostException.class);
         assertThat(cachedFailures).isEmpty();
+    }
+
+    @Test
+    public void closeWhileResolvingNameServerDoesNotTryOtherSearchDomain() throws Exception {
+        DnsCache cache = new DefaultDnsCache();
+        DnsNameResolver resolver = newResolver(DnsNameResolverChannelStrategy.ChannelPerResolver)
+                .searchDomains(Arrays.asList("first.test", "second.test"))
+                .ndots(1)
+                .resolveCache(cache)
+                .build();
+        Future<InetAddress> resolve = resolver.resolve("db");
+        DatagramPacket query = awaitQuery();
+        // Only cache this now, as otherwise the resolution would use it right away.
+        cache.cache("db.second.test", new DnsRecord[0], InetAddress.getLoopbackAddress(), 60, loop);
+        answerWithReferral(query);
+        awaitQuery();
+
+        resolver.close();
+
+        assertThat(resolve.await().cause()).isInstanceOf(UnknownHostException.class);
+    }
+
+    @Test
+    public void closeDoesNotTryOtherNameServers() throws Exception {
+        AtomicInteger usedNameServers = new AtomicInteger();
+        DnsServerAddressStream nameServers = new DnsServerAddressStream() {
+            @Override
+            public InetSocketAddress next() {
+                usedNameServers.incrementAndGet();
+                return nameServerAddress();
+            }
+
+            @Override
+            public int size() {
+                return 4;
+            }
+
+            @Override
+            public DnsServerAddressStream duplicate() {
+                return this;
+            }
+        };
+        DnsNameResolver resolver = newResolver(DnsNameResolverChannelStrategy.ChannelPerResolver)
+                .nameServerProvider(hostname -> nameServers)
+                .build();
+        Future<InetAddress> resolve = resolver.resolve("netty.io");
+        awaitQuery();
+
+        resolver.close();
+
+        assertFailedByClose(resolve);
+        assertThat(usedNameServers).hasValue(1);
     }
 }
