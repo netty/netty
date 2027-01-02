@@ -3509,11 +3509,20 @@ public abstract class SSLEngineTest {
 
         doHandshakeVerifyReusedAndClose(param, "a.netty.io", 9999, false);
 
-        // Let's sleep for a bit more then 1 second so the cache should timeout the sessions.
-        Thread.sleep(1500);
+        // The sessions time out after 1 second. Wait until they are gone instead of sleeping for a fixed time, as the
+        // expiry is based on the wall clock and may happen a bit later on a busy machine.
+        awaitEmptySessionCache(serverSslCtx.sessionContext());
+        awaitEmptySessionCache(clientSslCtx.sessionContext());
 
         assertSessionCache(serverSslCtx.sessionContext(), 0);
         assertSessionCache(clientSslCtx.sessionContext(), 0);
+    }
+
+    private static void awaitEmptySessionCache(SSLSessionContext sessionContext) throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (currentSessionCacheSize(sessionContext) != 0 && System.nanoTime() - deadline < 0) {
+            Thread.sleep(50);
+        }
     }
 
     @MethodSource("newTestParams")
