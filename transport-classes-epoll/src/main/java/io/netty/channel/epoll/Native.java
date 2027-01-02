@@ -41,6 +41,8 @@ import static io.netty.channel.epoll.NativeStaticallyReferencedJniMethods.epollr
 import static io.netty.channel.epoll.NativeStaticallyReferencedJniMethods.isSupportingRecvmmsg;
 import static io.netty.channel.epoll.NativeStaticallyReferencedJniMethods.isSupportingSendmmsg;
 import static io.netty.channel.epoll.NativeStaticallyReferencedJniMethods.kernelVersion;
+import static io.netty.channel.epoll.NativeStaticallyReferencedJniMethods.msgCtrunc;
+import static io.netty.channel.epoll.NativeStaticallyReferencedJniMethods.msgTrunc;
 import static io.netty.channel.epoll.NativeStaticallyReferencedJniMethods.tcpFastopenMode;
 import static io.netty.channel.epoll.NativeStaticallyReferencedJniMethods.tcpMd5SigMaxKeyLen;
 import static io.netty.channel.unix.Errors.ioResult;
@@ -119,6 +121,8 @@ public final class Native {
     public static final int EPOLLRDHUP = epollrdhup();
     public static final int EPOLLET = epollet();
     public static final int EPOLLERR = epollerr();
+    static final int MSG_TRUNC = msgTrunc();
+    static final int MSG_CTRUNC = msgCtrunc();
 
     public static final boolean IS_SUPPORTING_SENDMMSG = isSupportingSendmmsg();
     static final boolean IS_SUPPORTING_RECVMMSG = isSupportingRecvmmsg();

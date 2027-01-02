@@ -137,6 +137,7 @@ static jfieldID packetRecipientScopeIdFieldId = NULL;
 static jfieldID packetRecipientPortFieldId = NULL;
 
 static jfieldID packetSegmentSizeFieldId = NULL;
+static jfieldID packetFlagsFieldId = NULL;
 static jfieldID packetMemoryAddressFieldId = NULL;
 static jfieldID packetCountFieldId = NULL;
 
@@ -585,16 +586,28 @@ static void init_packet(JNIEnv* env, jobject packet, struct msghdr* msg, int len
     int gso_size = 0;
     for (cmsg = CMSG_FIRSTHDR(msg); cmsg != NULL; cmsg = CMSG_NXTHDR(msg, cmsg)) {
        if (cmsg->cmsg_level == SOL_UDP && cmsg->cmsg_type == UDP_GRO) {
-           // The kernel reports the segment size as an int
-           gso_size = *((int *) CMSG_DATA(cmsg));
+           // The kernel reports the segment size as an int. If the control data was truncated the message might be too
+           // short to contain it, so we must not read it in this case.
+           if (cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
+               gso_size = *((int *) CMSG_DATA(cmsg));
+           }
        }
 #ifdef IP_RECVORIGDSTADDR
        else if (cmsg->cmsg_level == SOL_IP && cmsg->cmsg_type == IP_RECVORIGDSTADDR) {
+           // If the control data was truncated the message might be too short to contain the whole address, so we must
+           // not read it in this case.
+           size_t dataLen = cmsg->cmsg_len >= CMSG_LEN(0) ? cmsg->cmsg_len - CMSG_LEN(0) : 0;
+           if (dataLen < sizeof(struct sockaddr_in) ||
+                   (((struct sockaddr*) CMSG_DATA(cmsg))->sa_family == AF_INET6 && dataLen < sizeof(struct sockaddr_in6))) {
+               continue;
+           }
            init_packet_address(env, packet, (struct sockaddr_storage*) CMSG_DATA(cmsg), packetRecipientAddrFieldId, packetRecipientAddrLenFieldId, packetRecipientScopeIdFieldId, packetRecipientPortFieldId);
        }
 #endif // IP_RECVORIGDSTADDR
     }
     (*env)->SetIntField(env, packet, packetSegmentSizeFieldId, gso_size);
+    // Let the Java side know if the data (MSG_TRUNC) or the control data (MSG_CTRUNC) was truncated.
+    (*env)->SetIntField(env, packet, packetFlagsFieldId, msg->msg_flags);
 }
 
 static jint netty_epoll_native_recvmsg0(JNIEnv* env, jclass clazz, jint fd, jboolean ipv6, jobject packet) {
@@ -756,6 +769,14 @@ static jint netty_epoll_native_epollerr(JNIEnv* env, jclass clazz) {
     return EPOLLERR;
 }
 
+static jint netty_epoll_native_msgTrunc(JNIEnv* env, jclass clazz) {
+    return MSG_TRUNC;
+}
+
+static jint netty_epoll_native_msgCtrunc(JNIEnv* env, jclass clazz) {
+    return MSG_CTRUNC;
+}
+
 static jint netty_epoll_native_sizeofEpollEvent(JNIEnv* env, jclass clazz) {
     return sizeof(struct epoll_event);
 }
@@ -809,6 +830,8 @@ static const JNINativeMethod statically_referenced_fixed_method_table[] = {
   { "epollout", "()I", (void *) netty_epoll_native_epollout },
   { "epollrdhup", "()I", (void *) netty_epoll_native_epollrdhup },
   { "epollerr", "()I", (void *) netty_epoll_native_epollerr },
+  { "msgTrunc", "()I", (void *) netty_epoll_native_msgTrunc },
+  { "msgCtrunc", "()I", (void *) netty_epoll_native_msgCtrunc },
   { "tcpMd5SigMaxKeyLen", "()I", (void *) netty_epoll_native_tcpMd5SigMaxKeyLen },
   { "isSupportingSendmmsg", "()Z", (void *) netty_epoll_native_isSupportingSendmmsg },
   { "isSupportingRecvmmsg", "()Z", (void *) netty_epoll_native_isSupportingRecvmmsg },
@@ -937,6 +960,7 @@ static jint netty_epoll_native_JNI_OnLoad(JNIEnv* env, const char* packagePrefix
     NETTY_JNI_UTIL_GET_FIELD(env, nativeDatagramPacketCls, packetRecipientScopeIdFieldId, "recipientScopeId", "I", done);
     NETTY_JNI_UTIL_GET_FIELD(env, nativeDatagramPacketCls, packetRecipientPortFieldId, "recipientPort", "I", done);
     NETTY_JNI_UTIL_GET_FIELD(env, nativeDatagramPacketCls, packetSegmentSizeFieldId, "segmentSize", "I", done);
+    NETTY_JNI_UTIL_GET_FIELD(env, nativeDatagramPacketCls, packetFlagsFieldId, "flags", "I", done);
     NETTY_JNI_UTIL_GET_FIELD(env, nativeDatagramPacketCls, packetMemoryAddressFieldId, "memoryAddress", "J", done);
     NETTY_JNI_UTIL_GET_FIELD(env, nativeDatagramPacketCls, packetCountFieldId, "count", "I", done);
 
@@ -987,6 +1011,7 @@ done:
         packetRecipientScopeIdFieldId = NULL;
         packetRecipientPortFieldId = NULL;
         packetSegmentSizeFieldId = NULL;
+        packetFlagsFieldId = NULL;
         packetMemoryAddressFieldId = NULL;
         packetCountFieldId = NULL;
     }
@@ -1018,6 +1043,7 @@ static void netty_epoll_native_JNI_OnUnload(JNIEnv* env) {
     packetRecipientScopeIdFieldId = NULL;
     packetRecipientPortFieldId = NULL;
     packetSegmentSizeFieldId = NULL;
+    packetFlagsFieldId = NULL;
     packetMemoryAddressFieldId = NULL;
     packetCountFieldId = NULL;
 }
