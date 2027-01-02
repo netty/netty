@@ -54,6 +54,7 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -170,11 +171,18 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
     final Certificate[] keyCertChain;
     final ClientAuth clientAuth;
     final String[] protocols;
+    // Snapshot of the jdk.tls.disabledAlgorithms security property, taken when the context was created.
+    final JdkDisabledAlgorithms disabledAlgorithms;
     // What a new engine reports as its enabled protocols. Computed once as it is the same for every engine.
     final String[] enabledProtocols;
     final String endpointIdentificationAlgorithm;
     final List<SNIServerName> serverNames;
     final boolean hasTLSv13Cipher;
+    /**
+     * {@code true} if the security property disables all non TLSv1.3 cipher suites we could use, so TLSv1.2 and below
+     * must not be enabled, not even by the user, as the library defaults would be used for them.
+     */
+    final boolean legacyProtocolsUnavailable;
     final boolean hasTmpDhKeys;
     final String[] groups;
     final boolean enableOcsp;
@@ -307,23 +315,89 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
 
         this.tlsFalseStart = tlsFalseStart;
 
-        leak = leakDetection ? leakDetector.track(this) : null;
-        this.mode = mode;
-        this.clientAuth = isServer() ? checkNotNull(clientAuth, "clientAuth") : ClientAuth.NONE;
-        this.protocols = protocols == null ? OpenSsl.defaultProtocols(mode == SSL.SSL_MODE_CLIENT) : protocols;
-        enabledProtocols = ReferenceCountedOpenSslEngine.toEnabledProtocols(this.protocols);
-        this.endpointIdentificationAlgorithm = endpointIdentificationAlgorithm;
-        this.serverNames = serverNames;
-        this.enableOcsp = enableOcsp;
+        this.disabledAlgorithms = JdkDisabledAlgorithms.current();
 
-        this.keyCertChain = keyCertChain == null ? null : keyCertChain.clone();
-
+        // Calculate the cipher suites first as this may throw, which must not leave a tracked (never released)
+        // context behind.
         String[] suites = checkNotNull(cipherFilter, "cipherFilter").filterCipherSuites(
                 ciphers, DEFAULT_CIPHERS, availableJavaCipherSuites());
         // Filter out duplicates.
         LinkedHashSet<String> suitesSet = new LinkedHashSet<String>(suites.length);
         Collections.addAll(suitesSet, suites);
+        if (!disabledAlgorithms.isEmpty()) {
+            if (suitesSet.isEmpty()) {
+                // An empty list would mean "use the OpenSSL defaults", which are not filtered by the security
+                // property. Apply the property to the default cipher suites that are available instead.
+                for (String cipher : OpenSsl.DEFAULT_CIPHERS) {
+                    if (OpenSsl.isCipherSuiteAvailable(cipher)) {
+                        suitesSet.add(cipher);
+                    }
+                }
+            }
+            List<String> configured = new ArrayList<String>(suitesSet);
+            // Respect the jdk.tls.disabledAlgorithms security property, same as the JDK implementation does.
+            Iterator<String> suitesIt = suitesSet.iterator();
+            while (suitesIt.hasNext()) {
+                String suite = suitesIt.next();
+                if (ReferenceCountedOpenSslEngine.isCipherSuiteDisabled(disabledAlgorithms, suite)) {
+                    suitesIt.remove();
+                }
+            }
+            if (suitesSet.isEmpty()) {
+                // An empty list would mean "use the OpenSSL defaults", which must not happen here.
+                throw new SSLException("All configured cipher suites are disabled via the security property '" +
+                        JdkDisabledAlgorithms.PROPERTY + "': " + configured);
+            }
+            if (OpenSsl.isBoringSSL()) {
+                for (String suite : configured) {
+                    if (SslUtils.isTLSv13Cipher(suite) && disabledAlgorithms.isCipherSuiteDisabled(suite)) {
+                        logger.warn("The TLSv1.3 cipher suite {} is disabled via the security property '{}' but " +
+                                "BoringSSL does not allow to disable TLSv1.3 cipher suites, so it stays enabled.",
+                                suite, JdkDisabledAlgorithms.PROPERTY);
+                    }
+                }
+            }
+        }
         unmodifiableCiphers = new ArrayList<String>(suitesSet);
+        legacyProtocolsUnavailable = !disabledAlgorithms.isEmpty() && !hasNonTlsv13Cipher(unmodifiableCiphers) &&
+                defaultNonTlsv13CipherSpec(disabledAlgorithms).isEmpty();
+
+        // Calculate the protocols before the context is tracked as this may throw, which must not leave a tracked
+        // (never released) context behind.
+        String[] configuredProtocols = protocols == null ?
+                OpenSsl.defaultProtocols(mode == SSL.SSL_MODE_CLIENT) : protocols;
+        if (!disabledAlgorithms.isEmpty() && !unmodifiableCiphers.isEmpty() &&
+                !hasNonTlsv13Cipher(unmodifiableCiphers)) {
+            // Only TLSv1.3 cipher suites are left. Setting an empty cipher list is a no-op for OpenSSL / BoringSSL,
+            // so it would fall back to its defaults for TLSv1.2 and below unless we explicitly do not enable them.
+            List<String> tlsv13Only = new ArrayList<String>(1);
+            for (String protocol : configuredProtocols) {
+                if (SslProtocols.TLS_v1_3.equals(protocol)) {
+                    tlsv13Only.add(protocol);
+                }
+            }
+            configuredProtocols = tlsv13Only.toArray(EmptyArrays.EMPTY_STRINGS);
+        }
+        String[] configuredEnabledProtocols =
+                ReferenceCountedOpenSslEngine.toEnabledProtocols(configuredProtocols, disabledAlgorithms);
+        if (!disabledAlgorithms.isEmpty() && protocols != null && protocols.length > 0 &&
+                !hasEnabledProtocol(configuredEnabledProtocols)) {
+            // Nothing would be left that can be negotiated, so fail early instead of failing every handshake.
+            throw new SSLException("All configured protocols are disabled via the security property '" +
+                    JdkDisabledAlgorithms.PROPERTY + "' or are not usable with the configured cipher suites: " +
+                    Arrays.toString(protocols));
+        }
+        this.protocols = configuredProtocols;
+        enabledProtocols = configuredEnabledProtocols;
+
+        leak = leakDetection ? leakDetector.track(this) : null;
+        this.mode = mode;
+        this.clientAuth = isServer() ? checkNotNull(clientAuth, "clientAuth") : ClientAuth.NONE;
+        this.endpointIdentificationAlgorithm = endpointIdentificationAlgorithm;
+        this.serverNames = serverNames;
+        this.enableOcsp = enableOcsp;
+
+        this.keyCertChain = keyCertChain == null ? null : keyCertChain.clone();
 
         this.apn = checkNotNull(apn, "apn");
 
@@ -361,7 +435,14 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
                             OpenSsl.isBoringSSL());
 
                     // Set non TLSv1.3 ciphers.
-                    SSLContext.setCipherSuite(ctx, cipherBuilder.toString(), false);
+                    String nonTlsv13Ciphers = cipherBuilder.toString();
+                    if (nonTlsv13Ciphers.isEmpty() && !disabledAlgorithms.isEmpty()) {
+                        // Only TLSv1.3 cipher suites are configured, so TLSv1.2 and below are not enabled. An empty
+                        // list is a no-op and so would leave the library defaults, which are not filtered by the
+                        // security property, in place for the case TLSv1.2 is enabled on an engine later.
+                        nonTlsv13Ciphers = defaultNonTlsv13CipherSpec(disabledAlgorithms);
+                    }
+                    SSLContext.setCipherSuite(ctx, nonTlsv13Ciphers, false);
                     if (tlsv13Supported) {
                         // Set TLSv1.3 ciphers.
                         String tlsv13Ciphers = OpenSsl.checkTls13Ciphers(logger, cipherTLSv13Builder.toString());
@@ -511,6 +592,48 @@ public abstract class ReferenceCountedOpenSslContext extends SslContext implemen
                 release();
             }
         }
+    }
+
+    /**
+     * Returns {@code true} if at least one protocol other than {@code SSLv2Hello} (which is always reported as
+     * enabled) is enabled.
+     */
+    private static boolean hasEnabledProtocol(String[] enabledProtocols) {
+        for (String protocol : enabledProtocols) {
+            if (!SslProtocols.SSL_v2_HELLO.equals(protocol)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns the native specification of the default non TLSv1.3 cipher suites that are not disabled via the
+     * {@code jdk.tls.disabledAlgorithms} security property, or an empty {@link String} if there are none.
+     */
+    static String defaultNonTlsv13CipherSpec(JdkDisabledAlgorithms disabledAlgorithms) {
+        List<String> allowed = new ArrayList<String>();
+        for (String cipher : OpenSsl.DEFAULT_CIPHERS) {
+            if (!SslUtils.isTLSv13Cipher(cipher) && OpenSsl.isCipherSuiteAvailable(cipher) &&
+                    !ReferenceCountedOpenSslEngine.isCipherSuiteDisabled(disabledAlgorithms, cipher)) {
+                allowed.add(cipher);
+            }
+        }
+        if (allowed.isEmpty()) {
+            return StringUtil.EMPTY_STRING;
+        }
+        StringBuilder nonTlsv13 = new StringBuilder();
+        CipherSuiteConverter.convertToCipherStrings(allowed, nonTlsv13, new StringBuilder(), OpenSsl.isBoringSSL());
+        return nonTlsv13.toString();
+    }
+
+    private static boolean hasNonTlsv13Cipher(List<String> ciphers) {
+        for (String cipher : ciphers) {
+            if (!SslUtils.isTLSv13Cipher(cipher)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isCertificateCompressionDisabled(int mode) {
