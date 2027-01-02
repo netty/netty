@@ -39,4 +39,22 @@ public class DefaultEventExecutorTest {
             executor.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
         }
     }
+
+    @Test
+    @Timeout(value = 30, unit = TimeUnit.SECONDS)
+    @SuppressWarnings("deprecation")
+    public void testPeriodicTaskIsCancelledWhenExecutorShutsDownDuringRun() throws Exception {
+        DefaultEventExecutor executor = new DefaultEventExecutor();
+        try {
+            // The periodic task is not in the scheduled task queue while it runs, so shutting the
+            // executor down from inside it must still complete the task's future.
+            ScheduledFuture<?> future = executor.scheduleAtFixedRate(executor::shutdown, 0, 1, TimeUnit.DAYS);
+
+            assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(future.isDone()).isTrue();
+            assertThat(future.isCancelled()).isTrue();
+        } finally {
+            executor.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS);
+        }
+    }
 }

@@ -164,7 +164,11 @@ final class ScheduledFutureTask<V> extends PromiseTask<V> implements ScheduledFu
                 // check if is done as it may was cancelled
                 if (!isCancelled()) {
                     runTask();
-                    if (!executor().isShutdown()) {
+                    if (executor().isShutdown()) {
+                        // The task is not in the scheduled task queue while it runs, so after a shutdown
+                        // it would never run again and its future would never complete.
+                        cancel(false);
+                    } else {
                         if (periodNanos > 0) {
                             deadlineNanos += periodNanos;
                         } else {
