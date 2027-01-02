@@ -27,6 +27,11 @@ import io.netty.handler.codec.ByteToMessageDecoder;
 abstract class InputBufferingDecompressor implements Decompressor {
     protected final ByteBufAllocator allocator;
     private ByteBuf cumulation;
+    /**
+     * A failure that occurred after the output that was returned last, reported by the next {@link #status()} call so
+     * that this output is not lost.
+     */
+    private DecompressionException pendingFailure;
 
     InputBufferingDecompressor(ByteBufAllocator allocator) {
         this.allocator = allocator;
@@ -56,13 +61,39 @@ abstract class InputBufferingDecompressor implements Decompressor {
     }
 
     @Override
+    public final Status status() throws DecompressionException {
+        if (pendingFailure != null) {
+            throw pendingFailure;
+        }
+        Status status = status0();
+        if (status == Status.COMPLETE && available() != 0) {
+            // Like input that arrives after the end of the stream, input that arrives together with the end of the
+            // stream is an error, so that the result does not depend on how the input is split into buffers.
+            throw new DecompressionException("Unexpected data after the end of the compressed stream");
+        }
+        return status;
+    }
+
+    /**
+     * The status of the decompressor, see {@link #status()}.
+     */
+    abstract Status status0() throws DecompressionException;
+
+    @Override
     public final ByteBuf takeOutput() throws DecompressionException {
         ByteBuf buf = cumulation == null ? Unpooled.EMPTY_BUFFER : cumulation;
         ByteBuf output = processOutput(buf);
         try {
-            if (status() == Status.NEED_INPUT && buf.isReadable()) {
+            if (status0() == Status.NEED_INPUT && buf.isReadable()) {
                 processInput(buf);
             }
+        } catch (DecompressionException e) {
+            if (!output.isReadable()) {
+                output.release();
+                throw e;
+            }
+            // The output was decompressed successfully, deliver it before reporting the failure.
+            pendingFailure = e;
         } catch (Throwable t) {
             output.release();
             throw t;
