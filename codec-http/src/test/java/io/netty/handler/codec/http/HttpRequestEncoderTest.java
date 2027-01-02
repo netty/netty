@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutionException;
 
 import static io.netty.util.internal.ObjectUtil.checkNotNull;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -47,6 +48,34 @@ public class HttpRequestEncoderTest {
                 Unpooled.wrappedBuffer(ByteBuffer.allocate(128).order(ByteOrder.BIG_ENDIAN)).resetWriterIndex(),
                 Unpooled.wrappedBuffer(ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN)).resetWriterIndex()
         };
+    }
+
+    @Test
+    public void testChunkedRequestDropsConflictingContentLength() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpRequestEncoder());
+        HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/");
+        request.headers().set(HttpHeaderNames.HOST, "netty.io");
+        request.headers().set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
+        request.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, 5);
+
+        assertTrue(channel.writeOutbound(request));
+        assertTrue(channel.writeOutbound(new DefaultLastHttpContent(
+                Unpooled.copiedBuffer("hello", CharsetUtil.US_ASCII))));
+
+        StringBuilder encoded = new StringBuilder();
+        for (;;) {
+            ByteBuf buffer = channel.readOutbound();
+            if (buffer == null) {
+                break;
+            }
+            encoded.append(buffer.toString(CharsetUtil.US_ASCII));
+            buffer.release();
+        }
+        assertThat(encoded.toString()).isEqualTo(
+                "POST / HTTP/1.1\r\n" + HttpHeaderNames.HOST + ": netty.io\r\n" +
+                        HttpHeaderNames.TRANSFER_ENCODING + ": " + HttpHeaderValues.CHUNKED +
+                        "\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+        assertFalse(channel.finish());
     }
 
     @Test

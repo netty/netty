@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map.Entry;
 import java.util.concurrent.ExecutionException;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -45,6 +46,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class HttpResponseEncoderTest {
     private static final long INTEGER_OVERFLOW = (long) Integer.MAX_VALUE + 1;
     private static final FileRegion FILE_REGION = new DummyLongFileRegion();
+
+    @Test
+    public void testChunkedResponseDropsConflictingContentLength() {
+        EmbeddedChannel channel = new EmbeddedChannel(new HttpResponseEncoder());
+        HttpResponse response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+        response.headers().set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED);
+        response.headers().setInt(HttpHeaderNames.CONTENT_LENGTH, 5);
+
+        assertTrue(channel.writeOutbound(response));
+        assertTrue(channel.writeOutbound(new DefaultLastHttpContent(
+                Unpooled.copiedBuffer("hello", CharsetUtil.US_ASCII))));
+
+        assertThat(readOutboundAscii(channel)).isEqualTo(
+                "HTTP/1.1 200 OK\r\n" + HttpHeaderNames.TRANSFER_ENCODING + ": " + HttpHeaderValues.CHUNKED +
+                        "\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+        assertFalse(channel.finish());
+    }
+
+    private static String readOutboundAscii(EmbeddedChannel channel) {
+        StringBuilder sb = new StringBuilder();
+        for (;;) {
+            ByteBuf buffer = channel.readOutbound();
+            if (buffer == null) {
+                return sb.toString();
+            }
+            sb.append(buffer.toString(CharsetUtil.US_ASCII));
+            buffer.release();
+        }
+    }
 
     @Test
     public void testLargeFileRegionChunked() throws Exception {
