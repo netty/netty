@@ -48,6 +48,7 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.UnsupportedAddressTypeException;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
@@ -297,6 +298,12 @@ abstract class DnsQueryContext {
 
     private void writeQuery(final DnsQuery query,
                             final boolean flush, ChannelPromise promise) {
+        if (queryContextManager.isClosed()) {
+            promise.setFailure(new ClosedChannelException());
+            onQueryWriteCompletion(queryTimeoutMillis, promise);
+            ReferenceCountUtil.safeRelease(query);
+            return;
+        }
         if (isIncompatibleWithIpv4Channel()) {
             // Fail early and consistently on all JDKs / transports. Depending on the JDK, a write of an IPv6 address
             // via an IPv4 datagram socket would otherwise fail with a platform specific SocketException (JDK 8)
@@ -490,6 +497,12 @@ abstract class DnsQueryContext {
                 return;
             }
             final Channel tcpCh = future.channel();
+            if (queryContextManager.isClosed()) {
+                // The close already failed the original query.
+                ReferenceCountUtil.release(originalResult);
+                tcpCh.close();
+                return;
+            }
             Promise<AddressedEnvelope<DnsResponse, InetSocketAddress>> promise =
                     tcpCh.eventLoop().newPromise();
             final TcpDnsQueryContext tcpCtx = new TcpDnsQueryContext(tcpCh,

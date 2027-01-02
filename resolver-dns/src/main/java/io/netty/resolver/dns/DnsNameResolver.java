@@ -800,15 +800,42 @@ public class DnsNameResolver extends InetNameResolver {
 
     /**
      * Closes the internal datagram channel used for sending and receiving DNS messages, and clears all DNS resource
-     * records from the cache. Attempting to send a DNS query or to resolve a domain name will fail once this method
-     * has been called.
+     * records from the cache. Queries that are in progress, and later attempts to send a DNS query, will fail. Only a
+     * query that is being retried via TCP may complete with its original, truncated response instead. This is done by
+     * the {@link EventLoop}, so it may happen after this method returns if it is called by another thread.
+     * Close the resolver before its {@link EventLoop} is shut down, as otherwise the listeners of the queries in
+     * progress can't be notified anymore.
      */
     @Override
     public void close() {
+        if (executor().inEventLoop()) {
+            close0();
+            return;
+        }
+        try {
+            executor().execute(this::close0);
+        } catch (Throwable cause) {
+            // Rejected. Don't fail the queries here, as their listeners could not be notified. If the EventLoop is
+            // still running, they can complete normally or time out.
+            closeChannelAndClearCaches();
+        }
+    }
+
+    private void close0() {
+        // This also completes the resolutions in progress, which closes their channels with ChannelPerResolution.
+        queryContextManager.close();
+        closeChannelAndClearCaches();
+    }
+
+    private void closeChannelAndClearCaches() {
         resolveChannelProvider.close();
         resolveCache.clear();
         cnameCache.clear();
         authoritativeDnsServerCache.clear();
+    }
+
+    final boolean isClosed() {
+        return queryContextManager.isClosed();
     }
 
     @Override

@@ -25,7 +25,10 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
+import java.nio.channels.ClosedChannelException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 final class DnsQueryContextManager {
@@ -36,6 +39,7 @@ final class DnsQueryContextManager {
      */
     private final Map<InetSocketAddress, DnsQueryContextMap> map =
             new HashMap<InetSocketAddress, DnsQueryContextMap>();
+    private volatile boolean closed;
 
     /**
      * Add {@link DnsQueryContext} to the context manager and return the ID that should be used for the query.
@@ -83,6 +87,29 @@ final class DnsQueryContextManager {
             return null;
         }
         return contexts.remove(id);
+    }
+
+    /**
+     * Fail all queries in progress. A query that is added concurrently must check {@link #isClosed()} after it was
+     * added.
+     */
+    void close() {
+        closed = true;
+        final List<DnsQueryContext> contexts = new ArrayList<>();
+        synchronized (map) {
+            for (DnsQueryContextMap contextMap : map.values()) {
+                contextMap.addAllTo(contexts);
+            }
+        }
+        // Each failure removes the context from its map. In iteration order, each removal would have to look at all
+        // remaining entries if the map is densely filled, so use the reverse order.
+        for (int i = contexts.size() - 1; i >= 0; i--) {
+            contexts.get(i).finishFailure("failed as the resolver was closed", new ClosedChannelException(), false);
+        }
+    }
+
+    boolean isClosed() {
+        return closed;
     }
 
     private DnsQueryContextMap getContextMap(InetSocketAddress nameServerAddr) {
@@ -172,6 +199,10 @@ final class DnsQueryContextManager {
             DnsQueryContext oldCtx = map.put(id, ctx);
             assert oldCtx == null;
             return id;
+        }
+
+        synchronized void addAllTo(List<DnsQueryContext> contexts) {
+            contexts.addAll(map.values());
         }
 
         synchronized DnsQueryContext get(int id) {
