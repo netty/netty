@@ -245,8 +245,9 @@ public final class Http2MultiplexHandler extends Http2ChannelDuplexHandler {
             if (event.type() == Http2FrameStreamEvent.Type.State) {
                 switch (stream.state()) {
                     case HALF_CLOSED_LOCAL:
-                        if (stream.id() != Http2CodecUtil.HTTP_UPGRADE_STREAM_ID) {
-                            // Ignore everything which was not caused by an upgrade
+                        // A remote push becomes active in HALF_CLOSED_LOCAL when its response arrives.
+                        if (stream.id() != Http2CodecUtil.HTTP_UPGRADE_STREAM_ID &&
+                                (isServer(ctx) || Http2CodecUtil.isOutboundStream(false, stream.id()))) {
                             break;
                         }
                         // fall-through
@@ -269,6 +270,9 @@ public final class Http2MultiplexHandler extends Http2ChannelDuplexHandler {
                             ch.closeOutbound();
                         } else {
                             ch = new Http2MultiplexHandlerStreamChannel(stream, inboundStreamHandler);
+                            if (stream.state() == Http2Stream.State.HALF_CLOSED_LOCAL) {
+                                ch.closeOutbound();
+                            }
                         }
                         ChannelFuture future = ctx.channel().eventLoop().register(ch);
                         if (future.isDone()) {

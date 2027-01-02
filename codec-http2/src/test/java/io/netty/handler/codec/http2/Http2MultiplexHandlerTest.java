@@ -21,9 +21,11 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.nio.channels.ClosedChannelException;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLException;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -57,6 +59,35 @@ public class Http2MultiplexHandlerTest extends Http2MultiplexTest<Http2FrameCode
     @Override
     protected boolean useUserEventForPriorityFrame() {
         return true;
+    }
+
+    @Test
+    public void pushedResponseOpensInboundOnlyChildChannel() throws Exception {
+        LastInboundHandler pushed = new LastInboundHandler();
+        EmbeddedChannel client = new EmbeddedChannel(Http2FrameCodecBuilder.forClient().build(),
+                new Http2MultiplexHandler(pushed));
+        try {
+            Http2FrameInboundWriter writer = new Http2FrameInboundWriter(client);
+            writer.writeInboundSettings(new Http2Settings());
+            writer.writeInboundSettingsAck();
+            Http2StreamChannel parent = new Http2StreamChannelBootstrap(client).open().sync().getNow();
+            Http2Headers request = new DefaultHttp2Headers().method("GET").scheme("https")
+                    .authority("example.org").path("/");
+            parent.writeAndFlush(new DefaultHttp2HeadersFrame(request, true)).sync();
+            writer.writePushPromise(parent.stream().id(), 2, request, 0);
+            writer.writeInboundHeaders(2, new DefaultHttp2Headers().status("200"), 0, false);
+            client.checkException();
+
+            Http2HeadersFrame headers = pushed.readInbound();
+            assertThat(headers.stream().id()).isEqualTo(2);
+            assertThat(headers.stream().state()).isEqualTo(Http2Stream.State.HALF_CLOSED_LOCAL);
+            assertThat(pushed.channel()).isNotSameAs(parent);
+            assertThat(pushed.channel().writeAndFlush(new DefaultHttp2HeadersFrame(request)).cause())
+                    .isInstanceOf(ClosedChannelException.class);
+            assertThat(client.isActive()).isTrue();
+        } finally {
+            client.finishAndReleaseAll();
+        }
     }
 
     @Test
