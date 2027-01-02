@@ -486,15 +486,29 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
      * </p>
      */
     private final class FlowControlledData extends FlowControlledBase {
-        private final CoalescingBufferQueue queue;
+        // The data of this frame as long as it was neither written nor merged with other frames. In this case
+        // promise belongs to buf and the queue is only created when it is needed, which saves several allocations
+        // in the common case of a frame that is written in one go.
+        private ByteBuf buf;
+        private CoalescingBufferQueue queue;
         private int dataSize;
 
         FlowControlledData(Http2Stream stream, ByteBuf buf, int padding, boolean endOfStream,
                                    ChannelPromise promise) {
             super(stream, padding, endOfStream, promise);
-            queue = new CoalescingBufferQueue(promise.channel());
-            queue.add(buf, promise);
-            dataSize = queue.readableBytes();
+            this.buf = buf;
+            dataSize = buf.readableBytes();
+        }
+
+        private CoalescingBufferQueue queue() {
+            if (queue == null) {
+                queue = new CoalescingBufferQueue(promise.channel());
+                if (buf != null) {
+                    queue.add(buf, promise);
+                    buf = null;
+                }
+            }
+            return queue;
         }
 
         @Override
@@ -504,7 +518,14 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
 
         @Override
         public void error(ChannelHandlerContext ctx, Throwable cause) {
-            queue.releaseAndFailAll(cause);
+            if (queue != null) {
+                queue.releaseAndFailAll(cause);
+            } else if (buf != null) {
+                ByteBuf data = buf;
+                buf = null;
+                ReferenceCountUtil.safeRelease(data);
+                promise.tryFailure(cause);
+            }
             // Don't update dataSize because we need to ensure the size() method returns a consistent size even after
             // error so we don't invalidate flow control when returning bytes to flow control.
             //
@@ -515,6 +536,10 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
 
         @Override
         public void write(ChannelHandlerContext ctx, int allowedBytes) {
+            if (buf != null && writeWithoutQueue(ctx, allowedBytes)) {
+                return;
+            }
+            CoalescingBufferQueue queue = queue();
             int queuedData = queue.readableBytes();
             if (!endOfStream) {
                 if (queuedData == 0) {
@@ -577,7 +602,13 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
                 MAX_VALUE - (nextData = (FlowControlledData) next).size() < size()) {
                 return false;
             }
-            nextData.queue.copyTo(queue);
+            CoalescingBufferQueue queue = queue();
+            if (nextData.queue != null) {
+                nextData.queue.copyTo(queue);
+            } else if (nextData.buf != null) {
+                queue.add(nextData.buf, nextData.promise);
+                nextData.buf = null;
+            }
             dataSize = queue.readableBytes();
             // Given that we're merging data into a frame it doesn't really make sense to accumulate padding.
             padding = Math.max(padding, nextData.padding);
@@ -587,6 +618,74 @@ public class DefaultHttp2ConnectionEncoder implements Http2ConnectionEncoder, Ht
             // written. Otherwise a graceful shutdown could close the connection before the rest is flushed.
             promise = nextData.promise;
             return true;
+        }
+
+        /**
+         * Writes {@link #buf} with {@link #promise} if all of it can be written at once, which is the common case.
+         *
+         * @return {@code true} if this method handled the write, {@code false} if the queue must be used.
+         */
+        private boolean writeWithoutQueue(ChannelHandlerContext ctx, int allowedBytes) {
+            int readableBytes = buf.readableBytes();
+            if (readableBytes != dataSize) {
+                if (!endOfStream && allowedBytes == 0) {
+                    return true;
+                }
+                // The buffer was released or consumed after it was written, so the stream's data is corrupted.
+                // Fail the stream like write(...) does when the queue produces fewer bytes than it reported.
+                ByteBuf data = buf;
+                buf = null;
+                ReferenceCountUtil.safeRelease(data);
+                Http2Exception cause = streamError(stream.id(), INTERNAL_ERROR,
+                        "Stream %d flow-controlled data has %d bytes but reported %d",
+                        stream.id(), readableBytes, dataSize);
+                // Set dataSize and padding to 0 to signal that the whole frame was consumed, so it is removed and
+                // its bytes are returned to flow control.
+                padding = dataSize = 0;
+                lifecycleManager.onError(ctx, true, cause);
+                promise.tryFailure(cause);
+                return true;
+            }
+            if (!endOfStream) {
+                if (dataSize == 0) {
+                    if (!canWriteWithPromise()) {
+                        return false;
+                    }
+                    // Write the empty buffer to the channel to complete the promise and preserve notification order.
+                    ByteBuf data = buf;
+                    buf = null;
+                    ctx.write(data, promise.addListener(this));
+                    return true;
+                }
+                if (allowedBytes == 0) {
+                    return true;
+                }
+            }
+            if (allowedBytes < dataSize || !canWriteWithPromise()) {
+                // The frame has to be split, or the queue is needed to keep the write independent of the promise.
+                return false;
+            }
+
+            ByteBuf data = buf;
+            buf = null;
+            dataSize = 0;
+
+            // Determine how much padding to write.
+            int writablePadding = min(allowedBytes - data.readableBytes(), padding);
+            padding -= writablePadding;
+
+            frameWriter().writeData(ctx, stream.id(), data, writablePadding,
+                    endOfStream && size() == 0, promise.addListener(this));
+            return true;
+        }
+
+        /**
+         * The promise is used for the write directly, so it must not be cancelled or completed by the user: this would
+         * notify this listener and fail the connection. If it can't be made uncancellable or is done already the queue
+         * is used, which writes with a new promise.
+         */
+        private boolean canWriteWithPromise() {
+            return promise.setUncancellable() && !promise.isDone();
         }
     }
 
