@@ -163,6 +163,28 @@ public class XmlFrameDecoderTest {
     }
 
     @Test
+    public void testDecodeWithMarkupDelimitersInText() {
+        testDecodeWithXml("<a>really?></a><b/>", "<a>really?></a>", "<b/>");
+        testDecodeWithXml("<a>x --></a><b/>", "<a>x --></a>", "<b/>");
+        testDecodeWithXml("<a>x/>y</a><b/>", "<a>x/>y</a>", "<b/>");
+    }
+
+    @Test
+    public void testDecodeWithMarkupDelimitersInAttributeValue() {
+        testDecodeWithXml("<a t=\"?>\">x</a><b/>", "<a t=\"?>\">x</a>", "<b/>");
+        testDecodeWithXml("<a t=\"-->\">x</a><b/>", "<a t=\"-->\">x</a>", "<b/>");
+        testDecodeWithXml("<a t=\"/>\">x</a><b/>", "<a t=\"/>\">x</a>", "<b/>");
+        testDecodeWithXml("<a t='\"/>'>x</a><b/>", "<a t='\"/>'>x</a>", "<b/>");
+        testDecodeWithXml("<a t=\"'/>\"/><b/>", "<a t=\"'/>\"/>", "<b/>");
+    }
+
+    @Test
+    public void testFramingWithMarkupDelimitersSplitAcrossChunks() {
+        testDecodeWithXml(Arrays.asList("<a t=\"/", ">\">x?", ">y/", "></a", "><b/>"),
+                "<a t=\"/>\">x?>y/></a>", "<b/>");
+    }
+
+    @Test
     public void testDecodeWithCDATABlock() {
         final String xml = "<book>" +
                 "<![CDATA[K&R, a.k.a. Kernighan & Ritchie]]>" +
