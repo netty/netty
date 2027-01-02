@@ -147,6 +147,9 @@ public class HttpContentCompressorTest {
             "snappy, gzip | snappy",
             "gzip, snappy | snappy",
             "snappy;q=0, *;q=0.5 | gzip",
+            "GZIP | gzip",
+            "Deflate, GZip;q=0.5 | deflate",
+            "Snappy;q=0, GZIP;q=0, * | deflate",
     })
     public void testDetermineEncodingHonoursQValues(String acceptEncoding, String expectedEncoding) {
         HttpContentCompressor compressor = new HttpContentCompressor(StandardCompressionOptions.gzip(),
