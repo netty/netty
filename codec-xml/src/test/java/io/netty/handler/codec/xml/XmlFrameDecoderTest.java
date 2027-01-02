@@ -238,6 +238,22 @@ public class XmlFrameDecoderTest {
     }
 
     @Test
+    public void testMaxFrameLengthAppliesToEachFrame() {
+        // 32 bytes in one read, but no frame is longer than 8 bytes.
+        testDecodeWithXml(8, Collections.singletonList("<a>1</a><a>2</a><a>3</a><a>4</a>"),
+                "<a>1</a>", "<a>2</a>", "<a>3</a>", "<a>4</a>");
+        testDecodeWithXml(8, Arrays.asList("<a>1</a><a>2", "</a>"), "<a>1</a>", "<a>2</a>");
+    }
+
+    @Test
+    public void testMaxFrameLengthExceededAfterValidFrame() {
+        testDecodeWithXml(8, Collections.singletonList("<a>1</a><a>23</a>"),
+                "<a>1</a>", TooLongFrameException.class);
+        testDecodeWithXml(8, Collections.singletonList("<a>1</a><a>234567"),
+                "<a>1</a>", TooLongFrameException.class);
+    }
+
+    @Test
     public void testFraming() {
         testDecodeWithXml(Arrays.asList("<abc", ">123</a", "bc>"), "<abc>123</abc>");
     }
@@ -358,7 +374,11 @@ public class XmlFrameDecoderTest {
     }
 
     private static void testDecodeWithXml(List<String> xmlFrames, Object... expected) {
-        EmbeddedChannel ch = new EmbeddedChannel(new XmlFrameDecoder(1048576));
+        testDecodeWithXml(1048576, xmlFrames, expected);
+    }
+
+    private static void testDecodeWithXml(int maxFrameLength, List<String> xmlFrames, Object... expected) {
+        EmbeddedChannel ch = new EmbeddedChannel(new XmlFrameDecoder(maxFrameLength));
         Exception cause = null;
         try {
             for (String xmlFrame : xmlFrames) {
