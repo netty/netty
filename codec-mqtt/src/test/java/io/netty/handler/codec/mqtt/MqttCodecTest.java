@@ -18,6 +18,7 @@ package io.netty.handler.codec.mqtt;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.buffer.UnpooledByteBufAllocator;
@@ -32,6 +33,8 @@ import io.netty.util.Attribute;
 import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.internal.ThrowableUtil;
+import io.netty.util.test.Fragmentations;
+import io.netty.util.test.Fragmentations.Fragmentation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +49,7 @@ import org.mockito.stubbing.Answer;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -2138,6 +2142,133 @@ public class MqttCodecTest {
             assertEquals(WILL_TOPIC, ((MqttConnectMessage) msg).payload().willTopic());
         } finally {
             ReferenceCountUtil.release(msg);
+        }
+    }
+    @Test
+    public void testMqtt5MessagesRegardlessOfHowInputIsFragmented() {
+        byte[] wire = encodeMqtt5(mqtt5Session());
+
+        for (Fragmentation fragmentation : Fragmentations.of(wire)) {
+            EmbeddedChannel decoderChannel = new EmbeddedChannel(new MqttDecoder());
+            for (byte[] chunk : fragmentation.chunks()) {
+                decoderChannel.writeInbound(Unpooled.wrappedBuffer(chunk));
+            }
+            List<MqttMessage> decoded = new ArrayList<>();
+            MqttMessage message;
+            while ((message = decoderChannel.readInbound()) != null) {
+                assertTrue(message.decoderResult().isSuccess(), fragmentation + ": " + message.decoderResult());
+                decoded.add(message);
+            }
+            assertFalse(decoderChannel.finish());
+            assertEquals(6, decoded.size(), fragmentation.toString());
+            // Encoding the decoded messages must reproduce the input exactly, so no field was lost or changed.
+            assertArrayEquals(wire, encodeMqtt5(decoded), fragmentation.toString());
+        }
+    }
+
+    @Test
+    public void testTooLargeMessageIsRejectedRegardlessOfHowInputIsFragmented() {
+        MqttMessage publish = MqttMessageBuilders.publish()
+                .topicName("too/large")
+                .qos(AT_LEAST_ONCE)
+                .messageId(1)
+                .payload(Unpooled.wrappedBuffer(new byte[300]))
+                .build();
+        int connectLength = encodeMqtt5(Collections.singletonList(connectMessage())).length;
+        byte[] wire = encodeMqtt5(Arrays.asList(connectMessage(), publish));
+
+        // The message must be rejected once its fixed header says it is too large, without waiting for the rest
+        // of it: here only the fixed header (3 bytes) and one more byte of the PUBLISH have arrived.
+        EmbeddedChannel earlyChannel = new EmbeddedChannel(new MqttDecoder(256));
+        earlyChannel.writeInbound(Unpooled.wrappedBuffer(wire, 0, connectLength + 4));
+        ReferenceCountUtil.release(earlyChannel.readInbound());
+        MqttMessage rejected = earlyChannel.readInbound();
+        assertNotNull(rejected);
+        assertInstanceOf(TooLongFrameException.class, rejected.decoderResult().cause());
+        assertFalse(earlyChannel.finish());
+
+        for (Fragmentation fragmentation : Fragmentations.of(wire)) {
+            EmbeddedChannel decoderChannel = new EmbeddedChannel(new MqttDecoder(256));
+            for (byte[] chunk : fragmentation.chunks()) {
+                decoderChannel.writeInbound(Unpooled.wrappedBuffer(chunk));
+            }
+            MqttMessage connect = decoderChannel.readInbound();
+            assertTrue(connect.decoderResult().isSuccess(), fragmentation.toString());
+            MqttMessage tooLarge = decoderChannel.readInbound();
+            assertNotNull(tooLarge, fragmentation.toString());
+            assertInstanceOf(TooLongFrameException.class, tooLarge.decoderResult().cause(), fragmentation.toString());
+            ReferenceCountUtil.release(tooLarge);
+            assertNull(decoderChannel.readInbound(), fragmentation.toString());
+            assertFalse(decoderChannel.finish());
+        }
+    }
+
+    private static List<MqttMessage> mqtt5Session() {
+        MqttProperties publishProperties = new MqttProperties();
+        publishProperties.add(new MqttProperties.IntegerProperty(MqttProperties.TOPIC_ALIAS, 3));
+        publishProperties.add(new MqttProperties.StringProperty(CONTENT_TYPE, "text/plain"));
+        publishProperties.add(new MqttProperties.UserProperty("key", "value"));
+        MqttProperties pubAckProperties = new MqttProperties();
+        pubAckProperties.add(new MqttProperties.StringProperty(MqttProperties.REASON_STRING, "no subscribers"));
+        byte[] payload = new byte[200];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) i;
+        }
+        return Arrays.asList(
+                connectMessage(),
+                MqttMessageBuilders.publish()
+                        .topicName("sensors/temperature")
+                        .qos(AT_LEAST_ONCE)
+                        .messageId(7)
+                        .properties(publishProperties)
+                        // Long enough that the remaining length takes two bytes.
+                        .payload(Unpooled.wrappedBuffer(payload))
+                        .build(),
+                MqttMessageBuilders.pubAck()
+                        .packetId(7)
+                        .reasonCode((byte) 0x10)
+                        .properties(pubAckProperties)
+                        .build(),
+                MqttMessageBuilders.subscribe()
+                        .messageId(8)
+                        .addSubscription(AT_LEAST_ONCE, "sensors/#")
+                        .build(),
+                new MqttMessage(new MqttFixedHeader(MqttMessageType.PINGREQ, false, MqttQoS.AT_MOST_ONCE, false, 0)),
+                MqttMessageBuilders.disconnect()
+                        .reasonCode((byte) 0x04)
+                        .build());
+    }
+
+    private static MqttMessage connectMessage() {
+        MqttProperties connectProperties = new MqttProperties();
+        connectProperties.add(new MqttProperties.IntegerProperty(SESSION_EXPIRY_INTERVAL, 3600));
+        connectProperties.add(new MqttProperties.IntegerProperty(MqttProperties.RECEIVE_MAXIMUM, 20));
+        connectProperties.add(new MqttProperties.UserProperty("client", "fragmentation-test"));
+        return MqttMessageBuilders.connect()
+                .protocolVersion(MqttVersion.MQTT_5)
+                .clientId("fragmented-client")
+                .cleanSession(true)
+                .keepAlive(30)
+                .properties(connectProperties)
+                .build();
+    }
+
+    private static byte[] encodeMqtt5(List<MqttMessage> messages) {
+        EmbeddedChannel encoderChannel = new EmbeddedChannel(MqttEncoder.INSTANCE);
+        encoderChannel.attr(MqttCodecUtil.MQTT_VERSION_KEY).set(MqttVersion.MQTT_5);
+        for (MqttMessage message : messages) {
+            assertTrue(encoderChannel.writeOutbound(message));
+        }
+        CompositeByteBuf encoded = Unpooled.compositeBuffer();
+        try {
+            ByteBuf buf;
+            while ((buf = encoderChannel.readOutbound()) != null) {
+                encoded.addComponent(true, buf);
+            }
+            assertFalse(encoderChannel.finish());
+            return ByteBufUtil.getBytes(encoded);
+        } finally {
+            encoded.release();
         }
     }
 }

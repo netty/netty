@@ -19,8 +19,11 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.test.Fragmentations;
+import io.netty.util.test.Fragmentations.Fragmentation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -96,6 +99,26 @@ public abstract class AbstractDecoderTest extends AbstractCompressionTest {
     @MethodSource("largeData")
     public void testDecompressionOfBatchedFlowOfData(ByteBuf data) throws Exception {
         testDecompressionOfBatchedFlow(WRAPPED_BYTES_LARGE.duplicate(), data);
+    }
+
+    @Test
+    public void testDecompressionRegardlessOfHowInputIsFragmented() {
+        for (Fragmentation fragmentation : Fragmentations.of(compressedBytesSmall)) {
+            EmbeddedChannel channel = createChannel();
+            try {
+                for (byte[] chunk : fragmentation.chunks()) {
+                    channel.writeInbound(Unpooled.wrappedBuffer(chunk));
+                }
+                ByteBuf decompressed = readDecompressed(channel);
+                try {
+                    assertEquals(WRAPPED_BYTES_SMALL.duplicate(), decompressed, fragmentation.toString());
+                } finally {
+                    decompressed.release();
+                }
+            } finally {
+                channel.finishAndReleaseAll();
+            }
+        }
     }
 
     protected void testDecompression(final ByteBuf expected, final ByteBuf data) throws Exception {

@@ -17,23 +17,30 @@ package io.netty.handler.codec.http3;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufHolder;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.codec.quic.QuicStreamType;
+import io.netty.util.CharsetUtil;
 import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.DefaultEventExecutor;
 import io.netty.util.concurrent.EventExecutorGroup;
+import io.netty.util.test.Fragmentations;
+import io.netty.util.test.Fragmentations.Fragmentation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.channels.ClosedChannelException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
@@ -53,6 +60,7 @@ import static io.netty.handler.codec.http3.Http3TestUtils.assertException;
 import static io.netty.handler.codec.http3.Http3TestUtils.verifyClose;
 import static io.netty.handler.codec.http3.QpackUtil.encodePrefixedInteger;
 import static java.util.Arrays.asList;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -637,6 +645,117 @@ public class Http3FrameCodecTest {
         headers.add(":path", "/"); // name & value
         headers.add(":method", "GET"); // name & value with few options per name
         headers.add(":scheme", "https");
+    }
+
+    @Test
+    public void testFramesDecodedRegardlessOfHowInputIsFragmented() throws Exception {
+        byte[] wire = encodeRequestStream();
+        List<String> expected = asList(
+                "HEADERS " + render(requestStreamHeaders()),
+                "DATA " + ByteBufUtil.hexDump(requestStreamData()),
+                "UNKNOWN type=" + LARGE_RESERVED_FRAME_TYPE + " 756e6b6e6f776e",
+                "DATA 7461696c",
+                "HEADERS " + render(requestStreamTrailers()));
+        tearDown();
+
+        for (Fragmentation fragmentation : Fragmentations.of(wire)) {
+            // Encoding again on fresh channels yields the same bytes and leaves the QPACK state that decoding
+            // them requires.
+            assertArrayEquals(wire, encodeRequestStream(), fragmentation.toString());
+            for (byte[] chunk : fragmentation.chunks()) {
+                codecChannel.writeInbound(Unpooled.wrappedBuffer(chunk));
+            }
+            assertEquals(expected, readRequestStream(), fragmentation.toString());
+            tearDown();
+        }
+    }
+
+    // A reserved frame type whose variable-length integer encoding takes four bytes.
+    private static final long LARGE_RESERVED_FRAME_TYPE = 0x1f * 1000 + 0x21;
+
+    private static Http3Headers requestStreamHeaders() {
+        Http3Headers headers = new DefaultHttp3Headers();
+        addRequestHeaders(headers);
+        return headers;
+    }
+
+    private static Http3Headers requestStreamTrailers() {
+        return new DefaultHttp3Headers().add("x-trailer", "done");
+    }
+
+    private static byte[] requestStreamData() {
+        // Long enough that the frame length takes two bytes.
+        byte[] data = new byte[300];
+        for (int i = 0; i < data.length; i++) {
+            data[i] = (byte) i;
+        }
+        return data;
+    }
+
+    private byte[] encodeRequestStream() throws Exception {
+        setUp(0, false);
+        codecChannel.writeOutbound(new DefaultHttp3HeadersFrame(requestStreamHeaders()));
+        codecChannel.writeOutbound(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(requestStreamData())));
+        codecChannel.writeOutbound(new DefaultHttp3UnknownFrame(LARGE_RESERVED_FRAME_TYPE,
+                Unpooled.copiedBuffer("unknown", CharsetUtil.US_ASCII)));
+        codecChannel.writeOutbound(new DefaultHttp3DataFrame(Unpooled.copiedBuffer("tail", CharsetUtil.US_ASCII)));
+        codecChannel.writeOutbound(new DefaultHttp3HeadersFrame(requestStreamTrailers()));
+        relayQPACKEncoderInstructions();
+
+        CompositeByteBuf encoded = Unpooled.compositeBuffer();
+        try {
+            ByteBuf buf;
+            while ((buf = codecChannel.readOutbound()) != null) {
+                encoded.addComponent(true, buf);
+            }
+            return ByteBufUtil.getBytes(encoded);
+        } finally {
+            encoded.release();
+        }
+    }
+
+    private List<String> readRequestStream() {
+        // DATA may be delivered in several frames as it arrives, so consecutive DATA frames are merged.
+        List<String> frames = new ArrayList<>();
+        StringBuilder data = null;
+        Object msg;
+        while ((msg = codecChannel.readInbound()) != null) {
+            try {
+                if (msg instanceof Http3DataFrame) {
+                    if (data == null) {
+                        data = new StringBuilder("DATA ");
+                    }
+                    data.append(ByteBufUtil.hexDump(((Http3DataFrame) msg).content()));
+                    continue;
+                }
+                if (data != null) {
+                    frames.add(data.toString());
+                    data = null;
+                }
+                if (msg instanceof Http3HeadersFrame) {
+                    frames.add("HEADERS " + render(((Http3HeadersFrame) msg).headers()));
+                } else if (msg instanceof Http3UnknownFrame) {
+                    Http3UnknownFrame unknown = (Http3UnknownFrame) msg;
+                    frames.add("UNKNOWN type=" + unknown.type() + ' ' + ByteBufUtil.hexDump(unknown.content()));
+                } else {
+                    frames.add(String.valueOf(msg));
+                }
+            } finally {
+                ReferenceCountUtil.release(msg);
+            }
+        }
+        if (data != null) {
+            frames.add(data.toString());
+        }
+        return frames;
+    }
+
+    private static String render(Http3Headers headers) {
+        List<String> entries = new ArrayList<>();
+        for (Map.Entry<CharSequence, CharSequence> entry : headers) {
+            entries.add(entry.getKey() + "=" + entry.getValue());
+        }
+        return entries.toString();
     }
 
     private static void addRequestHeaders(Http3Headers headers) {

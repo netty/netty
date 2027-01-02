@@ -27,12 +27,17 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpVersion;
+import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.util.CharsetUtil;
+import io.netty.util.test.Fragmentations;
+import io.netty.util.test.Fragmentations.Fragmentation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -591,6 +596,69 @@ public class HttpPostMultiPartRequestDecoderTest {
         char[] chars = new char[length];
         Arrays.fill(chars, c);
         return new String(chars);
+    }
+
+    @Test
+    public void testDecodingRegardlessOfHowBodyIsFragmented() throws IOException {
+        String boundary = "dLV9Wyq26L_-JQxk6ferf-RT153LhOO";
+        // File content with bare CR and LF, CRLF followed by dashes, the start of the delimiter and binary data,
+        // none of which must be mistaken for the end of the part.
+        ByteArrayOutputStream file = new ByteArrayOutputStream();
+        file.write(ascii("line1\r\nline2\rline3\n\r\n--not the boundary\r\n--" + boundary.substring(0, 10) +
+                "\r\n-"));
+        file.write(new byte[] { 0, (byte) 0xFF, '\r', 0, '\n', (byte) 0x80 });
+        byte[] fileContent = file.toByteArray();
+
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(ascii("--" + boundary + "\r\n" +
+                "Content-Disposition: form-data; name=\"field1\"\r\n" +
+                "\r\n" +
+                "value1\r\n" +
+                "--" + boundary + "\r\n" +
+                "Content-Disposition: form-data; name=\"file\"; filename=\"file.bin\"\r\n" +
+                "Content-Type: application/octet-stream\r\n" +
+                "\r\n"));
+        body.write(fileContent);
+        body.write(ascii("\r\n" +
+                "--" + boundary + "\r\n" +
+                "Content-Disposition: form-data; name=\"field2\"\r\n" +
+                "\r\n" +
+                "\r\n" +
+                "--" + boundary + "--\r\n"));
+
+        for (Fragmentation fragmentation : Fragmentations.of(body.toByteArray())) {
+            HttpRequest request = new DefaultHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/upload");
+            request.headers().set(HttpHeaderNames.CONTENT_TYPE, "multipart/form-data; boundary=" + boundary);
+            HttpPostMultipartRequestDecoder decoder =
+                    new HttpPostMultipartRequestDecoder(new DefaultHttpDataFactory(false), request);
+            try {
+                for (byte[] chunk : fragmentation.chunks()) {
+                    DefaultHttpContent content = new DefaultHttpContent(Unpooled.wrappedBuffer(chunk));
+                    decoder.offer(content);
+                    content.release();
+                }
+                decoder.offer(LastHttpContent.EMPTY_LAST_CONTENT);
+
+                List<InterfaceHttpData> datas = decoder.getBodyHttpDatas();
+                String message = fragmentation.toString();
+                assertEquals(3, datas.size(), message);
+                assertEquals("field1", datas.get(0).getName(), message);
+                assertEquals("value1", ((Attribute) datas.get(0)).getValue(), message);
+                FileUpload upload = (FileUpload) datas.get(1);
+                assertEquals("file", upload.getName(), message);
+                assertEquals("file.bin", upload.getFilename(), message);
+                assertEquals("application/octet-stream", upload.getContentType(), message);
+                assertArrayEquals(fileContent, upload.get(), message);
+                assertEquals("field2", datas.get(2).getName(), message);
+                assertEquals("", ((Attribute) datas.get(2)).getValue(), message);
+            } finally {
+                decoder.destroy();
+            }
+        }
+    }
+
+    private static byte[] ascii(String s) {
+        return s.getBytes(CharsetUtil.US_ASCII);
     }
 
     private static FullHttpRequest multipartRequest(String contentType, String body) {
