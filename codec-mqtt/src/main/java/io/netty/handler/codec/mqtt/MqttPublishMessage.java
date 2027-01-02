@@ -31,6 +31,26 @@ public class MqttPublishMessage extends MqttMessage implements ByteBufHolder {
         super(mqttFixedHeader, variableHeader, payload);
     }
 
+    public MqttPublishMessage(
+            MqttMessageType messageType,
+            boolean isDup,
+            MqttQoS qosLevel,
+            boolean isRetain,
+            int remainingLength,
+            MqttPublishVariableHeader variableHeader,
+            ByteBuf payload) {
+        super(messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader, payload);
+    }
+
+    private MqttPublishMessage(
+            byte fixedHeaderFlags,
+            int remainingLength,
+            MqttFixedHeader mqttFixedHeader,
+            MqttPublishVariableHeader variableHeader,
+            ByteBuf payload) {
+        super(fixedHeaderFlags, remainingLength, mqttFixedHeader, variableHeader, payload);
+    }
+
     @Override
     public MqttPublishVariableHeader variableHeader() {
         return (MqttPublishVariableHeader) super.variableHeader();
@@ -63,6 +83,10 @@ public class MqttPublishMessage extends MqttMessage implements ByteBufHolder {
 
     @Override
     public MqttPublishMessage replace(ByteBuf content) {
+        byte flags = fixedHeaderFlags();
+        if (flags != 0) {
+            return new MqttPublishMessage(flags, remainingLength(), cachedFixedHeader(), variableHeader(), content);
+        }
         return new MqttPublishMessage(fixedHeader(), variableHeader(), content);
     }
 

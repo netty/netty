@@ -36,6 +36,29 @@ public final class MqttSubscribeMessage extends MqttMessage {
         this(mqttFixedHeader, variableHeader.withDefaultEmptyProperties(), payload);
     }
 
+    public MqttSubscribeMessage(
+            MqttMessageType messageType,
+            boolean isDup,
+            MqttQoS qosLevel,
+            boolean isRetain,
+            int remainingLength,
+            MqttMessageIdAndPropertiesVariableHeader variableHeader,
+            MqttSubscribePayload payload) {
+        super(messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader, payload);
+    }
+
+    public MqttSubscribeMessage(
+            MqttMessageType messageType,
+            boolean isDup,
+            MqttQoS qosLevel,
+            boolean isRetain,
+            int remainingLength,
+            MqttMessageIdVariableHeader variableHeader,
+            MqttSubscribePayload payload) {
+        this(messageType, isDup, qosLevel, isRetain, remainingLength,
+                variableHeader.withDefaultEmptyProperties(), payload);
+    }
+
     @Override
     public MqttMessageIdVariableHeader variableHeader() {
         return (MqttMessageIdVariableHeader) super.variableHeader();

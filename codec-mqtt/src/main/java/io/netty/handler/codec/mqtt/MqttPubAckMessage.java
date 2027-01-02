@@ -25,6 +25,16 @@ public final class MqttPubAckMessage extends MqttMessage {
         super(mqttFixedHeader, variableHeader);
     }
 
+    public MqttPubAckMessage(
+            MqttMessageType messageType,
+            boolean isDup,
+            MqttQoS qosLevel,
+            boolean isRetain,
+            int remainingLength,
+            MqttMessageIdVariableHeader variableHeader) {
+        super(messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader);
+    }
+
     @Override
     public MqttMessageIdVariableHeader variableHeader() {
         return (MqttMessageIdVariableHeader) super.variableHeader();

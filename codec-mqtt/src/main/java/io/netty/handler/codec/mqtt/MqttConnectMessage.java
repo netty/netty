@@ -28,6 +28,17 @@ public final class MqttConnectMessage extends MqttMessage {
         super(mqttFixedHeader, variableHeader, payload);
     }
 
+    public MqttConnectMessage(
+            MqttMessageType messageType,
+            boolean isDup,
+            MqttQoS qosLevel,
+            boolean isRetain,
+            int remainingLength,
+            MqttConnectVariableHeader variableHeader,
+            MqttConnectPayload payload) {
+        super(messageType, isDup, qosLevel, isRetain, remainingLength, variableHeader, payload);
+    }
+
     @Override
     public MqttConnectVariableHeader variableHeader() {
         return (MqttConnectVariableHeader) super.variableHeader();

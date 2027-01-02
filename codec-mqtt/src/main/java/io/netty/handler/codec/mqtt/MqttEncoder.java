@@ -97,7 +97,8 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
     static ByteBuf doEncode(ChannelHandlerContext ctx,
                      MqttMessage message) {
 
-        switch (message.fixedHeader().messageType()) {
+        MqttMessageType messageType = message.messageType();
+        switch (messageType) {
             case CONNECT:
                 return encodeConnectMessage(ctx, (MqttConnectMessage) message);
 
@@ -138,7 +139,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
 
             default:
                 throw new IllegalArgumentException(
-                        "Unknown message type: " + message.fixedHeader().messageType().value());
+                        "Unknown message type: " + messageType.value());
         }
     }
 
@@ -147,7 +148,6 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             MqttConnectMessage message) {
         int payloadBufferSize = 0;
 
-        MqttFixedHeader mqttFixedHeader = message.fixedHeader();
         MqttConnectVariableHeader variableHeader = message.variableHeader();
         MqttConnectPayload payload = message.payload();
         MqttVersion mqttVersion = MqttVersion.fromProtocolNameAndLevel(variableHeader.name(),
@@ -220,7 +220,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
                 int variablePartSize = variableHeaderBufferSize + payloadBufferSize;
                 int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
                 ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
-                buf.writeByte(getFixedHeaderByte1(mqttFixedHeader));
+                buf.writeByte(message.fixedHeaderByte1());
                 writeVariableLengthInt(buf, variablePartSize);
 
                 buf.writeShort(protocolNameBytes.length);
@@ -288,7 +288,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             final int variablePartSize = 2 + propertiesBuf.readableBytes();
             final int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
             ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
-            buf.writeByte(getFixedHeaderByte1(message.fixedHeader()));
+            buf.writeByte(message.fixedHeaderByte1());
             writeVariableLengthInt(buf, variablePartSize);
             buf.writeByte(message.variableHeader().isSessionPresent() ? 0x01 : 0x00);
             buf.writeByte(message.variableHeader().connectReturnCode().byteValue());
@@ -311,7 +311,6 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             final int variableHeaderBufferSize = 2 + propertiesBuf.readableBytes();
             int payloadBufferSize = 0;
 
-            MqttFixedHeader mqttFixedHeader = message.fixedHeader();
             MqttMessageIdVariableHeader variableHeader = message.variableHeader();
             MqttSubscribePayload payload = message.payload();
 
@@ -326,7 +325,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
 
             ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
-            buf.writeByte(getFixedHeaderByte1(mqttFixedHeader));
+            buf.writeByte(message.fixedHeaderByte1());
             writeVariableLengthInt(buf, variablePartSize);
 
             // Variable Header
@@ -373,7 +372,6 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             final int variableHeaderBufferSize = 2 + propertiesBuf.readableBytes();
             int payloadBufferSize = 0;
 
-            MqttFixedHeader mqttFixedHeader = message.fixedHeader();
             MqttMessageIdVariableHeader variableHeader = message.variableHeader();
             MqttUnsubscribePayload payload = message.payload();
 
@@ -386,7 +384,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
 
             ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
-            buf.writeByte(getFixedHeaderByte1(mqttFixedHeader));
+            buf.writeByte(message.fixedHeaderByte1());
             writeVariableLengthInt(buf, variablePartSize);
 
             // Variable Header
@@ -418,7 +416,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             int variablePartSize = variableHeaderBufferSize + payloadBufferSize;
             int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
             ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
-            buf.writeByte(getFixedHeaderByte1(message.fixedHeader()));
+            buf.writeByte(message.fixedHeaderByte1());
             writeVariableLengthInt(buf, variablePartSize);
             buf.writeShort(message.variableHeader().messageId());
             buf.writeBytes(propertiesBuf);
@@ -452,7 +450,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
                 int variablePartSize = variableHeaderBufferSize + payloadBufferSize;
                 int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
                 ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
-                buf.writeByte(getFixedHeaderByte1(message.fixedHeader()));
+                buf.writeByte(message.fixedHeaderByte1());
                 writeVariableLengthInt(buf, variablePartSize);
                 buf.writeShort(message.variableHeader().messageId());
                 buf.writeBytes(propertiesBuf);
@@ -476,7 +474,6 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             ChannelHandlerContext ctx,
             MqttPublishMessage message) {
         MqttVersion mqttVersion = getMqttVersion(ctx);
-        MqttFixedHeader mqttFixedHeader = message.fixedHeader();
         MqttPublishVariableHeader variableHeader = message.variableHeader();
         ByteBuf payload = message.payload().duplicate();
 
@@ -491,7 +488,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
                 message.variableHeader().properties());
 
         try {
-            boolean qosLevelGreaterZero = mqttFixedHeader.qosLevel().value() > 0;
+            boolean qosLevelGreaterZero = message.qosLevel().value() > 0;
             int variableHeaderBufferSize = 2 + topicNameBytes +
                     (qosLevelGreaterZero ? 2 : 0) + propertiesBuf.readableBytes();
             int payloadBufferSize = payload.readableBytes();
@@ -499,7 +496,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             int fixedHeaderBufferSize = 1 + getVariableLengthInt(variablePartSize);
 
             ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variablePartSize);
-            buf.writeByte(getFixedHeaderByte1(mqttFixedHeader));
+            buf.writeByte(message.fixedHeaderByte1());
             writeVariableLengthInt(buf, variablePartSize);
             writeExactUTF8String(buf, topicName, topicNameBytes);
             if (qosLevelGreaterZero) {
@@ -517,7 +514,6 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
     private static ByteBuf encodePubReplyMessage(ChannelHandlerContext ctx,
                                           MqttMessage message) {
         if (message.variableHeader() instanceof MqttPubReplyMessageVariableHeader) {
-            MqttFixedHeader mqttFixedHeader = message.fixedHeader();
             MqttPubReplyMessageVariableHeader variableHeader =
                     (MqttPubReplyMessageVariableHeader) message.variableHeader();
             int msgId = variableHeader.messageId();
@@ -541,7 +537,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             try {
                 final int fixedHeaderBufferSize = 1 + getVariableLengthInt(variableHeaderBufferSize);
                 ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variableHeaderBufferSize);
-                buf.writeByte(getFixedHeaderByte1(mqttFixedHeader));
+                buf.writeByte(message.fixedHeaderByte1());
                 writeVariableLengthInt(buf, variableHeaderBufferSize);
                 buf.writeShort(msgId);
                 if (includeReasonCode) {
@@ -561,14 +557,13 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
     private static ByteBuf encodeMessageWithOnlySingleByteFixedHeaderAndMessageId(
             ByteBufAllocator byteBufAllocator,
             MqttMessage message) {
-        MqttFixedHeader mqttFixedHeader = message.fixedHeader();
         MqttMessageIdVariableHeader variableHeader = (MqttMessageIdVariableHeader) message.variableHeader();
         int msgId = variableHeader.messageId();
 
         int variableHeaderBufferSize = 2; // variable part only has a message id
         int fixedHeaderBufferSize = 1 + getVariableLengthInt(variableHeaderBufferSize);
         ByteBuf buf = byteBufAllocator.buffer(fixedHeaderBufferSize + variableHeaderBufferSize);
-        buf.writeByte(getFixedHeaderByte1(mqttFixedHeader));
+        buf.writeByte(message.fixedHeaderByte1());
         writeVariableLengthInt(buf, variableHeaderBufferSize);
         buf.writeShort(msgId);
 
@@ -580,7 +575,6 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             MqttMessage message) {
         if (message.variableHeader() instanceof MqttReasonCodeAndPropertiesVariableHeader) {
             MqttVersion mqttVersion = getMqttVersion(ctx);
-            MqttFixedHeader mqttFixedHeader = message.fixedHeader();
             MqttReasonCodeAndPropertiesVariableHeader variableHeader =
                     (MqttReasonCodeAndPropertiesVariableHeader) message.variableHeader();
 
@@ -602,7 +596,7 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             try {
                 final int fixedHeaderBufferSize = 1 + getVariableLengthInt(variableHeaderBufferSize);
                 ByteBuf buf = ctx.alloc().buffer(fixedHeaderBufferSize + variableHeaderBufferSize);
-                buf.writeByte(getFixedHeaderByte1(mqttFixedHeader));
+                buf.writeByte(message.fixedHeaderByte1());
                 writeVariableLengthInt(buf, variableHeaderBufferSize);
                 if (includeReasonCode) {
                     buf.writeByte(variableHeader.reasonCode());
@@ -621,9 +615,8 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
     private static ByteBuf encodeMessageWithOnlySingleByteFixedHeader(
             ByteBufAllocator byteBufAllocator,
             MqttMessage message) {
-        MqttFixedHeader mqttFixedHeader = message.fixedHeader();
         ByteBuf buf = byteBufAllocator.buffer(2);
-        buf.writeByte(getFixedHeaderByte1(mqttFixedHeader));
+        buf.writeByte(message.fixedHeaderByte1());
         buf.writeByte(0);
 
         return buf;
@@ -725,19 +718,6 @@ public final class MqttEncoder extends MessageToMessageEncoder<MqttMessage> {
             propertiesHeaderBuf.release();
             throw e;
         }
-    }
-
-    private static int getFixedHeaderByte1(MqttFixedHeader header) {
-        int ret = 0;
-        ret |= header.messageType().value() << 4;
-        if (header.isDup()) {
-            ret |= 0x08;
-        }
-        ret |= header.qosLevel().value() << 1;
-        if (header.isRetain()) {
-            ret |= 0x01;
-        }
-        return ret;
     }
 
     private static void writeVariableLengthInt(ByteBuf buf, int num) {

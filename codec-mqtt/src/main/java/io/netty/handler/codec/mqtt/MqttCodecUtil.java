@@ -88,62 +88,22 @@ final class MqttCodecUtil {
         throw new IllegalArgumentException(mqttVersion + " is unknown mqtt version");
     }
 
-    static MqttFixedHeader validateFixedHeader(ChannelHandlerContext ctx, MqttFixedHeader mqttFixedHeader) {
-        switch (mqttFixedHeader.messageType()) {
+    static void validateFixedHeader(ChannelHandlerContext ctx, MqttMessageType messageType, MqttQoS qosLevel) {
+        switch (messageType) {
             case PUBREL:
             case SUBSCRIBE:
             case UNSUBSCRIBE:
-                if (mqttFixedHeader.qosLevel() != MqttQoS.AT_LEAST_ONCE) {
-                    throw new DecoderException(mqttFixedHeader.messageType().name() + " message must have QoS 1");
+                if (qosLevel != MqttQoS.AT_LEAST_ONCE) {
+                    throw new DecoderException(messageType.name() + " message must have QoS 1");
                 }
-                return mqttFixedHeader;
+                break;
             case AUTH:
                 if (MqttCodecUtil.getMqttVersion(ctx) != MqttVersion.MQTT_5) {
                     throw new DecoderException("AUTH message requires at least MQTT 5");
                 }
-                return mqttFixedHeader;
+                break;
             default:
-                return mqttFixedHeader;
-        }
-    }
-
-    static MqttFixedHeader resetUnusedFields(MqttFixedHeader mqttFixedHeader) {
-        switch (mqttFixedHeader.messageType()) {
-            case CONNECT:
-            case CONNACK:
-            case PUBACK:
-            case PUBREC:
-            case PUBCOMP:
-            case SUBACK:
-            case UNSUBACK:
-            case PINGREQ:
-            case PINGRESP:
-            case DISCONNECT:
-                if (mqttFixedHeader.isDup() ||
-                        mqttFixedHeader.qosLevel() != MqttQoS.AT_MOST_ONCE ||
-                        mqttFixedHeader.isRetain()) {
-                    return new MqttFixedHeader(
-                            mqttFixedHeader.messageType(),
-                            false,
-                            MqttQoS.AT_MOST_ONCE,
-                            false,
-                            mqttFixedHeader.remainingLength());
-                }
-                return mqttFixedHeader;
-            case PUBREL:
-            case SUBSCRIBE:
-            case UNSUBSCRIBE:
-                if (mqttFixedHeader.isRetain()) {
-                    return new MqttFixedHeader(
-                            mqttFixedHeader.messageType(),
-                            mqttFixedHeader.isDup(),
-                            mqttFixedHeader.qosLevel(),
-                            false,
-                            mqttFixedHeader.remainingLength());
-                }
-                return mqttFixedHeader;
-            default:
-                return mqttFixedHeader;
+                break;
         }
     }
 
