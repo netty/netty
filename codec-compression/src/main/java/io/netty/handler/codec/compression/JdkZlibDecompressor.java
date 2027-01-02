@@ -53,6 +53,9 @@ public final class JdkZlibDecompressor extends InputBufferingDecompressor {
     // GZIP related
     private final ByteBufChecksum crc;
     private final boolean decompressConcatenated;
+    // Raw deflate (ZlibWrapper.NONE) is also used for data that is never terminated, e.g. permessage-deflate
+    // (RFC 7692) removes the end of every message, so only formats with a defined end are checked in endOfInput.
+    private final boolean detectTruncation;
 
     private enum GzipState {
         HEADER_START,
@@ -89,6 +92,7 @@ public final class JdkZlibDecompressor extends InputBufferingDecompressor {
         maxAllocation = builder.maxAllocation;
         dictionary = builder.dictionary;
         this.decompressConcatenated = builder.decompressConcatenated;
+        this.detectTruncation = builder.wrapper != ZlibWrapper.NONE;
         switch (builder.wrapper) {
             case GZIP:
                 inflater = new Inflater(true);
@@ -113,7 +117,7 @@ public final class JdkZlibDecompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         if (finished) {
             return Status.COMPLETE;
         } else if (inflaterHasPendingOutput) {
@@ -132,6 +136,10 @@ public final class JdkZlibDecompressor extends InputBufferingDecompressor {
         }
         if (crc != null && decompressConcatenated && gzipMemberFinished &&
                 gzipState == GzipState.HEADER_START && available() == 0) {
+            finished = true;
+            return;
+        }
+        if (!detectTruncation) {
             finished = true;
             return;
         }

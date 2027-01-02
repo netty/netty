@@ -15,7 +15,21 @@
  */
 package io.netty.handler.codec.compression;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandler;
+import io.netty.channel.embedded.EmbeddedChannel;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Field;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.Adler32;
+import java.util.zip.Checksum;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class FastLzDecompressorTest extends AbstractDecompressorTest {
 
@@ -30,5 +44,77 @@ public class FastLzDecompressorTest extends AbstractDecompressorTest {
     @Override
     protected Decompressor.AbstractDecompressorBuilder createDecompressor() {
         return FastLzFrameDecompressor.builder();
+    }
+
+    @Test
+    public void endOfInputFailsInsideBlockHeader() throws Exception {
+        EmbeddedChannel encoder = new EmbeddedChannel(createCompressor());
+        encoder.writeOutbound(Unpooled.wrappedBuffer(new byte[] { 1, 2, 3 }));
+        encoder.finish();
+        ByteBuf compressed = Unpooled.buffer();
+        ByteBuf encoded;
+        while ((encoded = encoder.readOutbound()) != null) {
+            compressed.writeBytes(encoded);
+            encoded.release();
+        }
+        // the first bytes of another block header
+        compressed.writeByte('F').writeByte('L');
+
+        try (Decompressor decompressor = createDecompressor().build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            decompressor.addInput(compressed);
+            while (decompressor.status() == Decompressor.Status.NEED_OUTPUT) {
+                decompressor.takeOutput().release();
+            }
+            assertEquals(Decompressor.Status.NEED_INPUT, decompressor.status());
+            assertThrows(DecompressionException.class, decompressor::endOfInput);
+        }
+    }
+
+    @Test
+    public void defaultChecksumIsNotSharedBetweenDecompressors() throws Exception {
+        Decompressor.AbstractDecompressorBuilder builder = FastLzFrameDecompressor.builder().defaultChecksum();
+        try (Decompressor first = builder.build(ByteBufAllocator.DEFAULT);
+             Decompressor second = builder.build(ByteBufAllocator.DEFAULT)) {
+            // decompressors on different event loops must not share the checksum state
+            assertNotSame(checksumOf(first), checksumOf(second));
+        }
+    }
+
+    @Test
+    public void checksumSupplierIsCalledForEachDecompressor() throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        Decompressor.AbstractDecompressorBuilder builder = FastLzFrameDecompressor.builder().checksum(() -> {
+            created.incrementAndGet();
+            return new Adler32();
+        });
+        try (Decompressor first = builder.build(ByteBufAllocator.DEFAULT);
+             Decompressor second = builder.build(ByteBufAllocator.DEFAULT)) {
+            assertEquals(2, created.get());
+            assertNotSame(checksumOf(first), checksumOf(second));
+        }
+    }
+
+    /**
+     * The {@link Checksum} a decompressor uses, unwrapped from its {@code ByteBufChecksum} wrapper.
+     */
+    private static Object checksumOf(Decompressor decompressor) throws Exception {
+        Object inner = field(decompressor, "delegate");
+        Object checksum = field(inner, "checksum");
+        for (Class<?> c = checksum.getClass(); c != ByteBufChecksum.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (f.getName().equals("checksum")) {
+                    f.setAccessible(true);
+                    return f.get(checksum);
+                }
+            }
+        }
+        return checksum;
+    }
+
+    private static Object field(Object o, String name) throws Exception {
+        Field field = o.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(o);
     }
 }

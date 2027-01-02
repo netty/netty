@@ -21,6 +21,7 @@ import com.aayushatharva.brotli4j.encoder.Encoder;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ByteProcessor;
 import org.junit.jupiter.api.AfterEach;
@@ -88,7 +89,11 @@ public class BrotliDecoderTest {
 
     @BeforeEach
     public void initChannel() {
-        channel = new EmbeddedChannel(new BrotliDecoder());
+        channel = new EmbeddedChannel(createDecoder());
+    }
+
+    protected ChannelHandler createDecoder() {
+        return new BrotliDecoder();
     }
 
     @AfterEach
@@ -233,7 +238,7 @@ public class BrotliDecoderTest {
         }
     }
 
-    private static long readZeros(EmbeddedChannel channel) {
+    static long readZeros(EmbeddedChannel channel) {
         long n = 0;
         ByteBuf msg;
         while ((msg = channel.readInbound()) != null) {

@@ -24,6 +24,7 @@ import net.jpountz.lz4.LZ4Factory;
 import net.jpountz.lz4.LZ4SafeDecompressor;
 
 import java.nio.ByteBuffer;
+import java.util.function.Supplier;
 import java.util.zip.Checksum;
 
 import static io.netty.handler.codec.compression.Lz4Constants.BLOCK_TYPE_COMPRESSED;
@@ -100,7 +101,8 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     Lz4FrameDecompressor(Builder builder, ByteBufAllocator allocator) {
         super(allocator);
         this.decompressor = builder.factory.safeDecompressor();
-        this.checksum = builder.checksum == null ? null : ByteBufChecksum.wrapChecksum(builder.checksum);
+        Checksum checksum = builder.checksum == null ? null : builder.checksum.get();
+        this.checksum = checksum == null ? null : ByteBufChecksum.wrapChecksum(checksum);
         this.maxDecompressedLength = builder.maxDecompressedLength;
     }
 
@@ -170,7 +172,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     }
 
     @Override
-    public Status status() throws DecompressionException {
+    Status status0() throws DecompressionException {
         switch (currentState) {
             case INIT_BLOCK:
                 return Status.NEED_INPUT;
@@ -255,7 +257,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
     @UnstableApi
     public static final class Builder extends AbstractDecompressorBuilder {
         private LZ4Factory factory = LZ4Factory.fastestInstance();
-        private Checksum checksum;
+        private Supplier<? extends Checksum> checksum;
         private int maxDecompressedLength = DEFAULT_MAX_DECOMPRESSED_LENGTH;
 
         Builder() {
@@ -275,13 +277,13 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
         }
 
         /**
-         * The {@link Checksum} instance to use to check data for integrity. By default, no checksum validation is
-         * performed.
+         * The {@link Checksum} to use to check data for integrity. Each decompressor this builder builds gets its own
+         * checksum instance from the supplier. By default, or if {@code null}, no checksum validation is performed.
          *
-         * @param checksum The checksum to use
+         * @param checksum Creates the checksum for each decompressor
          * @return This builder
          */
-        public Builder checksum(Checksum checksum) {
+        public Builder checksum(Supplier<? extends Checksum> checksum) {
             this.checksum = checksum;
             return this;
         }
@@ -292,7 +294,7 @@ public final class Lz4FrameDecompressor extends InputBufferingDecompressor {
          * @return This builder
          */
         public Builder defaultChecksum() {
-            return checksum(new Lz4XXHash32(DEFAULT_SEED));
+            return checksum(() -> new Lz4XXHash32(DEFAULT_SEED));
         }
 
         /**

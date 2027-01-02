@@ -239,7 +239,7 @@ public class Bzip2DecoderTest extends AbstractDecoderTest {
             0x00, 0x00, 0x00, 0x00, 0x00                               // stream CRC + padding
         };
 
-        EmbeddedChannel ch = new EmbeddedChannel(new Bzip2Decoder());
+        EmbeddedChannel ch = createChannel();
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
             assertThrows(DecompressionException.class, () -> {
                 ch.writeInbound(Unpooled.wrappedBuffer(malformed));
